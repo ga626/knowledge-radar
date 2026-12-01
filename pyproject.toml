@@ -47,7 +47,7 @@ dependencies = [
   "aiofiles>=23",
   "youtube-transcript-api>=0.6",
   "Pillow>=10",
-  "av==17.0.1",
+  "av==19.0.2",
   "numpy==2.5.4",
   "requests>=2.34.2,<3",
   "click>=8.5,<9",
