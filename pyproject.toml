@@ -48,7 +48,7 @@ dependencies = [
   "youtube-transcript-api>=0.6",
   "Pillow>=10",
   "av==17.0.1",
-  "numpy==2.5.4",
+  "numpy==2.5.5",
   "requests>=2.34.2,<3",
   "click>=8.5,<9",
   "idna>=3.20,<4",
