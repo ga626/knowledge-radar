@@ -42,7 +42,7 @@ dependencies = [
   "trafilatura>=1.12",
   "readability-lxml>=0.8",
   "pypdf>=6.13",
-  "pypdfium2==5.14.0",
+  "pypdfium2==5.15.2",
   "websocket-client>=1.8",
   "aiofiles>=23",
   "youtube-transcript-api>=0.6",
