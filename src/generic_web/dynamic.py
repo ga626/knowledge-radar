@@ -31,6 +31,27 @@ def collect_dynamic_url(request: GenericWebRequest, *, wait_ms: int = 3000) -> G
                    'next_action':'Inspect acquisition failure; no shared or user browser was closed.'})
 
 
+_PENDING_TABLE = "table:has(thead th):not(:has(tbody td))"
+
+
+async def _observe_table_readiness(page, deadline, wait_ms):
+    """Only wait on explicit table shells. Page-owned data still uses the URL policy."""
+    count = await page.locator(_PENDING_TABLE).count()
+    if not count:
+        return 'no_empty_table_observed'
+    seconds = min(max(wait_ms, 0) / 1000, max(0, deadline - time.monotonic()) - .1)
+    if seconds > 0:
+        from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+        try:
+            await page.wait_for_function(
+                "selector => !document.querySelector(selector) && !!document.querySelector('table tbody td')",
+                arg=_PENDING_TABLE, timeout=max(1, int(seconds * 1000)))
+            return 'rows_observed'
+        except PlaywrightTimeoutError:
+            pass
+    return 'empty_table_data_unconfirmed'
+
+
 async def _collect_dynamic_url_async(request: GenericWebRequest, *, wait_ms: int, started: float) -> GenericWebResponse:
 
     timeout_ms = max(1000, int(float(request.timeout or 20.0) * 1000))
@@ -136,7 +157,8 @@ async def _collect_dynamic_url_async(request: GenericWebRequest, *, wait_ms: int
             await page.wait_for_function("document.body && document.body.innerText.trim().length >= 1", timeout=max(1, int((deadline-time.monotonic())*1000)))
         except Exception as exc:
             networkidle_status = f"text_not_ready:{type(exc).__name__}"
-        if wait_ms > 0:
+        table_readiness = await _observe_table_readiness(page, deadline, wait_ms)
+        if table_readiness == 'no_empty_table_observed' and wait_ms > 0:
             await page.wait_for_timeout(min(wait_ms, 1000, max(0, (deadline-time.monotonic())*1000)))
         html = await page.content()
         final_url = page.url
@@ -153,6 +175,7 @@ async def _collect_dynamic_url_async(request: GenericWebRequest, *, wait_ms: int
             "additional_wait_ms": min(wait_ms, 1000),
             "html_chars": len(html),
             "readiness": networkidle_status,
+            "table_readiness": table_readiness,
             "resource_failures": resource_failures,
             "resource_bytes":resource_bytes, "resource_count":resource_count,
             "browser_reused":browser_reused, "ownership":"owned", "identity":"anonymous_per_request",
@@ -172,6 +195,9 @@ async def _collect_dynamic_url_async(request: GenericWebRequest, *, wait_ms: int
     )
     metadata: Dict = dict(cleaned.metadata)
     metadata["render_elapsed_s"] = round(time.time() - started, 3)
+    if table_readiness == 'empty_table_data_unconfirmed':
+        # Preserve independent text; never present an observed empty shell as verified table data.
+        metadata.update(table_readiness=table_readiness, actual_scope='page_text_table_data_unverified')
     return GenericWebResponse(
         url=cleaned.url,
         final_url=cleaned.final_url,

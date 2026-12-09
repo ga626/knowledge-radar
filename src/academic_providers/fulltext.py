@@ -77,6 +77,7 @@ def extract_academic_fulltext(
     profiles: Mapping[str, AcademicProviderProfile] | None = None,
     work: Any = None,
     include_ocr: bool | None = None,
+    exact_location: bool = False,
 ) -> AcademicFullTextResult:
     """来源只定位，PDF统一公共处理；OCR遵守既有组件授权和显式禁止。"""
 
@@ -100,7 +101,8 @@ def extract_academic_fulltext(
         profile = profile_map[provider_key]
         if profile.access.login_required or profile.access.payment_required:
             return _degraded(provider_key, source_url, "authorized_reader_required")
-        return _extract_public_work(provider_key, source_url, work, timeout_s=timeout_s or 600, include_ocr=include_ocr)
+        return _extract_public_work(provider_key, source_url, work, timeout_s=timeout_s or 600,
+                                    include_ocr=include_ocr, exact_location=exact_location)
 
     if timeout_s is not None and hasattr(provider, "timeout_s"):
         try:
@@ -188,7 +190,7 @@ def _without_body(value):
     return value
 
 
-def _extract_public_work(provider_id, source_url, work, *, timeout_s, include_ocr=None):
+def _extract_public_work(provider_id, source_url, work, *, timeout_s, include_ocr=None, exact_location=False):
     """复用公开 URL 防护与公共 HTML/PDF 处理，不携带站点账号。"""
     from generic_web.url_policy import guarded_fetch, redact_url
     from generic_web.collector import _collect_from_html
@@ -198,7 +200,7 @@ def _extract_public_work(provider_id, source_url, work, *, timeout_s, include_oc
     from kr_core.evidence_locators import document_text, paragraph_locators
     raw = dict(getattr(work, 'raw', {}) or {})
     inline = str(raw.get('fulltext_text') or '')
-    if raw.get('fulltext_inline_ref'):
+    if not exact_location and raw.get('fulltext_inline_ref'):
         from kr_core.evidence_assets import EvidenceAssets
         assets = EvidenceAssets()
         part = assets.fetch(raw['fulltext_inline_ref'], max_chars=24000)
@@ -206,7 +208,7 @@ def _extract_public_work(provider_id, source_url, work, *, timeout_s, include_oc
         while part['next_start'] is not None:
             part = assets.fetch(raw['fulltext_inline_ref'], start=part['next_start'], max_chars=24000)
             inline += part['text']
-    if inline:
+    if inline and not exact_location:
         return AcademicFullTextResult(provider_id, 'PASS', source_url, 'api_text', True,
             text_length=len(inline), text=inline, sample=inline[:240], coverage='partial',
             locators=paragraph_locators(inline),
@@ -248,7 +250,7 @@ def _extract_public_work(provider_id, source_url, work, *, timeout_s, include_oc
     urls = list(dict.fromkeys(u for u in urls if isinstance(u, str) and u.startswith(('http://', 'https://'))))
     deadline = time.monotonic() + max(0.1, timeout_s)
     failures, attempts, rate_limited_origins = [], [], set()
-    for url in urls[:12]:
+    for url in ([source_url] if exact_location else urls[:12]):
         from urllib.parse import urlsplit
         origin=(urlsplit(url).scheme,urlsplit(url).netloc)
         if origin in rate_limited_origins:

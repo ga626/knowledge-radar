@@ -134,7 +134,10 @@ def _map_response(response: dict, *, operation: str):
         from runtime.native_site import write_state
         with file_write_lock(state_path()):
             write_state(state_path(), {**_site().state(), 'risk': True, 'reason': 'SECURITY_BLOCK', 'at': time.time()})
-        return _failure("SECURITY_BLOCK", request_id=str(response.get("request_id") or ""))
+        failure = _failure("SECURITY_BLOCK", request_id=str(response.get("request_id") or ""))
+        if data.get('url') == 'about:blank':
+            failure.setdefault('metadata', {})['navigation_observation'] = 'blank_after_dispatch'
+        return failure
     if data.get("login") or data.get("detail_login_required"):
         return _failure("AUTH_REQUIRED", request_id=str(response.get("request_id") or ""))
     if operation == "search":
@@ -250,8 +253,8 @@ def _search(keyword: str, city: str = "", limit: int = 10):
     started = time.monotonic()
     response = _site().invoke("search", url=url, keyword=keyword, city=city, limit=limit)
     data=response.get('data') or {}
-    if response.get('ok') and data.get('url') == 'about:blank':
-        return _site().failure('browser_navigation_interrupted')
+    if response.get('ok') and not data.get('risk') and not data.get('login') and data.get('url') == 'about:blank':
+        return _site().failure('browser_navigation_interrupted', request_executed=True)
     if response.get('ok') and not data.get('risk') and not data.get('login') and data.get('query') != keyword:
         return _site().failure('search_query_not_applied')
     result = _map_response(response, operation="search")

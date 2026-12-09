@@ -218,6 +218,8 @@ def normalize_comments(data, *, platform, source_url, options=None):
     pagination = data.get("comments_pagination") or {}
     if pagination:
         exhausted = all(item.get("all_comments_exhausted") is True for item in pagination.values())
+        if platform == 'GitHub':
+            satisfied = all(item.get('requested_window_complete') is True for item in pagination.values())
     reason = (
         data.get("comments_gap")
         or old.get("stop_reason")

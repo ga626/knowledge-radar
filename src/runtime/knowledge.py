@@ -269,7 +269,7 @@ def guarded_path(root, path, *, require_file=False):
     return path
 
 
-def register_report(*, assets, input_path, approved_input_root, input_sha256, project_id, task_id, report_id, title, derived_from):
+def prepare_registered_report(*, assets, input_path, approved_input_root, input_sha256, project_id, task_id, report_id, title, derived_from):
     project_id = canonical_project_id(project_id)
     if not project_id or not task_id or not report_id: raise ValueError("project_task_report_identity_required")
     path = guarded_path(approved_input_root, input_path, require_file=True)
@@ -279,10 +279,19 @@ def register_report(*, assets, input_path, approved_input_root, input_sha256, pr
     if len(raw)>2*1024*1024: raise ValueError("report_too_large")
     if hashlib.sha256(raw).hexdigest()!=input_sha256: raise ValueError("input_changed")
     for version in derived_from: assets.fetch(version, max_chars=1)
+    parents = sorted(set(derived_from))
+    provenance = hashlib.sha256(encoded(parents).encode()).hexdigest()
+    return {"title": title, "content": raw.decode("utf-8"), "metadata": {
+        "project_id": project_id, "task_id": task_id, "report_id": report_id,
+        "input_sha256": input_sha256, "derived_from": parents,
+        "coverage": "registered_report_text_only", "extractor": "report-registration/v1:" + provenance}}
+
+
+def register_report(*, assets, input_path, approved_input_root, input_sha256, project_id, task_id, report_id, title, derived_from):
+    draft = prepare_registered_report(assets=assets, input_path=input_path, approved_input_root=approved_input_root,
+        input_sha256=input_sha256, project_id=project_id, task_id=task_id, report_id=report_id, title=title, derived_from=derived_from)
+    project_id = draft["metadata"]["project_id"]
     identity = hashlib.sha256(encoded([project_id, task_id, report_id]).encode()).hexdigest()
-    # Provenance changes create a new report version even when prose is unchanged.
-    provenance = hashlib.sha256(encoded(sorted(set(derived_from))).encode()).hexdigest()
-    ref = assets.put("kr-report:"+identity,raw.decode("utf-8"),kind="report",title=title,
-        metadata={"project_id":project_id,"task_id":task_id,"report_id":report_id,"input_sha256":input_sha256,"derived_from":sorted(set(derived_from)),"coverage":"registered_report_text_only","extractor":"report-registration/v1:"+provenance})
+    ref = assets.put("kr-report:"+identity, draft["content"], kind="report", title=title, metadata=draft["metadata"])
     assets.reference_many([ref["version_id"],*derived_from],task_id,project_id=project_id,task_id=task_id)
     return {"status":"registered","asset":ref,"input_sha256":input_sha256,"evidence_assets":[ref]}

@@ -23,6 +23,11 @@ def test_host_and_extension_operation_contracts_agree():
     host_ops=set(re.findall(r'"([a-z_]+)"', re.search(r'Operations = new HashSet<string> \{([^}]+)\}',host)[1]))
     extension_ops=set(re.findall(r"'([a-z_]+)'", re.search(r'const OPS=new Set\(\[([^]]+)\]\)',extension)[1]))
     assert host_ops==extension_ops
+    contract=json.loads((ROOT/'config/browser-link.json').read_bytes())
+    manifest=json.loads((ROOT/'browser_link/extension/manifest.json').read_bytes())
+    assert host_ops==set(contract['required_operations'])
+    assert manifest['version']==contract['extension_version']
+    assert re.search(r"const BUILD_ID='([^']+)'",extension)[1]==contract['build_id']
 
 
 def test_transcript_crosses_real_host_and_returns_browser_result(peer):
@@ -154,6 +159,31 @@ def test_new_extension_missing_operation_is_rejected_before_dispatch(executable,
         assert reply['request_executed'] is False and item.messages.empty()
     finally:
         item.close()
+
+
+@pytest.mark.parametrize('announce_capabilities', [False, True])
+def test_real_host_link_admission_depends_on_live_extension_not_same_version(executable, tmp_path, announce_capabilities):
+    from runtime.browser_link import BrowserLink
+    root=Path(__file__).resolve().parents[1]
+    contract=json.loads((root/'config/browser-link.json').read_bytes())
+    item=Peer(executable,tmp_path/'host.json')
+    client=BrowserLink(state_file=item.path)
+    client.explicit_state=False
+    try:
+        extras={'contract_version':contract['contract_version'], 'build_id':contract['build_id'],
+                'operations':contract['required_operations']} if announce_capabilities else {}
+        item.send({'type':'hello','protocol':1,'profile_id':item.profile,
+                   'extension_version':contract['extension_version'],**extras})
+        assert item.next()['type']=='hello_ack'
+        health=client.health()
+        if announce_capabilities:
+            assert health['ok'], health
+        else:
+            assert health['code']=='browser_link_capability_mismatch', health
+            assert health['observation']['capability_gaps']['extension_build']=='missing_hello_field'
+            denied=client.request('detail',{'url':'https://www.zhihu.com/question/1/answer/2'},platform='zhihu')
+            assert denied['request_executed'] is False and item.messages.empty()
+    finally:item.close()
 
 
 def test_original_operation_receipt_is_read_only_and_does_not_replay(peer):

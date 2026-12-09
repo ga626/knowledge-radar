@@ -1,6 +1,6 @@
 {
   "availability": "declared_not_live_probe",
-  "contract_hash": "3f5b5d8a479d6c71b1a51fd960d2c7d644609de9c9448d672d8972e1b234dcac",
+  "contract_hash": "b4eee4a8bcd84e036631e0710ec403947f17f714c743163ec2fb0ca2fdddb159",
   "expand": {
     "arguments": {
       "tool_name": "<name>"
@@ -1616,7 +1616,7 @@
           },
           "report_path": {
             "default": "",
-            "description": "可选报告路径；固定版本请另用manage_research_artifacts登记。",
+            "description": "所属项目已授权本地根中的最终 Markdown 文件，保留精确正文。",
             "title": "Report Path",
             "type": "string"
           },
@@ -1636,6 +1636,13 @@
           "stop_rationale": {
             "description": "模型自主停止的证据边际收益/边界理由。",
             "title": "Stop Rationale",
+            "type": "string"
+          },
+          "summary_text": {
+            "default": "",
+            "description": "没有本地报告时提交作者的实际收尾总结，可简述取消或无结果。",
+            "maxLength": 2097152,
+            "title": "Summary Text",
             "type": "string"
           },
           "transcript_status": {
@@ -3861,6 +3868,12 @@
         },
         "additionalProperties": false,
         "properties": {
+          "archive_local_only": {
+            "default": false,
+            "description": "用户明确要求本项研究仅留本机时设置，任务级限制跨回合保留。",
+            "title": "Archive Local Only",
+            "type": "boolean"
+          },
           "budget": {
             "default": "balanced",
             "description": "预算档位；控制建议深度和首轮数量，不固定工具序列。",
@@ -4968,6 +4981,59 @@
             "title": "BindContext",
             "type": "object"
           },
+          "ConfigureArchive": {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "configure_research_archive",
+                "title": "Action",
+                "type": "string"
+              },
+              "enable_inbox": {
+                "default": false,
+                "title": "Enable Inbox",
+                "type": "boolean"
+              },
+              "local_grant_id": {
+                "pattern": "^[a-f0-9]{32}$",
+                "title": "Local Grant Id",
+                "type": "string"
+              },
+              "project_id": {
+                "maxLength": 200,
+                "minLength": 1,
+                "title": "Project Id",
+                "type": "string"
+              },
+              "project_name": {
+                "maxLength": 80,
+                "minLength": 1,
+                "title": "Project Name",
+                "type": "string"
+              },
+              "vault_grant_id": {
+                "pattern": "^[a-f0-9]{32}$",
+                "title": "Vault Grant Id",
+                "type": "string"
+              },
+              "vault_project_dir": {
+                "maxLength": 120,
+                "minLength": 1,
+                "title": "Vault Project Dir",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "project_id",
+              "project_name",
+              "local_grant_id",
+              "vault_grant_id",
+              "vault_project_dir"
+            ],
+            "title": "ConfigureArchive",
+            "type": "object"
+          },
           "Deliver": {
             "additionalProperties": false,
             "properties": {
@@ -5048,6 +5114,34 @@
             "title": "DeliveryStatus",
             "type": "object"
           },
+          "ExistingNote": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "maxLength": 255,
+                "minLength": 4,
+                "title": "Name",
+                "type": "string"
+              },
+              "sha256": {
+                "pattern": "^[a-f0-9]{64}$",
+                "title": "Sha256",
+                "type": "string"
+              },
+              "source_version_id": {
+                "default": "",
+                "pattern": "^(?:[a-f0-9]{64})?$",
+                "title": "Source Version Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "sha256"
+            ],
+            "title": "ExistingNote",
+            "type": "object"
+          },
           "ImportHistoricalEvidence": {
             "additionalProperties": false,
             "properties": {
@@ -5085,6 +5179,95 @@
               "version_ids"
             ],
             "title": "ImportHistoricalEvidence",
+            "type": "object"
+          },
+          "IntakeSource": {
+            "additionalProperties": false,
+            "description": "One exportable source as observed by the producer; intake never refetches it.",
+            "properties": {
+              "coverage": {
+                "enum": [
+                  "link_only",
+                  "excerpt",
+                  "document_text"
+                ],
+                "title": "Coverage",
+                "type": "string"
+              },
+              "reference": {
+                "maxLength": 500,
+                "minLength": 1,
+                "title": "Reference",
+                "type": "string"
+              },
+              "text": {
+                "default": "",
+                "maxLength": 2097152,
+                "title": "Text",
+                "type": "string"
+              },
+              "title": {
+                "maxLength": 200,
+                "minLength": 1,
+                "title": "Title",
+                "type": "string"
+              },
+              "url": {
+                "default": "",
+                "maxLength": 2000,
+                "title": "Url",
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "reference",
+              "coverage"
+            ],
+            "title": "IntakeSource",
+            "type": "object"
+          },
+          "IntakeStatus": {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "research_intake_status",
+                "title": "Action",
+                "type": "string"
+              },
+              "producer": {
+                "maxLength": 96,
+                "minLength": 1,
+                "title": "Producer",
+                "type": "string"
+              },
+              "project_id": {
+                "maxLength": 200,
+                "minLength": 1,
+                "title": "Project Id",
+                "type": "string"
+              },
+              "source_task_id": {
+                "maxLength": 240,
+                "minLength": 1,
+                "title": "Source Task Id",
+                "type": "string"
+              },
+              "version": {
+                "default": "final",
+                "maxLength": 48,
+                "minLength": 1,
+                "title": "Version",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "project_id",
+              "producer",
+              "source_task_id"
+            ],
+            "title": "IntakeStatus",
             "type": "object"
           },
           "OrphanReportScan": {
@@ -5154,6 +5337,81 @@
             "title": "PlanArchiveLayout",
             "type": "object"
           },
+          "ProjectRecovery": {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "enum": [
+                  "plan_project_recovery",
+                  "apply_project_recovery"
+                ],
+                "title": "Action",
+                "type": "string"
+              },
+              "existing_notes": {
+                "items": {
+                  "$ref": "#/$defs/ExistingNote"
+                },
+                "maxItems": 102,
+                "title": "Existing Notes",
+                "type": "array"
+              },
+              "local_grant_id": {
+                "pattern": "^[a-f0-9]{32}$",
+                "title": "Local Grant Id",
+                "type": "string"
+              },
+              "plan_id": {
+                "default": "",
+                "pattern": "^(?:[a-f0-9]{64})?$",
+                "title": "Plan Id",
+                "type": "string"
+              },
+              "project_id": {
+                "maxLength": 200,
+                "minLength": 1,
+                "title": "Project Id",
+                "type": "string"
+              },
+              "report_sha256": {
+                "pattern": "^[a-f0-9]{64}$",
+                "title": "Report Sha256",
+                "type": "string"
+              },
+              "source_local_grant_id": {
+                "pattern": "^[a-f0-9]{32}$",
+                "title": "Source Local Grant Id",
+                "type": "string"
+              },
+              "source_project_id": {
+                "pattern": "^local-[a-f0-9]{32}$",
+                "title": "Source Project Id",
+                "type": "string"
+              },
+              "task_id": {
+                "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+                "title": "Task Id",
+                "type": "string"
+              },
+              "vault_grant_id": {
+                "pattern": "^[a-f0-9]{32}$",
+                "title": "Vault Grant Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "task_id",
+              "source_project_id",
+              "project_id",
+              "source_local_grant_id",
+              "local_grant_id",
+              "vault_grant_id",
+              "report_sha256"
+            ],
+            "title": "ProjectRecovery",
+            "type": "object"
+          },
           "RebindReportOutput": {
             "additionalProperties": false,
             "properties": {
@@ -5191,6 +5449,124 @@
               "project_id"
             ],
             "title": "RebindReportOutput",
+            "type": "object"
+          },
+          "ReceiveResearch": {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "receive_research",
+                "title": "Action",
+                "type": "string"
+              },
+              "content": {
+                "default": "",
+                "maxLength": 2097152,
+                "title": "Content",
+                "type": "string"
+              },
+              "local_only": {
+                "default": false,
+                "title": "Local Only",
+                "type": "boolean"
+              },
+              "local_report_path": {
+                "default": "",
+                "maxLength": 1024,
+                "title": "Local Report Path",
+                "type": "string"
+              },
+              "occurred_at": {
+                "description": "Original task time, ISO 8601 with timezone; never use import time.",
+                "title": "Occurred At",
+                "type": "string"
+              },
+              "producer": {
+                "maxLength": 96,
+                "minLength": 1,
+                "title": "Producer",
+                "type": "string"
+              },
+              "project_id": {
+                "maxLength": 200,
+                "minLength": 1,
+                "title": "Project Id",
+                "type": "string"
+              },
+              "research_task_id": {
+                "default": "",
+                "pattern": "^(?:[A-Za-z0-9_-]{1,96})?$",
+                "title": "Research Task Id",
+                "type": "string"
+              },
+              "result_state": {
+                "default": "completed",
+                "enum": [
+                  "awaiting_summary",
+                  "completed",
+                  "partial",
+                  "cancelled",
+                  "no_result"
+                ],
+                "title": "Result State",
+                "type": "string"
+              },
+              "source_class": {
+                "enum": [
+                  "kr_native",
+                  "codex_official",
+                  "external_plugin"
+                ],
+                "title": "Source Class",
+                "type": "string"
+              },
+              "source_task_id": {
+                "maxLength": 240,
+                "minLength": 1,
+                "title": "Source Task Id",
+                "type": "string"
+              },
+              "sources": {
+                "description": "Producer-observed sources, including uncited material. Link-only entries carry no document text.",
+                "items": {
+                  "$ref": "#/$defs/IntakeSource"
+                },
+                "maxItems": 100,
+                "title": "Sources",
+                "type": "array"
+              },
+              "title": {
+                "maxLength": 80,
+                "minLength": 1,
+                "title": "Title",
+                "type": "string"
+              },
+              "tools": {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 40,
+                "title": "Tools",
+                "type": "array"
+              },
+              "version": {
+                "default": "final",
+                "maxLength": 48,
+                "minLength": 1,
+                "title": "Version",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "project_id",
+              "producer",
+              "source_task_id",
+              "source_class",
+              "title",
+              "occurred_at"
+            ],
+            "title": "ReceiveResearch",
             "type": "object"
           },
           "RegisterReport": {
@@ -5502,19 +5878,24 @@
                 "apply_adopt_archive": "#/$defs/AdoptArchive",
                 "apply_archive_layout": "#/$defs/ApplyArchiveLayout",
                 "apply_evidence_import": "#/$defs/ImportHistoricalEvidence",
+                "apply_project_recovery": "#/$defs/ProjectRecovery",
                 "archive_audit": "#/$defs/ArchiveAudit",
                 "archive_status": "#/$defs/ArchiveStatus",
                 "archive_task": "#/$defs/ArchiveTask",
                 "attach_evidence": "#/$defs/AttachEvidence",
                 "authorize_destination": "#/$defs/Authorize",
                 "bind_context": "#/$defs/BindContext",
+                "configure_research_archive": "#/$defs/ConfigureArchive",
                 "deliver": "#/$defs/Deliver",
                 "delivery_status": "#/$defs/DeliveryStatus",
                 "plan_adopt_archive": "#/$defs/AdoptArchive",
                 "plan_archive_layout": "#/$defs/PlanArchiveLayout",
                 "plan_evidence_import": "#/$defs/ImportHistoricalEvidence",
+                "plan_project_recovery": "#/$defs/ProjectRecovery",
                 "rebind_report_output": "#/$defs/RebindReportOutput",
+                "receive_research": "#/$defs/ReceiveResearch",
                 "register_report": "#/$defs/RegisterReport",
+                "research_intake_status": "#/$defs/IntakeStatus",
                 "restore_research": "#/$defs/RestoreResearch",
                 "retry_archive": "#/$defs/RetryArchive",
                 "revoke_destination": "#/$defs/Revoke",
@@ -5526,6 +5907,18 @@
               "propertyName": "action"
             },
             "oneOf": [
+              {
+                "$ref": "#/$defs/ProjectRecovery"
+              },
+              {
+                "$ref": "#/$defs/ConfigureArchive"
+              },
+              {
+                "$ref": "#/$defs/ReceiveResearch"
+              },
+              {
+                "$ref": "#/$defs/IntakeStatus"
+              },
               {
                 "$ref": "#/$defs/RegisterReport"
               },

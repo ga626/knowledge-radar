@@ -563,6 +563,56 @@ def test_failed_new_owner_restores_recent_ready_combination(tmp_path, monkeypatc
     assert all(p.read_bytes() == raw for p,raw in original.items())
 
 
+def test_plan_explains_old_receipt_before_activation(tmp_path, monkeypatch):
+    monkeypatch.setenv('CODEX_HOME', str(tmp_path/'codex'))
+    install, data = tmp_path/'install', tmp_path/'data'
+    first = package_fixture(tmp_path/'first', '0.8.0')
+    archive, receipt = artifact_fixture(tmp_path/'first', first)
+    installer.apply_install(first, install, data, Path(sys.executable), channel='stable',
+                            archive=archive, receipt_path=receipt)
+    previous = data/'receipts/activation.json'
+    old = json.loads(previous.read_text(encoding='utf-8'))
+    old['timing']['finished_at_epoch'] = installer.time.time() - 86400
+    previous.write_text(json.dumps(old), encoding='utf-8')
+    second = package_fixture(tmp_path/'second', '0.8.1')
+    archive, receipt = artifact_fixture(tmp_path/'second', second)
+    plan = installer.installation_plan(second, install, data, Path(sys.executable), archive=archive,
+                                       receipt_path=receipt)
+    assert plan['rollback']['automatic'] is False
+    assert plan['rollback']['reason'] == 'prior_activation_confirmation_expired'
+    assert json.loads(previous.read_text(encoding='utf-8')) == old
+    monkeypatch.setattr(installer, 'runtime_handoff', lambda *a: pytest.fail('entered maintenance'))
+    with pytest.raises(RuntimeError, match='automatic_rollback_confirmation_required'):
+        installer.apply_install(second, install, data, Path(sys.executable), channel='stable',
+                                archive=archive, receipt_path=receipt, prepared_plan=plan)
+    live = {'status': 'ready', 'pid': 20, 'source_identity': 'old', 'generation': 'G1'}
+    def query(root, active, *, start):
+        assert root == install and active == old['active'] and not start
+        return live
+    monkeypatch.setattr(installer, '_query_runtime', query)
+    plan = installer.installation_plan(second, install, data, Path(sys.executable), archive=archive, receipt_path=receipt)
+    assert plan['rollback'] == {'automatic': True, 'reason': 'matching_live_owner',
+                               'owner': {'pid': 20, 'source_identity': 'old', 'generation': 'G1'}}
+    live['generation'] = 'G2'
+    with pytest.raises(RuntimeError, match='installation_plan_stale'):
+        installer.apply_install(second, install, data, Path(sys.executable), channel='stable',
+                                archive=archive, receipt_path=receipt, prepared_plan=plan)
+
+
+def test_locked_candidate_rejects_portable_python_without_writes(tmp_path, monkeypatch):
+    package = package_fixture(tmp_path/'package', '0.7.0')
+    (package/'config/runtime-win-py312.lock').touch()
+    archive, receipt = artifact_fixture(tmp_path, package)
+    def probe(cmd, **kwargs):
+        assert cmd[0] == sys.executable and 'import sys, venv, ensurepip' in cmd[-1]
+        return installer.subprocess.CompletedProcess(cmd, 1)
+    monkeypatch.setattr(installer.subprocess, 'run', probe)
+    with pytest.raises(RuntimeError, match='installation_python_requires_full_3_12_with_venv'):
+        installer.installation_plan(package, tmp_path/'install', tmp_path/'data',
+                                   Path(sys.executable), archive=archive, receipt_path=receipt)
+    assert not (tmp_path/'install').exists() and not (tmp_path/'data').exists()
+
+
 def test_install_plan_is_pure_and_apply_rejects_stale_plan_before_maintenance(tmp_path, monkeypatch):
     monkeypatch.setenv('CODEX_HOME', str(tmp_path/'codex'))
     package = package_fixture(tmp_path, '0.7.0')

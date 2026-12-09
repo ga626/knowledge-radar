@@ -786,7 +786,7 @@ def _write(payload: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
-def open_task(*, objective: str, budget: str, considered: list[dict[str, Any]], task_id: str = "", display_title: str = "", project_name: str = "", project_id: str = "") -> dict[str, Any]:
+def open_task(*, objective: str, budget: str, considered: list[dict[str, Any]], task_id: str = "", display_title: str = "", project_name: str = "", project_id: str = "", original_created_at: str = "", archive_local_only: bool = False) -> dict[str, Any]:
     """Create or retrieve the auditable research state for one user delivery."""
     from runtime.project_identity import canonical_project_id
     project_id = canonical_project_id(project_id)
@@ -807,6 +807,9 @@ def open_task(*, objective: str, budget: str, considered: list[dict[str, Any]], 
                 raise ValueError("research_project_mismatch_use_new_task")
             if project_name and existing.get("project_name") != project_name:
                 raise ValueError("research_project_name_changed_bind_context_explicitly")
+            if archive_local_only and not existing.get("archive_local_only"):
+                # The existing task may already have an active Vault binding.
+                raise ValueError("existing_research_scope_differs_use_new_local_only_task")
             return existing
         candidates = []
         for item in considered:
@@ -832,7 +835,9 @@ def open_task(*, objective: str, budget: str, considered: list[dict[str, Any]], 
                 "project_id": project_id,
                 "report_obligation": "required",
                 "budget": str(budget),
-                "created_at": _now(),
+                "created_at": original_created_at or _now(),
+                **({"original_calendar_at": original_created_at} if original_created_at else {}),
+                **({"archive_local_only": True} if archive_local_only else {}),
                 "updated_at": _now(),
                 "status": "open",
                 "candidate_ecologies": candidates,

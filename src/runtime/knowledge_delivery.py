@@ -22,6 +22,8 @@ from runtime.knowledge import Contract, encoded, guarded_path, register_report
 from runtime.project_identity import canonical_project_id
 from runtime.research_archive import BindContext, SubmitReport, ArchiveTask, ArchiveStatus, RetryArchive, ResearchArchive, RebindReportOutput, PlanArchiveLayout, ApplyArchiveLayout, OrphanReportScan, ArchiveAudit, stable_target, DISPLAY_LAYOUT, task_display_title, calendar_layout
 from runtime.research_backup import SnapshotResearch, RestoreResearch
+from runtime.research_intake import ConfigureArchive, ReceiveResearch, IntakeStatus, ResearchIntake, receipt_id
+from runtime.archive_project_recovery import ProjectRecovery, recover_project
 
 
 class RegisterReport(Contract):
@@ -92,7 +94,7 @@ class Reindex(Contract):
     action: Literal["upgrade_index"]
 
 
-ArtifactRequest = Annotated[RegisterReport | AdoptArchive | ImportHistoricalEvidence | AttachEvidence | Authorize | Revoke | Deliver | DeliveryStatus | Reindex | BindContext | SubmitReport | ArchiveTask | ArchiveStatus | RetryArchive | RebindReportOutput | PlanArchiveLayout | ApplyArchiveLayout | OrphanReportScan | ArchiveAudit | SnapshotResearch | RestoreResearch, Field(discriminator="action")]
+ArtifactRequest = Annotated[ProjectRecovery | ConfigureArchive | ReceiveResearch | IntakeStatus | RegisterReport | AdoptArchive | ImportHistoricalEvidence | AttachEvidence | Authorize | Revoke | Deliver | DeliveryStatus | Reindex | BindContext | SubmitReport | ArchiveTask | ArchiveStatus | RetryArchive | RebindReportOutput | PlanArchiveLayout | ApplyArchiveLayout | OrphanReportScan | ArchiveAudit | SnapshotResearch | RestoreResearch, Field(discriminator="action")]
 
 
 def identity(path):
@@ -188,8 +190,14 @@ class DeliveryStore:
             row=c.execute('SELECT root,identity,project,active FROM grants WHERE id=?',(request.grant_id,)).fetchone()
         if not row or not row[3] or canonical_project_id(row[2]) != canonical_project_id(request.project_id):raise ValueError('destination_not_authorized')
         root=Path(row[0])
+        # An active grant pins an existing filesystem object. A disconnected
+        # volume can return; a different object at that path has no grant.
+        try:
+            observed_identity = identity(root)
+        except FileNotFoundError as exc:
+            raise FileNotFoundError('authorized_root_temporarily_unavailable') from exc
+        if encoded(observed_identity)!=row[1]:raise ValueError('destination_identity_changed')
         guarded_path(root,root/'__kr_scope_probe__')
-        if encoded(identity(root))!=row[1]:raise ValueError('destination_identity_changed')
         return root
 
     def _verify(self, target, files, root):
@@ -215,6 +223,8 @@ class DeliveryStore:
     def _deliver_once(self, request):
         # Lock is local/disk-only; no browser/model/network lease is held here.
         with file_write_lock(self.db):
+            if ResearchArchive(self)._ledger(request.task_id).get('archive_local_only'):
+                raise ValueError('research_task_local_only')
             root=self._grant(request)
             versions=sorted(set(request.version_ids))
             key=hashlib.sha256(encoded([stable_target(root,request.project_id),request.project_id,request.task_id,versions]).encode()).hexdigest()
@@ -373,7 +383,15 @@ class DeliveryStore:
 
 def execute(request, store=None):
     store=store or DeliveryStore()
+    if isinstance(request, ConfigureArchive):
+        return ResearchIntake(store).configure(request)
+    if isinstance(request, ReceiveResearch):
+        return ResearchIntake(store).receive(request)
+    if isinstance(request, IntakeStatus):
+        return ResearchIntake(store).status(receipt_id(request))
     archive=ResearchArchive(store)
+    if isinstance(request, ProjectRecovery):
+        return recover_project(archive, request)
     if isinstance(request,AdoptArchive):
         from runtime.archive_layout import plan_adoption, apply_adoption
         return plan_adoption(archive,request) if request.action=='plan_adopt_archive' else apply_adoption(archive,request)
@@ -412,13 +430,12 @@ def execute(request, store=None):
     if isinstance(request,RegisterReport):
         bound=archive._context(request.task_id)
         if bound and canonical_project_id(bound['project_id'])!=request.project_id:raise ValueError('research_project_mismatch_use_new_task')
+        if bound and not request.defer_delivery:
+            return archive.register_and_attach(request)
         result=register_report(assets=store.assets,**request.model_dump(exclude={'action','defer_delivery'}))
         if request.defer_delivery:
             result['archive']=archive.status(request.task_id)
             result['delivery_deferred']=True
-        elif archive._context(request.task_id):
-            archive.attach_registered(request.task_id,request.project_id,result['asset'],request.report_id)
-            result['archive']=archive.run(request.task_id)
         else:
             result['archive']=archive.status(request.task_id)
         return result

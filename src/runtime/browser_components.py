@@ -43,6 +43,19 @@ def verify_component(component, *, program=None):
     return item
 
 
+def check_component_catalog_transition(previous, current):
+    """Protect published extension identity against a rehashed same-version bundle."""
+    for name, old in previous['components'].items():
+        new = current['components'].get(name)
+        if not new or old['tree_sha256'] == new['tree_sha256']:
+            continue
+        old_version = tuple(map(int, old['version'].split('.')))
+        new_version = tuple(map(int, new['version'].split('.')))
+        # IDs are separate Chrome lineages. Do not compare their display versions.
+        if old['extension_id'] == new['extension_id'] and new_version <= old_version:
+            raise ValueError(f'component_version_must_advance:{name}')
+
+
 def component_status(component, *, program=None, install=None, state=None):
     item=verify_component(component,program=program)
     install=Path(install or os.environ.get('KR_INSTALL_ROOT') or '')
@@ -53,7 +66,8 @@ def component_status(component, *, program=None, install=None, state=None):
     if not receipt.is_file():return {**item,'status':'conflict' if folder.exists() else 'not_prepared','path':str(folder),'browser_confirmation_required':True}
     previous=json.loads(receipt.read_text(encoding='utf-8'))
     owned=previous.get('path')==str(folder) and folder.is_dir() and _files(folder)==previous.get('files')
-    return {**item,'status':('prepared' if previous.get('files')==item['files'] else 'update_available') if owned else 'conflict',
+    same_version_collision = owned and previous.get('version') == item['version'] and previous.get('files') != item['files']
+    return {**item,'status':'version_collision' if same_version_collision else ('prepared' if previous.get('files')==item['files'] else 'update_available') if owned else 'conflict',
         'path':str(folder),'browser_confirmation_required':True}
 
 
@@ -68,6 +82,7 @@ def prepare_component(component, *, program=None, install=None, state=None):
             _finish_component_switch(json.loads(journal_path.read_text(encoding='utf-8')),receipt,journal_path,install)
         item=component_status(component,program=program,install=install,state=state)
         if item['status']=='conflict':raise ValueError('component_modified_preserved')
+        if item['status']=='version_collision':raise ValueError('component_same_version_different_bundle_preserved')
         if item['status']=='prepared':return item
         folder=Path(item['path']);parent=folder.parent
         parent.mkdir(parents=True,exist_ok=True)

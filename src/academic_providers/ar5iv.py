@@ -123,7 +123,19 @@ def _html_available(url: str, timeout: float) -> bool:
     try:
         with httpx.Client(timeout=timeout, follow_redirects=True, headers={"User-Agent": "KnowledgeRadar/academic-ar5iv"}) as client:
             response = client.get(url, headers={"User-Agent": "KnowledgeRadar/academic-ar5iv", "Range": "bytes=0-2048"})
-    except Exception:
+    except httpx.RequestError as exc:
+        from generic_web.acquisition import failure_diagnostics
+        from runtime.tool_trace import record_trace_child
+        record_trace_child('collector_phase', metadata={'collector':'ar5iv', 'status':'failed',
+                           **failure_diagnostics(exc, attempts=1)})
         return False
+    from runtime.tool_trace import record_trace_child
     content_type = str(response.headers.get("content-type") or "").lower()
-    return response.status_code in {200, 206} and "html" in content_type
+    available = response.status_code in {200, 206} and "html" in content_type
+    status = response.status_code
+    reason = ('html_observed' if available else 'access_denied' if status in {401, 403} else
+              'rate_limited' if status == 429 else 'conversion_not_found' if status in {404, 410} else
+              'not_html' if status in {200, 206} else 'http_failure')
+    record_trace_child('collector_phase', metadata={'collector':'ar5iv', 'phase':'html_availability',
+                       'status':'ok' if available else 'failed', 'outcome':reason, 'http_status':status})
+    return available

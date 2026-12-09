@@ -4,16 +4,16 @@
     "browser_link": {
       "source": "browser_link/extension",
       "extension_id": "gjpefddhmkinebmgfblaidofllfckhbi",
-      "version": "0.3.20",
+      "version": "0.3.21",
       "files": {
-        "background.js": "86b8a4cb4fec46a75c9878607ad52567208cf4a3c2aaff285dc2d7ea06ff09b3",
+        "background.js": "5e405a8d3914a6567a9a4a116fbdccf9ee9287d3cf5b489acea7c90f4ab853fd",
         "content.js": "d4a45ff0ffcfaa48855ac16bef23bcfe06d7ae0e18bb62fce17aa7d29ae9ffa9",
         "icons/radar-128.png": "4e47be2c2e3315370136cbe020ee3237dffe05427819b241d824f4860ac23317",
         "icons/radar-16.png": "ee9b8a6e27fdfe4090bcc9da3ecf4d9c0d6f024a3b50c60053300a3953f92ee5",
         "icons/radar-32.png": "e197bbea7e9f89096905b4c758fcdceb4c6f6d0099b8c466b88c326039b373d8",
         "icons/radar-48.png": "4454cd66fa16719ee98cb29bdf91419d3bc95db69db18d65048be6d2aeb9c554",
         "icons/radar.svg": "23dc90c31a63ae9cfd2e128d41b714a69bb9986501dd3c449e473a332bd3882b",
-        "manifest.json": "e362b4adb67bd31ab8632b379132fdc870ee23ac8cab4a8666f221b613556873",
+        "manifest.json": "c2fca55422fe4a6df472f90848f8a660661d300498fc45577ae31a77bd4abc63",
         "sites/liepin.js": "8a5dab0a63ca2f48c59369fb7394827259eee898d79a90d7cbc87d2fd579c82b",
         "sites/maimai.js": "c82137c6db8a63e0177f0d6cc07bc12413c4bfebab7055bcdfed544db44e3301",
         "sites/registry.js": "d5c69c45ce3340fa06b04f3b37e75a8feaea6fd760cbf4187eaafcb679d5373f",
@@ -25,7 +25,7 @@
         "status.js": "f384022a0e4bb0153b82ac3bff09507dfd0f320ff448b9d6447f6baf977d7c2d",
         "visibility.js": "74f631c6bf737cd65c0320d7638a74cd821a1a9d50939ba1d0e92159f6c0c227"
       },
-      "tree_sha256": "46e7863cb6cde6d927690dc0cdbbc7c27fa83afb5b6f4972697c160af237753d",
+      "tree_sha256": "6de6adec5feddf2d701924acaebc79f9d3e8799693f6ef0fd75e8f59f4f41540",
       "distribution": "bundled_unpacked"
     },
     "opencli": {

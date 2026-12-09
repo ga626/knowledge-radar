@@ -14,7 +14,26 @@ STOP_WORDS = {"is", "the", "all", "you", "and", "for", "of", "to", "in", "an", "
               "关于", "研究", "分析", "综述", "探讨", "如何", "哪些", "我们", "以及", "中的"}
 
 
+def _pmid_query(query: str) -> str:
+    match = re.fullmatch(r'(?i)(?:PMID\s*:\s*|https://pubmed\.ncbi\.nlm\.nih\.gov/)([1-9][0-9]*)/?', query.strip())
+    if match:
+        return match.group(1)
+    # Europe PMC searches external IDs. Only the MED namespace implies a PMID.
+    match = re.fullmatch(r'(?i)(?:SRC:MED\s+AND\s+EXT_ID:\s*([1-9][0-9]*)|'
+                         r'EXT_ID:\s*([1-9][0-9]*)\s+AND\s+SRC:MED)', query.strip())
+    return (match.group(1) or match.group(2)) if match else ''
+
+
+def _europe_pmc_bare_external_id(query: str) -> str:
+    match = re.fullmatch(r'(?i)EXT_ID:\s*([1-9][0-9]*)', query.strip())
+    return match.group(1) if match else ''
+
+
 def has_query_evidence(query: str, work: AcademicWork) -> bool:
+    pmid = _pmid_query(query) or (
+        _europe_pmc_bare_external_id(query) if work.source_database == 'europepmc' and work.raw.get('source') == 'MED' else '')
+    if pmid:
+        return str(work.raw.get('pmid') or '').strip() == pmid or _pmid_query(work.url) == pmid
     doi = exact_doi_query(query)
     if doi:
         return normalize_doi(work.doi) == doi
@@ -55,8 +74,9 @@ def score_metadata_relevance_with_profiles(
     work: AcademicWork,
     profiles: dict[str, AcademicProviderProfile] | None = None,
 ) -> float:
-    if (exact_doi_query(query) or re.fullmatch(r'(?i)PMC[0-9]+', query.strip())) and has_query_evidence(query, work):
-        return 1.0
+    if (exact_doi_query(query) or _pmid_query(query) or re.fullmatch(r'(?i)PMC[0-9]+', query.strip())
+            or (work.source_database == 'europepmc' and work.raw.get('source') == 'MED' and _europe_pmc_bare_external_id(query))):
+        return 1.0 if has_query_evidence(query, work) else 0.0
     terms = _query_terms(query)
     if not terms:
         return 0.0

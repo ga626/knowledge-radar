@@ -1221,6 +1221,7 @@ def kr_research(
     display_title: Annotated[str, Field(description="Codex 根据用户目标提供的简短中文任务名，建议12至24字，保留必要产品名；不放工具名、任务ID或执行限制。省略时从原始目标提取。", max_length=80)] = "",
     project_name: Annotated[str, Field(description="可选项目名称，用于研究历史按项目归类；不提供时归入未分类项目。", max_length=80)] = "",
     project_id: Annotated[str, Field(description="Codex明确选择的稳定项目ID，与显示名分离；不得按KR安装目录猜测。", max_length=200)] = "",
+    archive_local_only: Annotated[bool, Field(description="用户明确要求本项研究仅留本机时设置，任务级限制跨回合保留。")] = False,
 ) -> ResearchWorkflowResult:
     """高层研究感知入口。
 
@@ -1245,7 +1246,8 @@ def kr_research(
     ledger = open_research_task(
         objective=task, budget=clean_budget,
         considered=list(plan.get("considered_source_ecologies") or []), task_id=research_task_id,
-        display_title=display_title, project_name=project_name, project_id=project_id)
+        display_title=display_title, project_name=project_name, project_id=project_id,
+        archive_local_only=archive_local_only)
     from runtime.research_index import ResearchIndex, ResearchWrite
     scope_index = ResearchIndex()
     declared_questions = [q if isinstance(q, ResearchQuestion) else ResearchQuestion.model_validate(q) for q in (questions or [])]
@@ -1279,6 +1281,8 @@ def kr_research(
             parent_event_id=family["parent_event_id"],
             metadata={"mode": clean_mode, "budget": clean_budget, "gap_id": family["gap_id"]},
         )
+    from runtime.research_intake import native_registration
+    archive_receipt = native_registration(ledger)
     completion_rule = "可用 finalize_research_task 记录已用来源和已知缺口，未登记保持未知；不是停止或交付许可。成果须另经绑定、submit_report 和投递回读。"
     result: Dict = {
         "schema": "knowledgeradar-research-perception/v1",
@@ -1298,7 +1302,7 @@ def kr_research(
             "project_id": ledger.get("project_id", ""),
             "project_context": research_project_context(ledger),
             "scope_registration": scope_registration,
-            "archive": {"status":"context_pending", "next_action":"manage_research_artifacts.bind_context with explicit local/Vault targets; default summary required"},
+            "archive": archive_receipt,
             "status": ledger["status"],
             "ledger_schema": ledger["schema"],
             "route_receipt_id": route_receipt_id,
@@ -1410,11 +1414,14 @@ def finalize_research_task(
     key_claims: Annotated[List[ResearchClaim], Field(description="关键主张及 supporting_evidence_ids、supporting_receipt_ids；高重要性主张缺少真实回执支持将返回 needs_repair。")],
     quality_status: Annotated[str, Field(description="可选报告检查观察，与Agent停止决定分开；未检查保持unknown。")]= "",
     transcript_status: Annotated[str, Field(description="Codex transcript 可见性，如 available、partial 或 unavailable。")]= "unavailable",
-    report_path: Annotated[str, Field(description="可选报告路径；固定版本请另用manage_research_artifacts登记。")]= "",
+    report_path: Annotated[str, Field(description="所属项目已授权本地根中的最终 Markdown 文件，保留精确正文。")]= "",
     evidence_path: Annotated[str, Field(description="可选证据sidecar路径。")]= "",
     quality_receipt_path: Annotated[str, Field(description="可选哈希绑定质量回执，不作为交卷许可。")]= "",
+    summary_text: Annotated[str, Field(description="没有本地报告时提交作者的实际收尾总结，可简述取消或无结果。", max_length=2*1024*1024)]= "",
 ) -> Dict:
     """记录深研完成状态；不规定模型应该用哪些工具或来源。"""
+    if report_path and summary_text:
+        raise ValueError("choose_final_report_file_or_summary_text")
     result = close_research_task(
         task_id=research_task_id,
         ecology_outcomes=[x.model_dump() if isinstance(x,EcologyOutcome) else x for x in ecology_outcomes],
@@ -1426,7 +1433,10 @@ def finalize_research_task(
         evidence_path=evidence_path,
         quality_receipt_path=quality_receipt_path,
     )
+    from runtime.research_intake import native_closeout
+    archive_receipt = native_closeout(result, report_path, summary_text=summary_text) if report_path or summary_text else None
     return {
+        **({"archive_intake": archive_receipt} if archive_receipt else {}),
         "schema": "knowledgeradar-research-delivery-closeout/v1",
         "status": result.get("status", "unknown_task"),
         "research_task_id": result.get("research_task_id", research_task_id),

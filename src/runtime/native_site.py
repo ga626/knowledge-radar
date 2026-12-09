@@ -146,6 +146,9 @@ class NativeSite:
         result = {**receipt, 'operation_id':original, 'automatic_replay':False,
                   'operation_generation':state.get('operation_generation',''),
                   'next_action':'inspect_original_result_or_explicitly_abandon_operation'}
+        if result.get('reason') == 'original_receipt_unavailable':
+            result.update(reconciliation_state='receipt_unavailable',
+                          next_action='explicitly_abandon_if_no_original_result_can_be_recovered')
         if not resolution:
             return result
         if receipt.get('status') == 'pending':

@@ -203,6 +203,18 @@ def test_search_does_not_fabricate_note_type_when_browser_did_not_return_one(mon
     assert result['metadata']['filter_verification'] == 'unverified'
 
 
+def test_mixed_known_and_unknown_types_cannot_verify_the_whole_filter(monkeypatch):
+    monkeypatch.setattr(oc, 'invoke', lambda *a, **k: {'ok':True, 'data':[
+        {'title':'known', 'url':URL, 'type':'image'},
+        {'title':'unknown', 'url':'https://www.xiaohongshu.com/explore/' + 'b'*24},
+        {'title':'wrong', 'url':'https://www.xiaohongshu.com/explore/' + 'c'*24, 'type':'video'},
+    ]})
+    result = oc.search('anything', 3, 'image')
+    assert result['metadata']['filter_verification']=='partial'
+    assert result['metadata']['observed_matching_count']==1 and result['metadata']['unverified_type_count']==1
+    assert [row['type_filter_match'] for row in result['items']]==['observed_match','unverified_candidate']
+
+
 def test_risk_latch_stops_before_browser(monkeypatch):
     oc.latch("SECURITY_BLOCK")
     monkeypatch.setattr(oc,"_run",lambda *a,**k:pytest.fail("risk must stop"))

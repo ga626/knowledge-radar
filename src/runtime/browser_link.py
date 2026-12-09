@@ -38,6 +38,22 @@ def _read_state(path: Path | None = None) -> dict[str, Any]:
         return {}
 
 
+def capability_gaps(payload, contract):
+    required = set(contract.get('required_operations') or ())
+    gaps = {}
+    for key, expected in (('extension_contract', contract.get('contract_version')),
+                          ('extension_build', contract.get('build_id'))):
+        actual = payload.get(key)
+        if actual != expected:
+            gaps[key] = 'missing_hello_field' if not actual else 'mismatch'
+    for key in ('extension_operations', 'host_operations'):
+        actual = payload.get(key)
+        missing = required.difference(actual if isinstance(actual, list) else ())
+        if missing:
+            gaps[key] = sorted(missing)
+    return gaps
+
+
 class BrowserLink:
     """One shared protocol client; no browser process ownership or auto-replay."""
 
@@ -82,15 +98,15 @@ class BrowserLink:
             payload = response.json()
             if not isinstance(payload, dict):
                 raise ValueError('invalid_health_result')
-            if not self.explicit_state and payload.get('extension_version')!=json.loads((Path(__file__).resolve().parents[2]/'config/browser-link.json').read_text(encoding='utf-8')).get('extension_version'):
-                return {**payload,'ok':False,'code':'browser_extension_reload_required','observation':observation}
-            if not self.explicit_state:
+            if not self.explicit_state and payload.get('connected'):
                 contract = json.loads((Path(__file__).resolve().parents[2]/'config/browser-link.json').read_text(encoding='utf-8'))
-                required = set(contract.get('required_operations', []))
-                if (payload.get('extension_contract') != contract.get('contract_version')
-                        or payload.get('extension_build') != contract.get('build_id')
-                        or not required.issubset(payload.get('extension_operations', []))
-                        or not required.issubset(payload.get('host_operations', []))):
+                if payload.get('extension_version') != contract.get('extension_version'):
+                    observation['extension_identity'] = {'expected_version': contract.get('extension_version'),
+                                                         'observed_version': payload.get('extension_version')}
+                    return {**payload,'ok':False,'code':'browser_extension_reload_required','request_executed':False,'observation':observation}
+                gaps = capability_gaps(payload, contract)
+                if gaps:
+                    observation['capability_gaps'] = gaps
                     return {**payload,'ok':False,'code':'browser_link_capability_mismatch','request_executed':False,'observation':observation}
                 host_path = Path(state.get('host_path', ''))
                 if not host_path.is_file() or hashlib.sha256(host_path.read_bytes()).hexdigest() != payload.get('host_build'):
@@ -141,7 +157,8 @@ class BrowserLink:
         if last_health.get('code') in {'browser_extension_reload_required', 'browser_link_capability_mismatch',
                 'browser_host_build_mismatch'} and last_health.get('connected'):
             return self._failure(last_health['code'],request_id,request_executed=False,
-                                 browser_readiness={'connection_reason':last_health['code']})
+                                 browser_readiness={'connection_reason':last_health['code'],
+                                                    'identity_observation':last_health.get('observation',{})})
         if not last_health.get('ok'):
             from runtime.browser_channel import ensure_borrowed_browser
             def connected():

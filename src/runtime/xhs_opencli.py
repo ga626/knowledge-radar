@@ -485,11 +485,18 @@ def search(keyword, limit, search_type, *, options=None):
     # Preserve the existing private, in-memory signed handoff for isolated workers.
     from collectors.platform.xiaohongshu import _protect_xhs_search_fetch
     _protect_xhs_search_fetch(items)
+    typed_request = search_type in {'image', 'video'}
+    verified_count = sum(item['type'] == search_type for item in items) if typed_request else 0
+    for item in items:
+        if typed_request:
+            item['type_filter_match'] = 'observed_match' if item['type'] == search_type else 'unverified_candidate'
     metadata = {"transport":"opencli", **response.get("metadata", {}),
                 "requested_search_type": search_type,
+                "observed_matching_count": verified_count,
+                "unverified_type_count": len(items) - verified_count if typed_request else 0,
                 "observed_note_types": sorted(observed_types),
-                "filter_verification": "verified" if search_type in {'image','video'} and items and observed_types == {search_type}
-                                     else "unverified" if search_type in {'image','video'} else "not_requested"}
+                "filter_verification": ("verified" if verified_count == len(items) and not filter_mismatch else
+                                        "partial" if verified_count else "unverified") if typed_request else "not_requested"}
     if filter_mismatch:
         metadata['filter_mismatch_observed'] = True
     return {"items":items,"total":len(items),"platform":"小红书","metadata":metadata}

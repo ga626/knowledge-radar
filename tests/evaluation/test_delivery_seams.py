@@ -1,8 +1,45 @@
 """交付接缝反例；不访问真实数据、账号或网络。"""
 import json
+import os
+import pytest
 
 from scripts.kr_eval import ci
 from scripts.kr_eval.core import Ledger, snapshot
+
+
+def test_docs_index_ignores_checkout_time_but_detects_changed_entries(tmp_path, monkeypatch):
+    from scripts import generate_docs_index as index
+
+    source = tmp_path / "example.md"
+    source.write_text("# Example\n", encoding="utf-8")
+    monkeypatch.setattr(index, "ROOT", tmp_path)
+    monkeypatch.setattr(index, "discover_docs", lambda: [
+        {"path": source.name, "title": source.read_text(encoding="utf-8").strip()},
+    ])
+    before = index.build_index()
+    os.utime(source, (100, 100))
+    assert index.build_index() == before
+    source.write_text("# New title\n", encoding="utf-8")
+    assert index.build_index() != before
+
+
+def test_artifact_gate_rejects_tool_listing_and_skipped_required_candidate():
+    source = 'a'*40
+    with pytest.raises(ValueError, match='business evidence'):
+        ci.check_artifact_business({'status': 'PASS', 'source_commit': source, 'tools': ['read']}, source)
+    for row in [('success', '', 'skipped', ''), ('success', 'true', 'success', ''),
+                ('success', 'true', 'skipped', ''), ('success', 'false', 'failure', ''),
+                ('failure', 'false', 'skipped', '')]:
+        with pytest.raises(ValueError, match='runtime did not pass'):
+            ci.require_artifact_runtime(*row)
+    ci.require_artifact_runtime('success', 'false', 'skipped', '')
+    ci.require_artifact_runtime('success', 'true', 'success', 'true')
+    evidence = {'status': 'PASS', 'source_commit': source, 'business': {'status': 'PASS',
+        **dict.fromkeys(('locked_runtime', 'packaged_modules_only', 'execution_owner_ready',
+                       'mcp_fixed_evidence_readback', 'local_and_vault_delivery', 'normal_shutdown'), True)}}
+    ci.check_artifact_business(evidence, source)
+    with pytest.raises(ValueError, match='mismatched'):
+        ci.check_artifact_business(evidence, 'b'*40)
 
 
 def test_forwarding_contract_uses_portable_contract_without_development_manifest(tmp_path):
