@@ -92,6 +92,23 @@ def requires_artifact_runtime(paths):
         for p in paths)
 
 
+def check_artifact_business(receipt, source):
+    business = receipt.get('business', {})
+    if (receipt.get('status') != 'PASS' or receipt.get('source_commit') != source
+            or business.get('status') != 'PASS'
+            or not all(business.get(key) is True for key in (
+                'locked_runtime', 'packaged_modules_only', 'execution_owner_ready',
+                'mcp_fixed_evidence_readback', 'local_and_vault_delivery', 'normal_shutdown'))):
+        raise ValueError('mandatory artifact business evidence missing or mismatched')
+
+
+def require_artifact_runtime(scope, required, result, verified):
+    if scope != 'success' or required not in ('true', 'false') or (
+            required == 'true' and (result, verified) != ('success', 'true')) or (
+            required == 'false' and (result, verified) != ('skipped', '')):
+        raise ValueError('mandatory artifact runtime did not pass')
+
+
 def changed_paths(root, base):
     if not base:
         return None

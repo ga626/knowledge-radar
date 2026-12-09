@@ -1149,3 +1149,108 @@ def test_effectiveness_two_real_archive_paths_share_vault_without_crossing(archi
     assert Path(b['vault']['path']).relative_to(vault).parts[0]=='MensLink'
     assert Path(b['vault']['path']).read_bytes()==Path(b['local']['path']).read_bytes()
     assert 'MensLink' not in Path(a['vault']['path']).read_text(encoding='utf-8')
+
+@pytest.mark.parametrize('entry', ['submit', 'register'])
+def test_offline_vault_keeps_fixed_report_and_catches_up_on_maintenance(archive, monkeypatch, entry):
+    from runtime.knowledge_delivery import RegisterReport, execute
+    engine, req, local, vault = archive
+    original = '这份结论应在原日期目录出现。'
+    folder = vault.rename(vault.with_name('vault-unmounted'))
+    if entry == 'register':
+        source = local / '原稿.md'
+        source.write_text(original, encoding='utf-8')
+        result = execute(RegisterReport(action='register_report', input_path=str(source),
+            approved_input_root=str(local), input_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+            project_id=req.project_id, task_id=req.task_id, report_id='final', title='研究结论'), engine.store)['archive']
+    else:
+        result = engine.submit(SubmitReport(action='submit_report', project_id=req.project_id, task_id=req.task_id,
+            title='研究结论', content=original))
+    version = result['report']['version_id']
+    assert result['retryable'] and result['completion'] == 'incomplete'
+    assert Path(req.local_report_path).read_text(encoding='utf-8') == original
+    assert not vault.exists()
+    fresh = ResearchArchive(engine.store)
+    folder.rename(vault)
+    monkeypatch.setattr('runtime.research_archive.time.time', lambda: result['retry_at'] + 1)
+    fresh.maintain()
+    fresh.maintain()
+    recovered = fresh.status(req.task_id)
+    assert recovered['summary'] == 'delivered' and recovered['report']['version_id'] == version
+    assert list(vault.rglob('总报告.md')) == [Path(recovered['vault']['path'])]
+    assert Path(recovered['vault']['path']).read_text(encoding='utf-8') == original
+
+
+def test_maintenance_recovers_report_draft_after_process_exit_between_databases(archive, monkeypatch):
+    engine, req, _, vault = archive
+    def crash(*args, **kwargs):
+        raise RuntimeError('simulated crash writing fixed evidence')
+    with monkeypatch.context() as patch:
+        patch.setattr(engine.assets, 'reference_many', crash)
+        with pytest.raises(RuntimeError, match='simulated crash'):
+            submit(engine)
+    fresh = ResearchArchive(engine.store)
+    fresh.maintain()
+    recovered = fresh.status(req.task_id)
+    assert recovered['summary'] == 'delivered'
+    assert Path(recovered['vault']['path']).read_bytes() == Path(req.local_report_path).read_bytes()
+    assert len(list(vault.rglob('总报告.md'))) == 1
+
+
+def test_preupgrade_offline_conflict_is_retried_without_rebinding(archive, monkeypatch):
+    engine, req, _, vault = archive
+    with monkeypatch.context() as patch:
+        patch.setattr(engine, 'run', lambda task:engine.status(task))
+        submit(engine)
+    context = engine._context(req.task_id)
+    context.update(failure_kind='conflict', error_code='existing_absolute_authorized_root_required')
+    engine._save(context)
+    engine.maintain()
+    assert engine.status(req.task_id)['summary'] == 'delivered'
+    assert len(list(vault.rglob('总报告.md'))) == 1
+
+
+@pytest.mark.parametrize('kind', ['late_binding', 'renewed_grant'])
+def test_maintenance_delivers_pending_report_after_explicit_vault_authorization(archive, kind):
+    engine, req, _, vault = archive
+    if kind == 'late_binding':
+        context = engine._context(req.task_id)
+        context.update(vault_grant_id='', vault_required=False, vault={'status': 'not_configured'})
+        engine._save(context)
+        before = submit(engine)
+        assert before['summary'] == 'local_only'
+    else:
+        engine.store.revoke(req.vault_grant_id)
+        before = submit(engine)
+        assert before['error_code'] == 'destination_not_authorized'
+        req = req.model_copy(update={'vault_grant_id': engine.store.authorize(Authorize(
+            action='authorize_destination', approved_root=str(vault), project_id=req.project_id))['grant_id']})
+    engine.bind(req)
+    ResearchArchive(engine.store).maintain()
+    after = engine.status(req.task_id)
+    assert after['completion'] == 'complete' and after['summary'] == 'delivered'
+    assert after['report']['version_id'] == before['report']['version_id']
+    assert Path(after['vault']['path']).read_bytes() == Path(req.local_report_path).read_bytes()
+
+
+def test_task_marked_local_only_cannot_bind_or_deliver_to_vault(archive):
+    engine, req, _, vault = archive
+    ledger.open_task(task_id='private-study', project_id=req.project_id, project_name=req.project_name,
+                     objective='仅本机', budget='fast', considered=[], archive_local_only=True)
+    binding = req.model_copy(update={'task_id': 'private-study', 'task_title': '不入库'})
+    with pytest.raises(ValueError, match='research_task_local_only'):
+        engine.bind(binding)
+    engine.bind(binding.model_copy(update={'vault_grant_id': '', 'vault_project_dir': ''}))
+    result = engine.submit(SubmitReport(action='submit_report', task_id='private-study', project_id=req.project_id,
+                                        title='仅在本机', content='仅本机保存的总结'))
+    assert result['summary'] == 'local_only'
+    with pytest.raises(ValueError, match='research_task_local_only'):
+        engine.store.deliver(Deliver(action='deliver', grant_id=req.vault_grant_id, project_id=req.project_id,
+                                     task_id='private-study', version_ids=[result['report']['version_id']]))
+    assert not list(vault.rglob('总报告.md'))
+
+
+def test_imported_calendar_uses_original_offset_across_midnight():
+    layout = calendar_layout({'created_at': '2026-11-18T18:20:00Z',
+                              'original_calendar_at': '2026-11-19T03:20:00+09:00'}, '原始研究')
+    assert (layout['calendar_date'], layout['calendar_offset']) == ('2026-11-19', '+0900')
+    assert layout['directory_title'] == '03：20 原始研究'

@@ -110,8 +110,19 @@ class PubScholarProvider(ChineseOpenAccessProvider):
             from runtime.execution_context import ExecutionStopped, check_execution
             if isinstance(exc, ExecutionStopped):
                 raise
+            from runtime.tool_trace import record_trace_child
+            record_trace_child('collector_phase', metadata={'collector':'pubscholar', 'phase':'search_http',
+                'status':'failed', 'exception_type':type(exc).__name__,
+                'http_status':getattr(getattr(exc, 'response', None), 'status_code', None)})
             check_execution()
-            data = self._search_with_browser(query=query, limit=fetch_limit)
+            try:
+                data = self._search_with_browser(query=query, limit=fetch_limit)
+            except ExecutionStopped:
+                raise
+            except Exception as browser_exc:
+                record_trace_child('collector_phase', metadata={'collector':'pubscholar', 'phase':'search_browser',
+                    'status':'failed', 'exception_type':type(browser_exc).__name__})
+                raise
 
         from .chinese_open_access import OpenAccessResults
         items = data.get("content") if isinstance(data, dict) else None

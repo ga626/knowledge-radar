@@ -12,6 +12,8 @@ from dataclasses import dataclass
 
 import httpx
 
+from .acquisition import AcquisitionDeadlineExceeded
+
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 _DNS_CACHE = {}
 _DNS_LOCK = threading.Lock()
@@ -20,7 +22,6 @@ _DNS_LOCK = threading.Lock()
 def _public_dns_for_fake_ip(host):
     """仅Fake-IP域名走固定HTTPS解析器；绝不直接放行保留地址。"""
     from runtime.proxy_config import httpx_options
-    from .acquisition import AcquisitionDeadlineExceeded
     with _DNS_LOCK:
         old = _DNS_CACHE.get(host)
         if old and old[0] > time.monotonic():

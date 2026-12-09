@@ -126,7 +126,7 @@ def settle_terminal_recording_conflicts(active):
         raise RuntimeError('terminal_recording_conflict_classification_failed') from exc
 
 
-def complete_runtime_handoff(install_root, active):
+def _query_runtime(install_root, active, *, start):
     """核内核真实身份；不宣称Codex当前session已重新绑定。"""
     try:
         executable = quiet_runtime_python(_active_runtime(Path(install_root), active))
@@ -134,15 +134,22 @@ def complete_runtime_handoff(install_root, active):
         environment.update(cli_lifecycle().active_environment(active))
         for key in ('KR_OWNER_ROOT', 'KR_RUNTIME_ROLE'):
             environment.pop(key, None)
+        if not start:
+            environment['PYTHONDONTWRITEBYTECODE'] = '1'
+        operation = 'start(timeout=35)' if start else 'status()'
         command = [str(executable), '-X', 'utf8', '-c',
-            'import json; from runtime.execution_owner import OwnerClient; print(json.dumps(OwnerClient().start(timeout=35)))']
+            'import json; from runtime.execution_owner import OwnerClient; print(json.dumps(OwnerClient().'+operation+'))']
         result = subprocess.run(command, env=environment, cwd=active['program_root'],
-            capture_output=True, text=True, encoding='utf-8', timeout=45, check=False,
+            capture_output=True, text=True, encoding='utf-8', timeout=45 if start else 6, check=False,
             **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}))
         value = json.loads(result.stdout) if result.returncode == 0 else {'status':'unavailable', 'reason':'runtime_start_failed', 'exit_code': result.returncode}
         return {key: value[key] for key in ('status', 'reason', 'exit_code', 'pid', 'generation', 'source_identity', 'protocol', 'layer') if key in value}
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
         return {'status': 'unavailable', 'reason': type(exc).__name__}
+
+
+def complete_runtime_handoff(install_root, active):
+    return _query_runtime(install_root, active, start=True)
 
 
 @installation_maintenance
@@ -173,6 +180,7 @@ def _prepare_bundled_component(program_root, install_root, data_root, component)
     arguments={'program':program_root,'install':install_root,'state':data_root/'state'}
     status=component_status(component,**arguments)
     if status['status']=='prepared':return status
+    if status['status']=='version_collision':raise ValueError('component_same_version_different_bundle_preserved')
     if component=='opencli':_quiesce_data_bridges(data_root)
     lifecycle=browser_link_lifecycle()
     state=None;drained={}
@@ -1635,6 +1643,43 @@ def client_handoff_plan(active, package_root):
         return {'requires_host_refresh': True, 'reason':'legacy_or_unknown_client_contract'}
 
 
+def rollback_eligibility(active, handoff, receipt_bytes, *, now, owner=None):
+    if not active:
+        return {'automatic': False, 'reason': 'first_install'}
+    if not handoff.get('data_rollback_compatible'):
+        return {'automatic': False, 'reason': 'data_contract_not_verified'}
+    if (owner and owner.get('status') == 'ready' and owner.get('generation')
+            and owner.get('source_identity') and type(owner.get('pid')) is int and owner['pid'] > 0):
+        return {'automatic': True, 'reason': 'matching_live_owner',
+                'owner': {key: owner[key] for key in ('generation', 'pid', 'source_identity')}}
+    try:
+        prior = json.loads(receipt_bytes or '{}')
+        if prior.get('active') != active or prior.get('runtime_readiness', {}).get('status') != 'ready':
+            return {'automatic': False, 'reason': 'prior_active_not_confirmed_ready'}
+        confirmed = prior.get('timing', {}).get('finished_at_epoch')
+        if type(confirmed) not in (float, int) or not 0 <= now - confirmed <= 300:
+            return {'automatic': False, 'reason': 'prior_activation_confirmation_expired'}
+        return {'automatic': True, 'reason': 'recent_matching_ready_activation',
+                'valid_until_epoch': confirmed + 300}
+    except (ValueError, TypeError, AttributeError):
+        return {'automatic': False, 'reason': 'prior_activation_invalid'}
+
+
+def check_packaged_python(python_exe, package_root):
+    # A hash-locked distributable must be runnable without the developer Python.
+    if not (package_root/'config/runtime-win-py312.lock').is_file():
+        return
+    try:
+        result = subprocess.run([str(python_exe), '-I', '-c',
+            'import sys, venv, ensurepip; sys.exit(int(sys.version_info[:2] != (3, 12)))'],
+            cwd=package_root, capture_output=True, timeout=10, check=False,
+            **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}))
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError('installation_python_probe_failed') from exc
+    if result.returncode:
+        raise RuntimeError('installation_python_requires_full_3_12_with_venv')
+
+
 def installation_plan(package_root, install_root, data_root, python_exe, *, archive, receipt_path):
     """与 apply 共用校验，完全不初始化数据、不暂停内核、不修历史任务。"""
     install_root, data_root = install_root.resolve(), data_root.resolve()
@@ -1642,6 +1687,7 @@ def installation_plan(package_root, install_root, data_root, python_exe, *, arch
     plan = build_plan(package_root, install_root, data_root, python_exe)
     if not (package_root/'src/server.py').is_file() or not python_exe.is_file():
         raise RuntimeError('installation_source_or_python_missing')
+    check_packaged_python(python_exe, package_root)
     if any(data_root.is_relative_to(install_root/name) for name in ('app', 'runtime')):
         raise RuntimeError('data root must not be inside immutable app or runtime directory')
     active = load_active(install_root) if (install_root/'active.json').is_file() else None
@@ -1650,9 +1696,17 @@ def installation_plan(package_root, install_root, data_root, python_exe, *, arch
     state = _installation_state(install_root, data_root, plan.get('browser_link', {}))
     if plan.get('browser_link', {}).get('registration'):
         browser_link_lifecycle()._assert_owned(state['registration'], install_root)
+    handoff = client_handoff_plan(active, package_root)
+    prior_receipt = data_root/'receipts/activation.json'
+    prior = prior_receipt.read_bytes() if prior_receipt.is_file() else None
+    if state['files'][str(prior_receipt)] != (hashlib.sha256(prior).hexdigest() if prior is not None else None):
+        raise RuntimeError('installation_plan_stale')
     payload = {**plan, 'artifact': receipt, 'before': state,
                'read_only': True, 'data_migration': 'not_permitted', 'active_before': active,
-               'client_handoff': client_handoff_plan(active, package_root)}
+               'client_handoff': handoff,
+               'rollback': rollback_eligibility(active, handoff, prior, now=time.time(),
+                    owner=_query_runtime(install_root, active, start=False)
+                    if active and handoff.get('data_rollback_compatible') else None)}
     payload['fingerprint'] = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
     return payload
 
@@ -1844,6 +1898,7 @@ def apply_install(
     enable_console_autostart: bool = False,
     prepared_plan: dict | None = None,
     allow_host_refresh: bool = False,
+    allow_manual_rollback: bool = False,
 ) -> dict[str, Any]:
     if archive is None or receipt_path is None:
         raise RuntimeError('apply requires --archive and --receipt; use plan to inspect without changes')
@@ -1857,24 +1912,32 @@ def apply_install(
         raise RuntimeError('installation_plan_stale')
     if plan['client_handoff']['requires_host_refresh'] and not allow_host_refresh:
         raise RuntimeError('host_refresh_required_before_activation: inspect plan and use --allow-host-refresh')
+    if plan['active_before'] and not plan['client_handoff'].get('data_rollback_compatible'):
+        raise RuntimeError('activation_data_rollback_contract_unknown_or_changed')
+    if plan['active_before'] and not plan['rollback']['automatic'] and not allow_manual_rollback:
+        raise RuntimeError('automatic_rollback_confirmation_required: ' + plan['rollback']['reason'])
     recovery = _ActivationRecovery(install_root.resolve(), data_root.resolve(), plan['before']['startup_task'])
     started, clock = time.time(), time.monotonic()
+    prior = recovery.before.get(data_root.resolve()/'receipts/activation.json')
+    eligibility = plan['rollback']
+    if ({str(path): hashlib.sha256(body).hexdigest() if body is not None else None
+            for path, body in recovery.before.items()} != plan['before']['files']):
+        raise RuntimeError('installation_plan_stale')
+    if (eligibility['reason'] == 'recent_matching_ready_activation'
+            and rollback_eligibility(plan['active_before'], plan['client_handoff'], prior, now=started) != eligibility):
+        raise RuntimeError('installation_plan_stale')
     try:
         result = _apply_install(package_root, install_root, data_root, python_exe, channel=channel,
             archive=archive, receipt_path=receipt_path, enable_console_autostart=enable_console_autostart,
             recovery=recovery, prepared_plan=plan)
         # 只在同一数据合同且上一组合有 ready 回执时自动恢复；外部429不在此判断。
-        if result.get('runtime_readiness', {}).get('status') != 'ready' and plan.get('active_before'):
-            before_receipt = recovery.before.get(data_root.resolve()/'receipts/activation.json')
-            prior = json.loads(before_receipt) if before_receipt else {}
-            recent = 0 <= started - prior.get('timing', {}).get('finished_at_epoch', 0) <= 300
-            if (plan['client_handoff'].get('data_rollback_compatible') and recent
-                    and prior.get('runtime_readiness', {}).get('status') == 'ready' and prior.get('active') == plan['active_before']):
-                raise RuntimeError('candidate_internal_readiness_failed')
+        if result.get('runtime_readiness', {}).get('status') != 'ready' and eligibility['automatic']:
+            raise RuntimeError('candidate_internal_readiness_failed')
         result['timing'] = {'started_at_epoch': started, 'finished_at_epoch': time.time(),
                             'elapsed_s': time.monotonic()-clock}
         result['completion'] = 'pending_native_confirmation'
         result['client_handoff'] = plan['client_handoff']
+        result['rollback'] = eligibility
         with recovery.step():
             write_json_atomic(data_root/'receipts/activation.json', result)
         return result
@@ -2116,6 +2179,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--receipt", default="", help="candidate/release receipt JSON matching --archive")
     parser.add_argument('--prepared-plan', default='', help='read-only plan JSON; reject changes before mutation')
     parser.add_argument('--allow-host-refresh', action='store_true', help='acknowledge the pre-activation client refresh requirement; does not restart Desktop')
+    parser.add_argument('--allow-manual-rollback', action='store_true',
+                        help='acknowledge the reviewed plan cannot automatically restore prior runtime readiness')
     parser.add_argument(
         "--legacy-root", default="", help="existing private development/runtime root; read only for migration"
     )
@@ -2198,6 +2263,7 @@ def main(argv: list[str] | None = None) -> int:
                 receipt_path=Path(args.receipt).resolve() if args.receipt else None,
                 enable_console_autostart=not args.no_console_autostart,
                 prepared_plan=json.loads(Path(args.prepared_plan).read_text(encoding='utf-8-sig')) if args.prepared_plan else None,
+                allow_manual_rollback=args.allow_manual_rollback,
                 allow_host_refresh=args.allow_host_refresh,
             )
         elif args.command == "status":

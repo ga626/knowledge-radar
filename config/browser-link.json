@@ -9,9 +9,9 @@
   "distribution": "bundled_unpacked",
   "max_inflight": 2,
   "per_site_inflight": 1,
-  "extension_version": "0.3.20",
+  "extension_version": "0.3.21",
   "contract_version": 1,
-  "build_id": "link-capabilities-20261117-1",
+  "build_id": "link-capabilities-20261118-1",
   "required_operations": [
     "search",
     "detail",

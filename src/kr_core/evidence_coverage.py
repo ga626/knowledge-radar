@@ -2,6 +2,22 @@
 from __future__ import annotations
 import re
 
+# 生产与投递共享分类：这些列表都保存固定版本，但不是人读正文。
+DIAGNOSTIC_ASSET_KINDS = frozenset({'media_ledger', 'comment_media_ledger', 'document_receipt', 'processing_receipt'})
+STRUCTURED_DETAIL_ASSET_KINDS = ('comments', 'images', 'tables', 'media_manifest', 'media_ledger',
+                                 'comment_media_ledger', 'answer_directory')
+
+
+def salary_observation(response):
+    if response.get('content_type') != 'recruitment_job_detail' or response.get('salary_claim_allowed') is not True:
+        return None
+    source = {'readable_dom':'page_dom', 'ocr_observed':'rendered_region_ocr'}.get(response.get('salary_status'))
+    text = str(response.get('salary') or '').strip()
+    if not source or not text or len(text) > 80 or any(ord(c) < 32 or 0xe000 <= ord(c) <= 0xf8ff for c in text):
+        return None
+    # 只保存原值和出处，不从币种、周期或招聘用语猜年薪。
+    return {'text': text, 'source': source}
+
 
 def error_shell_only(text):
     """明确错误消息加导航、且没有其他正文；不凭标题、长度或单个错误词拒绝。"""
@@ -118,6 +134,9 @@ def content_coverage(response, requested=None, *, task_lookup=None):
         acquired = acquired or observed_zero_comments or observed_empty_text
         if isinstance(value, str) and value.strip().lower() in {'pending', 'processing', 'failed', 'error'}:
             acquired = False
+        if part == 'content' and metadata.get('table_readiness') == 'empty_table_data_unconfirmed':
+            # The page text is independent of the table dataset. Keep its bytes, but do not attest data rows.
+            body['actual_scope'] = 'page_text_table_data_unverified'
         if part == 'content' and (response.get('failure_type') in {'empty_detail', 'insufficient_content'} or metadata.get('content_quality') in {'empty', 'insufficient', 'metadata_only'}):
             acquired = False
         if part == 'content' and body['missing_reason']:
@@ -156,7 +175,9 @@ def content_coverage(response, requested=None, *, task_lookup=None):
                 result[part].update(state='not_applicable' if enhancement.get('status')=='not_applicable' else 'acquired',
                     coverage='not_applicable' if enhancement.get('status')=='not_applicable' else 'requested_window', missing_reason='')
                 if part in gaps: gaps.remove(part)
-    if result['comments']['requested'] is True and response.get('comments_complete') is False:
+    comment_meta = response.get('comments_metadata') or {}
+    window_complete = comment_meta.get('request_window_complete', response.get('comments_complete'))
+    if result['comments']['requested'] is True and window_complete is False:
         result['comments'].update(coverage='partial', missing_reason='requested_comment_window_incomplete')
         if 'comments' not in gaps:
             gaps.append('comments')

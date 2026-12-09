@@ -141,6 +141,10 @@ class EvidenceStore:
                         if response['provenance'].get('processing_key'):
                             metadata['evidence_identity'] = ':'.join(filter(None, (metadata.get('evidence_identity', ''), response['provenance']['processing_key'])))
                     observed = {key:response[key] for key in ('quality_warnings','asr_boundary_diagnostics') if response.get(key)}
+                    from kr_core.evidence_coverage import salary_observation
+                    salary = salary_observation(response) if kind == 'content' else None
+                    if salary:
+                        observed['salary_observation'] = salary
                     if isinstance(response.get('salary_evidence'), dict):
                         observed['salary_ocr'] = response['salary_evidence']
                     if observed:
@@ -182,7 +186,8 @@ class EvidenceStore:
                         metadata={'extractor':'common-document-receipt', 'coverage':'processing_facts_not_semantic_quality'}))
                 except (OSError, ValueError) as exc:
                     response.setdefault('evidence_storage_gaps', []).append({'part':'document_receipt', 'reason':str(exc)})
-            for part in ('comments', 'images', 'tables', 'media_manifest', 'media_ledger', 'comment_media_ledger', 'answer_directory'):
+            from kr_core.evidence_coverage import STRUCTURED_DETAIL_ASSET_KINDS
+            for part in STRUCTURED_DETAIL_ASSET_KINDS:
                 entries = response.get(part)
                 if not isinstance(entries, list) or not entries:
                     continue

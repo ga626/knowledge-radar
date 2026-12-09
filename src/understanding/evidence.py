@@ -91,7 +91,8 @@ def build_detail_evidence(url: str, platform: str, result: Dict[str, Any], *, no
             "extraction_status": "extracted" if extracted else "failed" if has_error else "insufficient_content",
             "retrieval_status": "failed" if has_error else "received",
             "identity_status": "unverified",
-            "content_completeness": "substantive_text" if extracted else "insufficient",
+            "content_completeness": ("substantive_text" if observation["body_state"] == "body"
+                                     else observation["body_state"]) if extracted else "insufficient",
             "published_at_confidence": freshness if freshness in {"future", "unknown"} else "parsed",
             "source_verification": "unverified",
             "claim_verification": "unverified",

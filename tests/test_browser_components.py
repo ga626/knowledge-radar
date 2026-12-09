@@ -44,8 +44,11 @@ def _changed_bundle(tmp_path, revision):
         (program/'config').mkdir()
         shutil.copyfile(root/'config/browser-components.json',program/'config/browser-components.json')
     (program/'browser_link/extension/revision.txt').write_text(str(revision))
+    manifest=program/'browser_link/extension/manifest.json'
+    data=json.loads(manifest.read_bytes());data['version']=f'0.4.{revision}'
+    manifest.write_text(json.dumps(data),encoding='utf-8')
     path=program/'config/browser-components.json';catalog=json.loads(path.read_text())
-    item=catalog['components']['browser_link'];item['files']=_files(program/item['source'])
+    item=catalog['components']['browser_link'];item['version']=data['version'];item['files']=_files(program/item['source'])
     item['tree_sha256']=hashlib.sha256(json.dumps(item['files'],sort_keys=True,separators=(',',':')).encode()).hexdigest()
     path.write_text(json.dumps(catalog))
     return program

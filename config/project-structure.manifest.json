@@ -46,6 +46,7 @@
     "delivery": "Human-readable critical-conclusion review is projected when claims exist or explicitly requested; plain reports retain exact text without empty review tables. Missing review remains visible in the ledger."
   },
   "research_archive_contract": {
+    "intake": "Project-scoped grants pin the original destination. A producer submits its stable task, version, original timezone, report and source coverage through manage_research_artifacts or the explicitly enabled project inbox. Received envelopes survive an unavailable destination and are retried without replacing existing files.",
     "new_task_layout": "<project>/<year>年/<month>月/<month>月<day>日/<hour>：<minute> <task>/",
     "history_migration": "Explicit identity and hash checked plan/apply; preserve source versions and user changes.",
     "delivery_progress": "Evidence retention and Vault delivery have independent completion; late Vault binding replays fixed historical rounds.",

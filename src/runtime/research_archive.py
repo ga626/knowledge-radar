@@ -118,6 +118,8 @@ def _vault_required(context: dict) -> bool:
 
 
 def _terminal_summary(context: dict) -> str:
+    if context.get('report_draft'):
+        return 'registered'
     if not context.get('report'):
         return 'summary_pending'
     if context.get('report', {}).get('role', 'final') != 'final':
@@ -269,7 +271,13 @@ def task_display_title(metadata, title):
 def calendar_layout(metadata, title):
     """首次创建时固定本地日历；日期在父级，时间用 Windows 安全全角冒号。"""
     try:
-        created=datetime.fromisoformat(str(metadata.get('created_at')).replace('Z','+00:00')).astimezone()
+        original = metadata.get('original_calendar_at')
+        created = datetime.fromisoformat(str(original or metadata.get('created_at')).replace('Z', '+00:00'))
+        if original:
+            if created.utcoffset() is None:
+                raise ValueError('archive_original_time_zone_required')
+        else:
+            created = created.astimezone()
     except (ValueError,TypeError):
         raise ValueError('archive_original_creation_time_required') from None
     return {'directory_layout':'project-calendar-task-v3', 'directory_year':f'{created.year}年',
@@ -379,18 +387,18 @@ def _source_markdown_links(text, source_url):
 def readable_asset(assets, row):
     """人读派生件保留父版本；机器资产从展示排除，不能改扩展名冒充正文。"""
     kind=row['kind'];meta=json.loads(row['metadata']);text=assets._verified_text(row)
-    from kr_core.evidence_coverage import body_observation
+    from kr_core.evidence_coverage import body_observation, DIAGNOSTIC_ASSET_KINDS
     observation = body_observation({'title':row['title'], 'content':text, 'metadata':meta})
     if observation['missing_reason']:
         return None, '诊断页面（非正文）：' + observation['missing_reason']
     if kind in {'transcript_map','images','media_manifest'}:
         return None, '仅供机器定位或媒体引用'
-    if kind in {'media_ledger','document_receipt','processing_receipt'}:
+    if kind in DIAGNOSTIC_ASSET_KINDS:
         return None, '已保存的机器诊断回执（非正文，不生成重复资料）'
-    if kind == 'academic_card':
-        return None, '学术候选元数据卡（非论文全文，保留在候选池与固定证据库）'
+    if kind in {'academic_card','answer_directory'}:
+        return None, '候选或目录（非正文，保留固定版本）：' + kind
     if kind not in {'content','host_snapshot','video_description','transcript','ocr_text','pdf_text','document_text','academic_fulltext','readable_text','comments','tables','report'}:
-        return None, '未知资料类型，需显式提供正文转换'
+        return None, '正文转换失败：未知资料类型，需显式提供正文转换：' + kind
     rendered=text
     if kind in {'comments','tables'}:
         rendered=_readable_structure(kind,text,meta)
@@ -467,9 +475,12 @@ def asset_header(row, *, include_title=False):
     provenance=meta.get('provenance') or {}
     attribution='；'.join(label+'：'+clean(provenance[key]) for key,label in
         (('publisher','发布者'),('author','署名'),('published_at','原文时间')) if provenance.get(key))
+    salary = provenance.get('salary_observation') or {}
+    salary_source = {'page_dom':'原页可读文字','rendered_region_ocr':'同页薪资区域 OCR'}.get(salary.get('source'))
     return (title+'> [!info] 资料摘要\n'
             f'> 来源网站：{clean(site)} · [原文](<{row["source_url"].replace(">","%3E").replace(chr(10),"")}>)\n'
-            + (f'> {attribution}\n' if attribution else '') +
+            + (f'> {attribution}\n' if attribution else '')
+            + (f'> 薪资：{clean(salary["text"])}（{salary_source}）\n' if salary_source and salary.get('text') else '') +
             f'> 处理方式：{clean(processing_description(row,meta))}\n'
             f'> 资料内容：{labels.get(kind,kind)}；语言：{clean(meta.get("language") or "未标注，保持原文")}；完整性：{clean(coverage_label)}\n'
             f'> 采集时间：{clean(original or "未记录")}\n\n---\n\n')
@@ -494,6 +505,7 @@ class ResearchArchive:
         with self._connection() as c:
             c.executescript('''
             CREATE TABLE IF NOT EXISTS research_context(task_id TEXT PRIMARY KEY,payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS archive_report_drafts(task_id TEXT PRIMARY KEY,payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS archive_rounds(id TEXT PRIMARY KEY,task_id TEXT NOT NULL,watermark INTEGER NOT NULL,payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS archive_members(round_id TEXT NOT NULL,ordinal INTEGER NOT NULL,version_id TEXT NOT NULL,PRIMARY KEY(round_id,ordinal));
             CREATE TABLE IF NOT EXISTS archive_parts(round_id TEXT NOT NULL,ordinal INTEGER NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(round_id,ordinal));
@@ -609,8 +621,12 @@ class ResearchArchive:
             row = c.execute('SELECT payload FROM research_context WHERE task_id=?', (task,)).fetchone()
         return json.loads(row[0]) if row else None
 
-    def _save(self, context):
+    def _save(self, context, *, draft=None, clear_draft=False):
         with self._connection() as c:
+            if draft is not None:
+                c.execute('INSERT INTO archive_report_drafts VALUES(?,?)', (context['task_id'], encoded(draft)))
+            if clear_draft:
+                c.execute('DELETE FROM archive_report_drafts WHERE task_id=?', (context['task_id'],))
             c.execute('INSERT INTO research_context VALUES(?,?) ON CONFLICT(task_id) DO UPDATE SET payload=excluded.payload', (context['task_id'], encoded(context)))
 
     def _grant(self, grant_id, project):
@@ -629,6 +645,10 @@ class ResearchArchive:
     def bind(self, request):
         self._ensure()
         with file_write_lock(self.root/('archive-'+sha(request.task_id.encode()))):
+            task_record = self._ledger(request.task_id)
+            local_only = bool(task_record.get('archive_local_only'))
+            if local_only and (request.vault_grant_id or request.vault_required or request.vault_project_dir):
+                raise ValueError('research_task_local_only')
             local = self._grant(request.local_grant_id, request.project_id)
             target = guarded_path(local, request.local_report_path)
             # Compare existing explicit bindings, never infer project identity
@@ -651,7 +671,7 @@ class ResearchArchive:
             old = self._context(request.task_id)
             required = bool(vault or request.vault_required is True or
                             (old and _vault_required(old)) or
-                            (request.vault_required is None and self._project_vault_required(request.project_id)))
+                            (not local_only and request.vault_required is None and self._project_vault_required(request.project_id)))
             if required and not vault:
                 raise ValueError('vault_grant_required')
             if request.vault_project_dir:
@@ -663,10 +683,10 @@ class ResearchArchive:
                 local={'status':'pending'}, vault={'status':'pending' if vault else 'not_configured'}, last_watermark=0,
                 observed_revision=0, retry_at=0, attempts=0, error_code='', remote_synced='not_applicable',display_layout=DISPLAY_LAYOUT,
                 vault_required=required,
-                directory_title=task_display_title(self._ledger(request.task_id),request.task_title))
+                directory_title=task_display_title(task_record,request.task_title))
             context['project_identity']={'source':'explicit_shared_local_root' if conflicts else 'explicit_project_binding',
                 'host_verified':False,'project_id':request.project_id,'local_root':str(local)}
-            if not old:context.update(calendar_layout(self._ledger(request.task_id),request.task_title))
+            if not old:context.update(calendar_layout(task_record,request.task_title))
             context['vault_relative']=str(Path(request.vault_project_dir or _safe_name(request.project_name,'未命名项目'))/_safe_name(request.task_title,'未命名调研'))
             if old:
                 if canonical_project_id(old.get('project_id', '')) != request.project_id:
@@ -687,11 +707,17 @@ class ResearchArchive:
                         next_root = self._grant(context[field], request.project_id)
                         if stable_target(prior_root,request.project_id) != stable_target(next_root,request.project_id):
                             raise ValueError('archive_target_changed')
+                if vault and not old.get('vault_grant_id'):
+                    old['vault'] = {'status': 'pending'}
+                if old.get('error_code') == 'destination_not_authorized':
+                    # Both current grants and original target identities were checked above.
+                    old.update(error_code='', failure_kind='', attempts=0, retry_at=0)
                 old.update(project_name=request.project_name, task_title=request.task_title,
                     local_grant_id=request.local_grant_id, vault_grant_id=request.vault_grant_id,
                     vault_project_dir=request.vault_project_dir or old.get('vault_project_dir',''),
                     vault_required=bool(required or _vault_required(old)),
                     context_revision=old['context_revision']+1)
+                old['summary'] = _terminal_summary(old)
                 context = old
             self._bind_ledger(request,validate_only=True)
             if not old and vault:
@@ -758,7 +784,7 @@ class ResearchArchive:
             pending=c.execute("SELECT COUNT(*) FROM archive_rounds WHERE task_id=? AND COALESCE(json_extract(payload,'$.role'),'archive')!='selection' AND (json_extract(payload,'$.status')!='local_committed' OR (? AND json_extract(payload,'$.target')='kr_evidence_store'))",(task,bool(context.get('vault_grant_id')))).fetchone()[0]
             conversion_gaps=sum(number for (raw,) in c.execute('SELECT payload FROM archive_rounds WHERE task_id=?',(task,)) for reason,number in json.loads(raw).get('skipped_assets',{}).items() if reason.startswith('正文转换失败'))
             for row in c.execute("SELECT id,payload FROM archive_rounds WHERE task_id=? AND COALESCE(json_extract(payload,'$.role'),'archive')!='selection' ORDER BY watermark DESC LIMIT 10",(task,)):
-                item=json.loads(row[1]);rounds.append({'round_id':row[0],**{key:item.get(key) for key in ('status','count','path','watermark','navigation','skipped_assets')}})
+                item=json.loads(row[1]);rounds.append({'round_id':row[0],**{key:item.get(key) for key in ('status','count','path','watermark','navigation','skipped_assets','skipped_asset_samples')}})
         pending+=int(self._content_watermark(context)>context['last_watermark'])
         complete=context.get('summary') in {'delivered','local_only'} and not pending and not conversion_gaps and not gap and not context.get('error_code')
         fixed_review=(context.get('report') or {}).get('review_snapshot')
@@ -796,19 +822,39 @@ class ResearchArchive:
             for state in _MAINTENANCE.values():
                 state['keep_alive'] = True
 
-    def attach_registered(self, task, project, ref, report_id):
+    def register_and_attach(self, request):
+        from runtime.knowledge import prepare_registered_report
+        task = request.task_id
+        inputs = request.model_dump(exclude={'action', 'defer_delivery'})
         with file_write_lock(self.root/('archive-'+sha(task.encode()))):
-            context=self._context(task)
-            if not context or canonical_project_id(context['project_id'])!=canonical_project_id(project):raise ValueError('research_project_mismatch_use_new_task')
-            fixed={'version_id':ref['version_id'],'sha256':ref['raw_sha256'],'report_id':report_id,'source_watermark':self._content_watermark(context)}
-            if context.get('vault_grant_id'):
-                root=self._grant(context['vault_grant_id'],project)
-                fixed['vault_name']=self._display_path(root,self._task_directory(context),['report',project,task,report_id],'总报告',suffix='.md').name
-            if context.get('report'):
-                if any(context['report'].get(key)!=fixed[key] for key in ('version_id','sha256','report_id')):raise ValueError('report_id_already_fixed_use_new_report_id_and_explicit_path')
-                return
-            context.update(report=fixed,summary='registered',retry_at=0)
-            self._save(context)
+            context = self._context(task)
+            if not context or canonical_project_id(context['project_id']) != request.project_id:
+                raise ValueError('research_project_mismatch_use_new_task')
+            self._ensure()
+            self._materialize_report_draft(context)
+            draft = prepare_registered_report(assets=self.assets, **inputs)
+            fixed = context.get('report')
+            if fixed:
+                # Content, report ID and provenance are all part of the fixed identity.
+                if fixed['report_id'] != request.report_id or fixed['sha256'] != request.input_sha256:
+                    raise ValueError('report_id_already_fixed_use_new_report_id_and_explicit_path')
+                with self._assets_connection() as c:
+                    row = dict(c.execute('SELECT * FROM assets WHERE version_id=?', (fixed['version_id'],)).fetchone())
+                    self.assets.assert_available(c, row)
+                    self.assets._verified_text(row)
+                    if json.loads(row['metadata']).get('extractor') != draft['metadata']['extractor']:
+                        raise ValueError('report_id_already_fixed_use_new_report_id_and_explicit_path')
+                    ref = self.assets._ref(row)
+            else:
+                draft['report'] = {'report_id': request.report_id, 'sha256': request.input_sha256,
+                                   'source_watermark': self._content_watermark(context)}
+                draft['reference_versions'] = draft['metadata']['derived_from']
+                context.update(report_draft=True, summary='registered', retry_at=0, error_code='', failure_kind='')
+                self._save(context, draft=draft)
+                ref = self._materialize_report_draft(context)
+        self._wake()
+        return {'status':'registered', 'asset':ref, 'input_sha256':request.input_sha256,
+                'evidence_assets':[ref], 'archive':self.run(task)}
 
     def rebind_report_output(self, request):
         """只有显式新目标才补交；撤销/删除或人工修改从不触发自动另存。"""
@@ -832,6 +878,43 @@ class ResearchArchive:
             self._save(context)
         return self.run(request.task_id,retry=True)
 
+    def _materialize_report_draft(self, context):
+        # Store the projected body and delivery intent together before touching
+        # the separate evidence database. Both evidence writes are idempotent.
+        if not context.get('report_draft'):
+            return
+        with self._connection() as conn:
+            row = conn.execute('SELECT payload FROM archive_report_drafts WHERE task_id=?',
+                               (context['task_id'],)).fetchone()
+        if not row:
+            raise ValueError('report_draft_missing')
+        draft = json.loads(row[0])
+        report = draft['report']
+        project, task = context['project_id'], context['task_id']
+        key = sha(encoded([project, task, report['report_id']]).encode())
+        ref = self.assets.put('kr-report:' + key, draft['content'], kind='report',
+                              title=draft['title'], metadata=draft['metadata'])
+        versions = [ref['version_id'], *draft.get('reference_versions', [])]
+        self.assets.reference_many(versions, task, project_id=project, task_id=task)
+        promoted = dict(context, report=dict(report, version_id=ref['version_id']), summary='registered')
+        promoted.pop('report_draft')
+        self._save(promoted, clear_draft=True)
+        context.clear()
+        context.update(promoted)
+        return ref
+
+    def _vault_report_path(self, context, root):
+        report = context['report']
+        if report.get('vault_report_path'):
+            return Path(report['vault_report_path'])
+        folder = self._task_directory(context)
+        if 'vault_name' not in report:
+            owner = ['report', context['project_id'], context['task_id'], report['report_id']]
+            title = report.get('vault_title', '总报告')
+            report['vault_name'] = self._display_path(root, folder, owner, title, suffix='.md').name
+            self._save(context)
+        return folder / report['vault_name']
+
     def submit(self, request):
         with file_write_lock(self.root/('archive-'+sha(request.task_id.encode()))):
             context=self._context(request.task_id)
@@ -839,6 +922,7 @@ class ResearchArchive:
                 raise ValueError('bind_archive_context_first')
             if canonical_project_id(context['project_id'])!=request.project_id:
                 raise ValueError('research_project_mismatch_use_new_task')
+            self._materialize_report_draft(context)
             body=request.content
             if request.input_path:
                 path=guarded_path(self._grant(context['local_grant_id'],request.project_id),request.input_path,require_file=True)
@@ -890,7 +974,10 @@ class ResearchArchive:
                 raise ValueError('report_id_already_fixed_use_new_report_id_and_explicit_path')
             local_path=request.local_report_path or (context['local_report_path'] if not context.get('report') or replacing else '')
             if not local_path:raise ValueError('new_report_requires_explicit_local_path')
-            guarded_path(self._grant(context['local_grant_id'],request.project_id),local_path)
+            # The exact bound output has already been validated. Revalidate
+            # every target when writing, and validate a new target at intake.
+            if local_path != context['local_report_path']:
+                guarded_path(self._grant(context['local_grant_id'],request.project_id),local_path)
             if Path(local_path).suffix.lower()!='.md':raise ValueError('local_report_must_be_markdown')
             if context.get('report'):
                 if not replacing and (context['local']['status']!='local_committed' or context['vault']['status'] not in {'local_committed','not_configured'}):
@@ -898,19 +985,18 @@ class ResearchArchive:
                 history.append({key:context.get(key) for key in ('report','local','vault','error_code','failure_kind')})
                 context['report_history']=history
                 context.update(local={'status':'pending'},vault={'status':'pending' if context['vault_grant_id'] else 'not_configured'})
-            ref=self.assets.put('kr-report:'+sha(encoded([request.project_id,request.task_id,request.report_id]).encode()),content,kind='report',title=request.title,
-                metadata={'project_id':request.project_id,'task_id':request.task_id,'report_id':request.report_id,'derived_from':parents,
-                    'source_round':request.source_round,'review_snapshot':review_snapshot,'extractor':'research-summary/v2:'+sha(encoded(parents).encode()),'coverage':'agent_summary'})
-            self.assets.reference_many([ref['version_id']],request.task_id,project_id=request.project_id,task_id=request.task_id)
-            vault_name='总报告.md'
-            if context.get('vault_grant_id'):
-                root=self._grant(context['vault_grant_id'],request.project_id)
-                parent=self._task_directory(context)
-                title='总报告' if request.report_role=='final' else '阶段报告 - '+_safe_name(request.title,'调研小结')
-                vault_name=self._display_path(root,parent,['report',request.project_id,request.task_id,request.report_id],title,suffix='.md').name
-            context.update(report={'version_id':ref['version_id'],'sha256':sha(raw),'body_sha256':input_sha,'review_snapshot':review_snapshot,'report_id':request.report_id,'role':request.report_role,'include_review':request.include_review,
-                'local_report_path':str(Path(local_path).resolve()),'source_watermark':self._round_get(request.source_round)['watermark'] if request.source_round else self._content_watermark(context),'vault_name':vault_name},summary='registered',retry_at=0)
-            self._save(context)
+            report = {'report_id': request.report_id, 'role': request.report_role,
+                      'sha256': sha(raw), 'body_sha256': input_sha, 'review_snapshot': review_snapshot,
+                      'include_review': request.include_review, 'local_report_path': local_path,
+                      'source_watermark': self._round_get(request.source_round)['watermark'] if request.source_round else self._content_watermark(context),
+                      'vault_title': '总报告' if request.report_role == 'final' else '阶段报告 - ' + _safe_name(request.title, '调研小结')}
+            metadata = {'project_id': request.project_id, 'task_id': request.task_id, 'report_id': request.report_id,
+                        'derived_from': parents, 'source_round': request.source_round, 'review_snapshot': review_snapshot,
+                        'extractor': 'research-summary/v2:' + sha(encoded(parents).encode()), 'coverage': 'agent_summary'}
+            draft = {'content': content, 'title': request.title, 'report': report, 'metadata': metadata}
+            context.update(report=None, report_draft=True, summary='registered', error_code='', failure_kind='', retry_at=0)
+            self._ensure()
+            self._save(context, draft=draft)
         self._wake()
         return self.run(request.task_id)
 
@@ -1096,7 +1182,7 @@ class ResearchArchive:
     def _build_flat(self, staging, key, context):
         """小任务每篇一文件；大任务按来源分卷，最多2MiB/100篇。"""
         root=self._grant(context['vault_grant_id'],context['project_id']);folder=self._task_directory(context)
-        hashes={};ordinal=0;skipped={};buffer=bytearray();buffer_name='';buffer_label='';parts=0;volume=0
+        hashes={};ordinal=0;skipped={};skipped_samples=[];buffer=bytearray();buffer_name='';buffer_label='';parts=0;volume=0
         pending=[];count=self._round_get(key)['count'];batch=count>100
         with self._connection() as c:c.execute('DELETE FROM archive_parts WHERE round_id=?',(key,))
         def save_parts():
@@ -1132,6 +1218,8 @@ class ResearchArchive:
                 readable=None;reason='正文转换失败：'+str(exc)
             if readable is None:
                 skipped[reason]=skipped.get(reason,0)+1
+                if len(skipped_samples)<20 and reason.startswith('正文转换失败'):
+                    skipped_samples.append({'kind':row['kind'],'version_id':version,'reason':reason})
                 continue
             raw=self.assets._verified_text(readable).encode('utf-8');start=0;part_number=0;label=source_label(readable)
             while start<len(raw):
@@ -1164,7 +1252,7 @@ class ResearchArchive:
                 parts+=1;start=end;part_number+=1
                 if not batch or start<len(raw):flush()
         flush();save_parts()
-        record=self._round_get(key);record['skipped_assets']=skipped;self._round_save(key,record)
+        record=self._round_get(key);record['skipped_assets']=skipped;record['skipped_asset_samples']=skipped_samples;self._round_save(key,record)
         # 选取只生成链接清单，正文与全量归档共用同一份。
         nav_title='选取资料' if record.get('role')=='selection' else '资料导航'
         nav=self._display_path(root,folder,['selection-navigation',key] if record.get('role')=='selection' else ['current-navigation',context['project_id'],context['task_id']],nav_title,suffix='.md').name
@@ -1317,6 +1405,17 @@ class ResearchArchive:
             if not retry and context.get('retry_at',0)>time.time():return self.status(task)
             try:
                 context['error_code']=''
+                self._materialize_report_draft(context)
+                if context.get('report'):
+                    with self._assets_connection() as c:
+                        row=c.execute('SELECT * FROM assets WHERE version_id=?',(context['report']['version_id'],)).fetchone()
+                        if row is None:
+                            raise ValueError('fixed_report_version_missing')
+                        self.assets.assert_available(c, row)
+                        raw=self.assets._verified_text(dict(row)).encode('utf-8')
+                    local_root=self._grant(context['local_grant_id'],context['project_id'])
+                    local_path=Path(context['report'].get('local_report_path') or context['local_report_path'])
+                    self._report_endpoint(context,'local',local_root,local_path,raw)
                 # 对已交付轮次做身份检查，移动/删除不能导致原位置被重建。
                 with self._connection() as c:
                     done=[(r[0],json.loads(r[1])) for r in c.execute('SELECT id,payload FROM archive_rounds WHERE task_id=? AND json_extract(payload,\'$.status\')=?',(task,'local_committed'))]
@@ -1336,15 +1435,9 @@ class ResearchArchive:
                 ledger=self._ledger(task)
                 context['research']='stopped' if ledger and ledger.get('status')!='open' else 'open'
                 if context.get('report'):
-                    data=self.assets.fetch(context['report']['version_id'],max_chars=1)
-                    with self._assets_connection() as c:
-                        row=dict(c.execute('SELECT * FROM assets WHERE version_id=?',(context['report']['version_id'],)).fetchone())
-                        raw=self.assets._verified_text(row).encode('utf-8')
-                    root=self._grant(context['local_grant_id'],context['project_id'])
-                    self._report_endpoint(context,'local',root,Path(context['report'].get('local_report_path') or context['local_report_path']),raw)
                     if context['vault_grant_id']:
                         vault=self._grant(context['vault_grant_id'],context['project_id'])
-                        self._report_endpoint(context,'vault',vault,Path(context['report']['vault_report_path']) if context['report'].get('vault_report_path') else self._task_directory(context)/context['report'].get('vault_name','总报告.md'),raw)
+                        self._report_endpoint(context, 'vault', vault, self._vault_report_path(context, vault), raw)
                     context['summary']=_terminal_summary(context)
                 with self._assets_connection() as c:
                     rev=c.execute('SELECT revision FROM archive_dirty WHERE task_id=?',(task,)).fetchone()
@@ -1372,12 +1465,18 @@ class ResearchArchive:
         for _,task in rows:
             context=self._context(task)
             if context.get('restored_requires_reauthorization'):continue
-            if context.get('failure_kind')=='conflict' and context.get('error_code'):continue
+            # Older releases classified an absent authorized root as a
+            # permanent conflict. Recheck the original grant and its identity.
+            if (context.get('failure_kind') == 'conflict' and context.get('error_code')
+                    and context['error_code'] != 'existing_absolute_authorized_root_required'):
+                continue
             with self._assets_connection() as c:
                 mark=c.execute('SELECT COALESCE(MAX(s.rowid),0) FROM asset_scopes s JOIN assets a USING(version_id) WHERE s.task_id=? AND kr_project_id(s.project_id)=kr_project_id(?) AND a.kind!=?',(task,context['project_id'],'report')).fetchone()[0]
             ledger=self._ledger(task)
             research='stopped' if ledger and ledger.get('status')!='open' else 'open'
-            pending_report=context.get('report') and context.get('summary') not in {'delivered','local_only'}
+            pending_report = context.get('report_draft') or (context.get('report') and (
+                context['local']['status'] != 'local_committed' or
+                (context.get('vault_grant_id') and context['vault']['status'] != 'local_committed')))
             with self._connection() as c:
                 pending_round=c.execute("SELECT 1 FROM archive_rounds WHERE task_id=? AND COALESCE(json_extract(payload,'$.role'),'archive')!='selection' AND (json_extract(payload,'$.status')!='local_committed' OR (? AND json_extract(payload,'$.target')='kr_evidence_store')) LIMIT 1",(task,bool(context.get('vault_grant_id')))).fetchone()
             if mark>context['last_watermark'] or pending_round or pending_report or research!=context.get('research') or context.get('error_code'):

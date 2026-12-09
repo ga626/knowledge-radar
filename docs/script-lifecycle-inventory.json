@@ -1,6 +1,6 @@
 {
   "schema": "knowledgeradar-script-lifecycle-inventory/v1",
-  "content_hash": "3bfc6c64e5b1bdea72387398ab79794be3c574d17e56596605a983d6a8ea3f34",
+  "content_hash": "72fab33dbdd9b5ab5deeb97558145b100988e0548bf3790bd3631d9306ca5866",
   "generator": "scripts/generate_script_lifecycle_inventory.py",
   "entries": [
     {
@@ -14,7 +14,7 @@
       "path": "scripts/browser_link_install.py",
       "level": "S2",
       "reason": "referenced_reusable_script",
-      "reference_count": 16,
+      "reference_count": 22,
       "action": "may_move_after_targeted_checks"
     },
     {
@@ -77,7 +77,7 @@
       "path": "scripts/generate_docs_index.py",
       "level": "S1",
       "reason": "manifest_watch_path",
-      "reference_count": 48,
+      "reference_count": 49,
       "action": "move_only_with_manifest_and_callsite_updates"
     },
     {
@@ -147,7 +147,7 @@
       "path": "scripts/kr_mcp_continuity.py",
       "level": "S1",
       "reason": "manifest_watch_path",
-      "reference_count": 26,
+      "reference_count": 29,
       "action": "move_only_with_manifest_and_callsite_updates"
     },
     {
@@ -161,7 +161,7 @@
       "path": "scripts/kr_opencli.py",
       "level": "S2",
       "reason": "referenced_reusable_script",
-      "reference_count": 18,
+      "reference_count": 21,
       "action": "may_move_after_targeted_checks"
     },
     {
@@ -210,21 +210,21 @@
       "path": "scripts/product_cli_launcher.py",
       "level": "S2",
       "reason": "referenced_reusable_script",
-      "reference_count": 19,
+      "reference_count": 22,
       "action": "may_move_after_targeted_checks"
     },
     {
       "path": "scripts/product_console_launcher.py",
       "level": "S1",
       "reason": "manifest_watch_path",
-      "reference_count": 42,
+      "reference_count": 45,
       "action": "move_only_with_manifest_and_callsite_updates"
     },
     {
       "path": "scripts/product_install.py",
       "level": "S1",
       "reason": "manifest_watch_path",
-      "reference_count": 124,
+      "reference_count": 126,
       "action": "move_only_with_manifest_and_callsite_updates"
     },
     {
@@ -245,7 +245,7 @@
       "path": "scripts/setup_codex_product.py",
       "level": "S1",
       "reason": "manifest_watch_path",
-      "reference_count": 22,
+      "reference_count": 25,
       "action": "move_only_with_manifest_and_callsite_updates"
     },
     {
@@ -315,7 +315,7 @@
       "path": "scripts/verify_release_candidate.py",
       "level": "S1",
       "reason": "manifest_watch_path",
-      "reference_count": 38,
+      "reference_count": 36,
       "action": "move_only_with_manifest_and_callsite_updates"
     },
     {

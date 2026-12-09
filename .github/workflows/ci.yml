@@ -37,6 +37,8 @@ jobs:
       - name: Check source and package plan
         if: matrix.group == 'offline'
         run: |
+          python -c "import json, os, pathlib, subprocess, sys; sys.path.insert(0, str(pathlib.Path('src').resolve())); from runtime.browser_components import check_component_catalog_transition, verify_component; p='config/browser-components.json'; prev=json.loads(subprocess.check_output(['git','show',os.environ['KR_EVAL_BASE']+':'+p])); cur=json.loads(pathlib.Path(p).read_bytes()); check_component_catalog_transition(prev,cur); [verify_component(name) for name in cur['components']]"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m compileall -q src
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/build_product_lite_package.py --dry-run
@@ -62,22 +64,34 @@ jobs:
           if-no-files-found: error
   scope:
     runs-on: windows-latest
+    timeout-minutes: 5
     outputs:
       runtime: ${{ steps.scope.outputs.runtime }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
       - name: Select coarse artifact boundary
         id: scope
         env:
           KR_EVAL_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           python -c "import os,pathlib; from scripts.kr_eval.ci import docs_only_change,changed_paths,requires_artifact_runtime; r=pathlib.Path.cwd(); b=os.environ.get('KR_EVAL_BASE'); runtime=not docs_only_change(r,b) and requires_artifact_runtime(changed_paths(r,b)); open(os.environ['GITHUB_OUTPUT'],'a').write('runtime='+str(runtime).lower()+'\n')"
+      - name: Check delivery workflow contract
+        if: steps.scope.outputs.runtime == 'true'
+        run: |
+          python -m pip install pytest PyYAML
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pytest -q tests/evaluation/test_continuity.py::test_ci_workflow_preserves_checks_and_single_invocation
   candidate:
     name: Run temporary product package
     needs: scope
     if: needs.scope.outputs.runtime == 'true'
+    outputs:
+      verified: ${{ steps.consume.outputs.verified }}
     runs-on: windows-latest
     timeout-minutes: 25
     env:
@@ -101,6 +115,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -c "import hashlib,json,pathlib; r=pathlib.Path('.'); m=json.loads((r/'config/runtime-artifacts.json').read_text(encoding='utf-8')); assert all((p:=r/'local/runtime-wheelhouse'/x['file']).is_file() and hashlib.sha256(p.read_bytes()).hexdigest()==x['sha256'] for x in m['wheels']), 'frozen runtime wheel mismatch'"
       - name: Consume temporary package outside checkout
+        id: consume
         run: |
           python scripts/build_product_lite_package.py --candidate
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -116,6 +131,7 @@ jobs:
             python verify_release_candidate.py --candidate-dir . --consumer-only --output "$env:RUNNER_TEMP/consumer-verification.json"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally { Pop-Location }
+          python -c "import os,json,pathlib; from scripts.kr_eval.ci import check_artifact_business; check_artifact_business(json.loads((pathlib.Path(os.environ['RUNNER_TEMP'])/'consumer-verification.json').read_text(encoding='utf-8')),os.environ['GITHUB_SHA']); open(os.environ['GITHUB_OUTPUT'],'a').write('verified=true\n')"
       - name: Retain diagnostic result only
         uses: actions/upload-artifact@v7
         if: always()
@@ -139,9 +155,10 @@ jobs:
           KR_CHECK_RESULT: ${{ needs.checks.result }}
           KR_CONSUMER_REQUIRED: ${{ needs.scope.outputs.runtime }}
           KR_CONSUMER_RESULT: ${{ needs.candidate.result }}
+          KR_CONSUMER_VERIFIED: ${{ needs.candidate.outputs.verified }}
           KR_SCOPE_RESULT: ${{ needs.scope.result }}
         run: |
-          python -c "import os; assert os.environ['KR_SCOPE_RESULT']=='success'; assert os.environ['KR_CONSUMER_REQUIRED']=='false' or os.environ['KR_CONSUMER_RESULT']=='success', 'mandatory artifact runtime did not pass'"
+          python -c "import os; from scripts.kr_eval.ci import require_artifact_runtime; require_artifact_runtime(*(os.environ[k] for k in ('KR_SCOPE_RESULT','KR_CONSUMER_REQUIRED','KR_CONSUMER_RESULT','KR_CONSUMER_VERIFIED')))"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:KR_CI_NEEDS = python -c "import os,json; print(json.dumps({g:os.environ['KR_CHECK_RESULT'] for g in ('offline','host','node')}))"
           python -m scripts.kr_eval.ci aggregate --folder local/ci-jobs

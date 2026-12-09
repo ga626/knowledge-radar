@@ -3,6 +3,19 @@ import math
 from dataclasses import fields
 
 
+def _selected_location(work, url):
+    if not url or url == work.url:
+        return ''
+    from urllib.parse import urlsplit
+    parsed = urlsplit(url)
+    if parsed.scheme == 'https' and parsed.hostname and not parsed.username and not parsed.password:
+        for location in work.raw.get('full_text_urls') or []:
+            if (isinstance(location, dict) and location.get('availabilityCode') == 'OA'
+                    and location.get('documentStyle') in {'html', 'xml', 'pdf'} and location.get('url') == url):
+                return url
+    raise ValueError('academic_reference_url_mismatch')
+
+
 def request_academic_fulltext(reference, *, research_task_id='', timeout_s=600, include_ocr=None, url='', refresh=False, document=None):
     from academic_providers.identity import load_work
     from runtime.task_service import TaskService
@@ -21,8 +34,7 @@ def request_academic_fulltext(reference, *, research_task_id='', timeout_s=600, 
         raise ValueError('academic_persistent_fulltext_not_authorized; metadata remains readable')
     if work.raw.get('cloud_processing_allowed') is False:
         include_ocr = False
-    if url and url != work.url:
-        raise ValueError('academic_reference_url_mismatch')
+    selected_location = _selected_location(work, url)
     if include_ocr is not None and not isinstance(include_ocr, bool):
         raise ValueError('include_ocr_must_be_boolean')
     version = reference['version_id'] if isinstance(reference, dict) else reference
@@ -32,6 +44,7 @@ def request_academic_fulltext(reference, *, research_task_id='', timeout_s=600, 
     refresh_request = (current_request_id() or uuid.uuid4().hex) if refresh else ''
     return TaskService().submit('academic_fulltext', {'work_reference': version,
         'timeout_s': timeout_s, 'include_ocr': include_ocr, 'document':document, 'refresh':refresh,
+        **({'selected_location':selected_location} if selected_location else {}),
         'verification_epoch':int(time.time()//86400), 'refresh_request_id':refresh_request}, timeout_s=timeout_s,
         billing_scope_id='academic-'+version,
         scope={'research_task_id': research_task_id, 'source_ecology': 'academic_literature_ecology'})
@@ -66,6 +79,7 @@ def execute(payload):
                        'document': {**payload.get('document', {}), 'include_ocr': False}}
     key = content_hash({'reference':payload.get('work_reference') or payload.get('work'),
         'source':source_identity(), 'pdf_contract':PDF_PROCESSING_CONTRACT,
+        **({'selected_location':payload['selected_location']} if payload.get('selected_location') else {}),
         'document':payload.get('document',{}), 'ocr':payload.get('include_ocr'), 'ocr_model':CLOUD_OCR_MODEL,
         'ocr_configured':bool(os.environ.get('SILICONFLOW_API_KEY','').strip())})
     coordinator = get_runtime_lease_coordinator()
@@ -143,7 +157,9 @@ def _execute(payload, processing_key):
     if (payload.get('document') or {}).get('page_numbers'):
         work.raw['requested_pdf_pages']=payload['document']['page_numbers']
     provider = work.source_database or payload.get('provider') or work.source
-    result = extract_academic_fulltext(provider, work.url, work=work,
+    selected_location = _selected_location(work, payload.get('selected_location'))
+    result = extract_academic_fulltext(provider, selected_location or work.url, work=work,
+        **({'exact_location':True} if selected_location else {}),
         timeout_s=float(payload.get('timeout_s', 600)), include_ocr=payload.get('include_ocr'))
     check_execution()
     academic = {**work_identity(work), 'doi':work.doi, 'version':work.version,
@@ -164,7 +180,10 @@ def _execute(payload, processing_key):
               'document':provenance.get('pdf_processing') or {},
               'work_reference':payload.get('work_reference', '')}
     if not result.text:
+        attempts = provenance.get('attempts') or []
+        last = next((item for item in reversed(attempts) if item.get('status') != 'not_attempted'), {})
         detail['error'] = {'type':'fulltext_unavailable','message':result.degraded_reason,
+                           **({key:last[key] for key in ('failure_type','http_status','stage','automatic_retry') if key in last}),
                            'next_action':'Choose another authorized fulltext link; search metadata remains usable.'}
     else:
         missing_pages = (provenance.get('pdf_processing') or {}).get('missing_text_pages') or []

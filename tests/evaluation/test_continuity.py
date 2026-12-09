@@ -418,16 +418,19 @@ def test_contract_failure_is_reported_before_any_pytest(tmp_path, monkeypatch):
 
 
 def test_ci_workflow_preserves_checks_and_single_invocation():
+    import yaml
     text=(ROOT/'.github/workflows/ci.yml').read_text(encoding='utf-8-sig')
+    workflow = yaml.safe_load(text)
     assert text.count('scripts/kr_evaluate.py --store local/evaluation ci ')==1
-    assert 'run: python -m pytest' not in text
+    assert not any('python -m pytest' in step.get('run', '')
+                   for step in workflow['jobs']['checks']['steps'])
     suite = load_suite(ROOT)
     assert 'tests/evaluation' in suite['ci']['full_nodes']
     assert 'tests/test_product_install.py' in suite['ci']['full_nodes']
+    for group in ('base_nodes', 'full_nodes'):
+        assert 'tests/test_baseline_prevention.py' in suite['ci'][group]
     assert '--changed-from' in text
     assert 'if: always()' in text and 'path: local/evaluation' in text
-    import yaml
-    workflow = yaml.safe_load(text)
     python_install = next(step for step in workflow['jobs']['checks']['steps']
                           if step.get('name') == 'Install Python tools for Python groups')
     assert 'PyYAML' in python_install['run']
@@ -435,6 +438,8 @@ def test_ci_workflow_preserves_checks_and_single_invocation():
     assert workflow['jobs']['checks']['strategy']['matrix']['group'] == ['offline', 'host', 'node']
     jobs = workflow['jobs']
     assert set(workflow[True]) == {'pull_request'}
+    fast = next(step for step in jobs['scope']['steps'] if step.get('name') == 'Check delivery workflow contract')
+    assert 'test_ci_workflow_preserves_checks_and_single_invocation' in fast['run']
     assert jobs['test']['name'] == 'Python 3.12 / Windows'
     assert jobs['test']['if'] == 'always()'
     assert set(jobs['test']['needs']) == {'checks', 'scope', 'candidate'}

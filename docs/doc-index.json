@@ -1,6 +1,6 @@
 {
-  "schema": "knowledgeradar-doc-index/v1",
-  "generated_at": "2026-11-17T17:02:18.345141+00:00",
+  "schema": "knowledgeradar-doc-index/v2",
+  "content_hash": "c25a0c47912cd2367ce788a2a91d423160c3014792bca5df298a50fcc0f1d993",
   "generator": "scripts/generate_docs_index.py",
   "documents": [
     {

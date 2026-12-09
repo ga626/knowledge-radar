@@ -26,6 +26,13 @@ _ARCHIVE_FUTURES = {}
 log = logging.getLogger(__name__)
 
 
+def _maintain_archive(archive, intake):
+    try:
+        archive.maintain(limit=1)
+    finally:
+        intake.maintain(limit=4)
+
+
 def content_hash(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
 
@@ -131,13 +138,15 @@ class TaskService:
             # 交付根来自运行配置；任务库可能在logs或显式外置目录，不能反推state。
             archive = ResearchArchive(DeliveryStore())
             key = str(archive.store.root.parent.resolve())
-            if archive.store.db.is_file() and archive._has_contexts():
+            from runtime.research_intake import ResearchIntake
+            intake = ResearchIntake(archive.store)
+            if archive.store.db.is_file() and (archive._has_contexts() or intake.enabled()):
                 with _MAINTENANCE_LOCK:
                     future=_ARCHIVE_FUTURES.get(key)
                     if future is None or future.done():
                         if future is not None and future.exception():
                             log.error("archive IO pass failed: %s",type(future.exception()).__name__)
-                        _ARCHIVE_FUTURES[key]=_ARCHIVE_IO.submit(archive.maintain,limit=1)
+                        _ARCHIVE_FUTURES[key]=_ARCHIVE_IO.submit(_maintain_archive, archive, intake)
         except Exception:
             log.exception("research archive maintenance failed; durable intent preserved")
         for task in self.store.managed_tasks(adapter="durable_process", statuses=("waiting_for_user",)):

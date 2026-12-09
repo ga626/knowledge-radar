@@ -1,6 +1,6 @@
 ---
 name: research
-description: 用 KnowledgeRadar 获取学术全文、视频字幕与转写、登录平台和 API 数据，保存与回读固定证据，交付本地报告及 Obsidian 资料。需要这些能力时使用；公开网页可直接使用宿主搜索。
+description: 用 KnowledgeRadar 获取学术全文、视频字幕与转写、登录平台和 API 数据，保存与回读固定证据，交付本地报告及 Obsidian 资料。接收 Codex 官方调研和其他插件已经完成的研究，按原日期归档。公开网页可直接使用宿主搜索。
 ---
 
 # KnowledgeRadar 研究能力
@@ -35,6 +35,12 @@ description: 用 KnowledgeRadar 获取学术全文、视频字幕与转写、登
 
 需要持久成果时，建立研究任务并把 `research_task_id` 传给相关 KR 调用；`research_context` 可关联已有动作，未登记关系保持未知。要保存官方搜索结果或页面文字，再读[官方来源交回](references/official-evidence.md)；宿主引用与 KR 原生取证必须区分，摘要/截断文字不冒充全文。
 
-按当前所属项目选择稳定 `project_id` 和精确本地报告路径，用 `bind_context` 绑定已获准目标；一次对话或调研不是一个新项目。收尾用 `submit_report` 提交实际总结，分别回读报告和来源投递状态。有效取得的转译材料（含未引用与反证）一并保留。缺目标或冲突须告知，不覆盖用户修改或重建用户删除。归档完成不等于研究充分。涉及历史恢复、迁移、审阅表或评测维护时再读[维护与恢复](references/maintenance.md)。
+归档使用所属项目明确的稳定 `project_id`。项目已有本地和 Vault 授权时，可用 `manage_research_artifacts(action=configure_research_archive)` 配置默认目标，保留两个授权句柄及库内项目目录。用户要求单项仅留本机时，KR 任务首次登记用 `archive_local_only=true`，外部交接用 `local_only=true`。已有单项绑定沿用它的目标。
+
+KR 原生调研完成时，用 `finalize_research_task` 提交已授权目录内最终 Markdown 的确切 `report_path`，或用 `summary_text` 交回作者的实际结论。没有总结便保留待总结。手工绑定、`submit_report` 和固定来源仍然可用。分别读取报告与来源回执；有效取得的转译材料（含未引用与反证）一并保留。
+
+官方搜索或第三方插件主导的调研，在交付研究成果时用 `manage_research_artifacts(action=receive_research)`。传所属项目、实际来源类别 `codex_official` 或 `external_plugin`、工具名 `producer`、来源侧稳定的单项研究编号 `source_task_id`、带原时区的开始时间 `occurred_at`、标题和最终文本 `content`。混合研究只交一份总报告，在 `tools` 列出参与工具；明确关联已有 KR 研究时带上它的 `research_task_id`。同一聊天中的不同研究各用独立任务编号。结果可以是部分、取消或无结果，按实情写简短说明。异步任务先用 `result_state=awaiting_summary` 留空正文，收到最终稿后用同一身份和版本补交。把可留存的来源逐项放入 `sources`，包括未引用材料。保留标题、来源引用和可公开的 URL，按实际取得内容选择 `link_only`、`excerpt` 或 `document_text`，后两项附交回的原文字节所对应的文本。已有固定版本可用 `attach_evidence` 关联同一任务。状态查询用 `research_intake_status`。`durably_received` 表示本机收妥，只有投递回执确认目标文件和来源完成时才报告入库。
+
+不能直调 KR 的来源可向已启用的项目交付目录发布相同 JSON，先写临时文件，再原子改名为唯一的 `*.ready.json`。启动及运行中会核对积压。普通聊天回合或只有链接的任务不自动产生全文；未接入此交接的宿主或工具需要显式提交。缺目标或冲突须告知，不覆盖用户修改或重建用户删除。涉及历史恢复、迁移、审阅表或评测维护时再读[维护与恢复](references/maintenance.md)。
 
 保留费用、登录授权、公共 URL、未知结果对账、幂等和浏览器所有权约束。后台媒体到期不等于仍在排队；检查任务的最后阶段和实际进度，再决定是否显式续跑。登录页面待用户操作时保留，不轮询扫码，不关日常 Chrome。不要把后台模型调用、付费兜底或额外 Agent 当默认步骤。
