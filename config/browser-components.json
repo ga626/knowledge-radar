@@ -6,7 +6,7 @@
       "extension_id": "gjpefddhmkinebmgfblaidofllfckhbi",
       "version": "0.3.22",
       "files": {
-        "background.js": "f465d917b7b59806268b6af04bfa89bc4323d6e84a0137af982c46371d14d02b",
+        "background.js": "1581b86632ad268cbc86d9cd7b295bc9c4121838667a349283b34be2f082a630",
         "content.js": "d4a45ff0ffcfaa48855ac16bef23bcfe06d7ae0e18bb62fce17aa7d29ae9ffa9",
         "icons/radar-128.png": "4e47be2c2e3315370136cbe020ee3237dffe05427819b241d824f4860ac23317",
         "icons/radar-16.png": "ee9b8a6e27fdfe4090bcc9da3ecf4d9c0d6f024a3b50c60053300a3953f92ee5",
@@ -25,7 +25,7 @@
         "status.js": "f384022a0e4bb0153b82ac3bff09507dfd0f320ff448b9d6447f6baf977d7c2d",
         "visibility.js": "74f631c6bf737cd65c0320d7638a74cd821a1a9d50939ba1d0e92159f6c0c227"
       },
-      "tree_sha256": "4d9f4294b7b7e72794794064c2eb71b332eb0d9417241cae98896b9b0c820d3a",
+      "tree_sha256": "1a09364834cfc288d138fbe9907d0cef050130b7a332e12f7dbe7cc16d78bb0e",
       "distribution": "bundled_unpacked"
     },
     "opencli": {

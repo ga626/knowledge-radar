@@ -105,7 +105,7 @@ async function ownedTab(item) {
 }
 async function release(platform,force=false,reason='idle_cleanup',requestOwnsLock=false) {
   const item=owned.get(platform);
-  if(!item)return {work_page_closed:true,cleanup_reason:'no_owned_page'};
+  if(!item)return {work_page_closed:false,ownership_relinquished:true,cleanup_reason:'no_owned_page'};
   if(locks.has(platform) && !requestOwnsLock)return {work_page_closed:false,cleanup_reason:'page_in_use'};
   try {
     const tab=await ownedTab(item);

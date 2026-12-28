@@ -88,6 +88,9 @@ def parser():
     profile.add_argument('address',nargs='?')
     check = modes.add_parser('check',help='仅检查所选公开站点的 HTTPS 连通性')
     check.add_argument('target',choices=('openalex','v2ex','github'))
+    route = check.add_mutually_exclusive_group()
+    route.add_argument('--via', help='仅本次检查使用 system、off、legacy 或 profile:名称')
+    route.add_argument('--port', type=int, help='仅本次检查试用本机 HTTP 代理端口，不保存')
     capabilities = sub.add_parser('capabilities', help='读取同源生成合同，不启动或探测来源')
     capabilities.add_argument('--tool', default='')
     runtime = sub.add_parser('runtime', help='显式启动或只读诊断唯一执行内核')
@@ -138,7 +141,9 @@ def execute(args, client):
         if args.action == 'status':
             return proxy_health_summary()
         if args.action == 'check':
-            return check_connection(args.target)
+            from runtime.proxy_config import proxy_scope
+            with proxy_scope(args.via, local_port=args.port):
+                return check_connection(args.target)
         return select_network(args.action, name=getattr(args,'name',None), address=getattr(args,'address',None))
     if args.command == 'capabilities':
         path = Path(__file__).resolve().parents[2] / 'config/codex-product/tool-contracts.json'

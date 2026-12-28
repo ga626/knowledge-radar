@@ -260,3 +260,28 @@ def test_chromium_profile_switch_and_off_override_browser_default(tmp_path, monk
                 assert page.inner_text('body') == label
             finally:
                 context.close()
+
+
+def test_one_check_uses_temporary_port_and_restores_even_on_failure(tmp_path, monkeypatch):
+    from runtime import cli, proxy_config as pc
+    import httpx
+    path = tmp_path / 'runtime.env'
+    path.write_text('KR_PROXY_MODE=off\n', encoding='utf8')
+    monkeypatch.setenv('KR_RUNTIME_ENV_PATH', str(path))
+    monkeypatch.setenv('KR_PROXY_MODE', 'off')
+    monkeypatch.setenv('NO_PROXY', '')
+    before = path.read_bytes()
+    seen = []
+    def fail(self, url):
+        seen.append(pc.proxy_decision(url)['local_port'])
+        raise httpx.ConnectError('unreachable')
+    monkeypatch.setattr(httpx.Client, 'head', fail)
+    def run(*args):
+        return cli.execute(cli.parser().parse_args(['network', 'check', 'v2ex', *args]), None)
+    result = run('--port', '8791')
+    assert result['phase'] == 'ConnectError' and not result['automatic_retry']
+    assert pc.proxy_health_summary()['mode'] == 'off'
+    assert run('--via', 'off')['local_port'] is None
+    with pytest.raises(ValueError):
+        run('--port', '65536')
+    assert seen == [8791, None] and path.read_bytes() == before

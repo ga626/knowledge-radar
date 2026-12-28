@@ -294,6 +294,10 @@ test('user foreground takeover stops pending work and relinquishes cleanup right
  s.chrome.windows.onFocusChanged.emit(s.tabsById.get(7).windowId);await tick();
  assert.equal(s.sent.find(x=>x.request_id==='a').code,'user_took_work_window');
  s.command('release','liepin','release',{});await tick();assert.equal(s.removed.length,0);
+ const receipt=s.sent.find(x=>x.request_id==='release').data;
+ assert.equal(receipt.work_page_closed,false);
+ assert.equal(receipt.ownership_relinquished,true);
+ assert.equal(receipt.interaction_retained,false);
 });
 
 test('normal completion cleanup preserves a real risk handoff',async()=>{

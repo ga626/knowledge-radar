@@ -261,7 +261,11 @@ class NativeSite:
         released = ({'ok':True} if self.transport_name()=='opencli' and cleanup.get('confirmed') is True
                     and cleanup.get('session')=='kr:'+self.platform+':login' else self.invoke('release_login'))
         details = released.get('data') or {}
-        if (not released.get('ok') or details.get('work_page_closed') is False or
+        # A borrowed page can leave our ownership without Chrome closing the tab.
+        relinquished = (details.get('ownership_relinquished') is True and
+                        details.get('interaction_retained') is False and
+                        details.get('cleanup_reason') in {'no_owned_page','ownership_not_proven','user_navigation'})
+        if (not released.get('ok') or (details.get('work_page_closed') is False and not relinquished) or
                 (released.get('metadata') or {}).get('work_page_closed') is False or
                 details.get('interaction_retained') or details.get('released') is False):
             with file_write_lock(self.state_path()):

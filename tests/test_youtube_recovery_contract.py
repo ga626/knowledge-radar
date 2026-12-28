@@ -27,7 +27,7 @@ def test_youtube_transcript_429_exposes_stage_without_claiming_permanent_ban(mon
             raise IpBlocked('provider refused')
 
     monkeypatch.setattr(youtube_transcript_api, 'YouTubeTranscriptApi', Api)
-    monkeypatch.setattr(youtube, 'get_httpx_proxy', lambda: 'http://proxy.test:7890')
+    monkeypatch.setattr(youtube, 'get_httpx_proxy', lambda url: 'http://proxy.test:7890')
     result = youtube.fetch_youtube_transcript('video')
     assert result['failure_type'] == 'rate_limited_or_ip_blocked'
     assert result['failure_class'] == 'http_429_or_provider_block'

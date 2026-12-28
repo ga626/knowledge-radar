@@ -121,3 +121,19 @@ def test_expired_handoff_and_cleanup_retry_only(tmp_path,monkeypatch):
     assert site.state()['cleanup_intent']['status']=='pending'
     assert site.complete_login()['status']=='ok'
     assert calls==['auth_verify','release_login','release_login']
+
+
+def test_relinquished_login_page_is_not_a_closed_page(tmp_path, monkeypatch):
+    from runtime.native_site import NativeSite
+    site = NativeSite('maimai', 'maimai', '', '', bool)
+    monkeypatch.setattr(site, 'state_path', lambda: tmp_path / 'interaction.json')
+    def invoke(op, **kw):
+        if op == 'auth_verify':
+            return {'ok': True, 'data': {'auth': True}}
+        assert op == 'release_login'
+        return {'ok': True, 'data': {'work_page_closed': False, 'ownership_relinquished': True,
+                                     'interaction_retained': False, 'cleanup_reason': 'no_owned_page'}}
+    monkeypatch.setattr(site, 'invoke', invoke)
+    assert site.complete_login()['status'] == 'ok'
+    assert site.state()['cleanup_intent']['status'] == 'completed'
+    assert site.cancel_login()['work_page_closed'] is False

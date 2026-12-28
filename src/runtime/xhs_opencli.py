@@ -171,12 +171,14 @@ def connection_status():
             "扩展尚未连到获准绑定；执行入口会等待重连，超时后再按分层诊断处理。"}
 
 def cancel_login():
-    pending = _json(state_dir() / "login.json")
-    if pending:
-        pending["expires_at"] = 0
-        pending["cancelled"] = True
-        _save(state_dir() / "login.json", pending)
-    return {"status": "cancelled", "browser_closed": False, "owned_tab_cleanup": "native_idle_timeout"}
+    from runtime.file_write_lock import file_write_lock
+    with file_write_lock(state_dir() / 'risk'):
+        pending = _json(state_dir() / 'login.json')
+        if pending:
+            _save(state_dir() / 'login.json', {**pending, 'expires_at': 0, 'cancelled': True})
+    return {'status': 'cancelled', 'browser_closed': False, 'work_page_closed': False,
+            'owned_tab_cleanup': 'not_requested',
+            'hint': '已取消等待。如登录页仍在，可手动关闭。'}
 
 def latch(reason, operation_id=""):
     from runtime.file_write_lock import file_write_lock
@@ -380,11 +382,15 @@ def _request_login_once():
     response = invoke("login")
     if not response.get("ok"):
         return response
+    from runtime.file_write_lock import file_write_lock
+    with file_write_lock(state_dir() / 'risk'):
+        if _json(state_dir() / 'login.json') != pending:
+            return _failure('interaction_changed_during_probe', executed=False)
+        pending = {"expires_at": time.time()+300, "context": browser().context_id, "interaction_id":uuid.uuid4().hex,
+            "instruction": "请在已打开的小红书页面扫码；完成后确认登录并继续任务。"}
+        _save(state_dir() / "login.json", pending)
     if response.get("data", {}).get("authenticated_ui"):
         return complete_login()
-    pending = {"expires_at": time.time()+300, "context": browser().context_id, "interaction_id":uuid.uuid4().hex,
-        "instruction": "请在已打开的小红书页面扫码；完成后确认登录并继续任务。"}
-    _save(state_dir() / "login.json", pending)
     return {"status": "waiting_for_user", **pending}
 
 def complete_login():

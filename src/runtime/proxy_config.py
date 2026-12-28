@@ -21,7 +21,16 @@ _recent = {}
 
 
 @contextmanager
-def proxy_scope(mode):
+def proxy_scope(mode, *, local_port=None):
+    if local_port is not None:
+        if mode or not 1 <= local_port <= 65535:
+            raise ValueError('invalid_temporary_proxy')
+        mode = ProxyConfig('temporary', f'http://127.0.0.1:{local_port}', _read_no_proxy())
+    elif mode is None:
+        yield
+        return
+    elif mode not in {'system', 'off', 'legacy', 'manual'} and not re.fullmatch(r'profile:[\w.-]{1,40}', mode):
+        raise ValueError('unknown_proxy_mode')
     token = _override.set(mode)
     try:
         yield
@@ -43,6 +52,8 @@ def _preferences():
 
 
 def _mode(settings=None):
+    if isinstance(_override.get(), ProxyConfig):
+        return 'temporary'
     configured = _override.get() or (settings or _preferences())['KR_PROXY_MODE'].strip()
     return configured or ('legacy' if any(os.getenv(k) or os.getenv(k.lower()) for k in PROXY_ENV_KEYS) else 'system')
 
@@ -134,6 +145,10 @@ class ProxyConfig:
 def get_runtime_proxy(url: str = '') -> ProxyConfig:
     settings = _preferences()
     mode = _mode(settings)
+    if mode == 'temporary':
+        if not isinstance(_override.get(), ProxyConfig):
+            raise ValueError('unknown_proxy_mode')
+        return _override.get()
     if mode == 'off':
         return ProxyConfig(source='off')
     if mode == 'manual' or mode.startswith('profile:'):
@@ -185,6 +200,8 @@ def proxy_health_summary() -> Dict[str, object]:
     with _health_lock:
         recent = list(_recent.values())[-8:]
     return {**config.summary(), 'legacy_override':_mode()=='legacy', 'mode':_mode(), 'status':'ok', 'configuration_only':True,
+            'applies_to': ['routed_requests', 'new_owned_browser_contexts'],
+            'daily_chrome': 'browser_managed', 'tunnel_egress': 'not_observed',
             'local_port':_local_port(config.url), 'connectivity':'not_probed', 'recent_requests':recent}
 
 
