@@ -26,15 +26,16 @@
     const text = dialogs.map(e => e.innerText || '').join(' ').slice(0, 2500);
     let kind = '';
     if (dialogs.length && /滑块|拖动.*验证|slide.*verif/i.test(text)) kind = 'slider';
-    else if (dialogs.some(e => e.matches('.captcha-container,.verify-container')
-      || e.querySelector('iframe[src*="captcha"],iframe[src*="verify"],input[autocomplete="one-time-code"],input[name*="captcha"]'))
-      || (dialogs.length && /验证码|人机验证|captcha|verify you are human/i.test(text))) kind = 'captcha';
-    else if (dialogs.length && /扫码|二维码|scan.*(?:code|qr)/i.test(text)
-      && dialogs.some(e => e.querySelector('img,canvas,svg'))) kind = 'qr';
-    else if (dialogs.length && /登录|sign in|log in/i.test(text)
-      && dialogs.some(e => e.querySelector('input,button,[role="button"]'))) kind = 'login';
-    // Standalone challenge frames must be displayed; a hidden captcha library is insufficient.
-    if (!kind && [...document.querySelectorAll('iframe[src*="captcha"],iframe[src*="recaptcha"],iframe[src*="hcaptcha"]')].some(visible)) kind = 'captcha';
+    // A real challenge takes priority over the sign-in methods behind it.
+    else if (dialogs.some(e => e.matches('.captcha-container,.verify-container'))
+      || [...document.querySelectorAll('iframe[src*="captcha"],iframe[src*="verify"],input[name*="captcha"]')].some(visible)
+      || /人机验证|图形验证码|图片验证码|captcha|verify you are human/i.test(text)) kind = 'captcha';
+    else if (dialogs.some(e => /扫码|二维码|scan.*(?:code|qr)/i.test(e.innerText || '')
+      && e.querySelector('img,canvas,svg'))) kind = 'qr';
+    else if (dialogs.some(e => /登录|sign in|log in/i.test(e.innerText || '')
+      && e.querySelector('input,button,[role="button"]'))) kind = 'login';
+    // SMS codes also appear in normal login forms; they are only a fallback signal.
+    else if (/验证码/.test(text) || dialogs.some(e => e.querySelector('input[autocomplete="one-time-code"]'))) kind = 'captcha';
     const hidden = document.hidden === true;
     const ready = document.readyState === 'complete';
     const notice = (document.body?.innerText || '').slice(0, 1500);
