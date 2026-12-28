@@ -12,6 +12,7 @@ from typing import Any, Dict, List
 from urllib.parse import quote, urljoin
 
 import httpx
+from runtime.proxy_config import httpx_options
 from runtime.asyncio_isolation import run_sync_in_worker_if_asyncio
 
 from .chinese_open_access import ChineseOpenAccessProvider, DEFAULT_HEADERS, OpenAccessPlatformConfig
@@ -132,6 +133,9 @@ class PubScholarProvider(ChineseOpenAccessProvider):
         text_candidates = [work for work in works if work.raw.get("pdf_url")]
         diagnostics = [] if items else [{'type': 'no_match',
             'message': '接口明确返回空列表', 'retryable': False}]
+        if works and not text_candidates:
+            diagnostics.append({'type': 'fulltext_unavailable', 'retryable': False,
+                'message': '检索记录未提供 PDF 直链；保留书目信息，详情页的全文可用性尚未核实。'})
         # Search discovery is useful even when a separate article visit is needed
         # to resolve its viewer. Do not discard all metadata as an empty search.
         ordered = text_candidates + [work for work in works if not work.raw.get("pdf_url")]
@@ -143,7 +147,7 @@ class PubScholarProvider(ChineseOpenAccessProvider):
         payload = build_pubscholar_article_payload(query, limit=limit,
             open_access=getattr(self, '_open_access_only', False))
         payload['page'] = getattr(self, '_source_offset', 0) // limit + 1
-        with httpx.Client(timeout=self.timeout_s, follow_redirects=True, headers=PUBSCHOLAR_HEADERS) as client:
+        with httpx.Client(**httpx_options(ARTICLE_SEARCH_URL, adapter="pubscholar"), timeout=self.timeout_s, follow_redirects=True, headers=PUBSCHOLAR_HEADERS) as client:
             response = client.post(ARTICLE_SEARCH_URL, json=payload)
             response.raise_for_status()
             return response.json()

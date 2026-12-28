@@ -193,3 +193,13 @@ catch(error){console.log(JSON.stringify({calls,error:error.code||error.message})
     assert sum(c[0]=='navigate' for c in data['calls']) == (0 if mode=='missing' else 1)
     assert sum(c[0]=='bind' for c in data['calls']) == (1 if mode=='ok' else 0)
     assert bool(data.get('error')) == (mode!='ok')
+
+
+def test_bound_incompatible_extension_is_not_an_offline_browser(monkeypatch):
+    from runtime import browser_channel as channel, opencli_bridge as bridge
+    monkeypatch.setattr(channel, '_daily_chrome_running', lambda: pytest.fail('already online'))
+    status = {'extensionConnected': True, 'daemonVersion':'2.0.2', 'extensionVersion':'9.9.9'}
+    result = channel.ensure_borrowed_browser(lambda: bridge.bound_readiness(status))
+    assert result['code'] == 'extension_identity_mismatch' and result['request_executed'] is False
+    assert result['observed_version'] == '9.9.9'
+    assert bridge.bound_readiness(dict(status, profileDisconnected=True)) is False

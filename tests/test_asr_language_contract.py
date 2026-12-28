@@ -61,7 +61,7 @@ def test_youtube_auto_reads_other_original_subtitle_but_explicit_does_not(monkey
             return Tracks()
 
     monkeypatch.setattr(youtube_transcript_api, "YouTubeTranscriptApi", Api)
-    monkeypatch.setattr(youtube, "get_httpx_proxy", lambda: None)
+    monkeypatch.setattr(youtube, "get_httpx_proxy", lambda url: None)
     result = youtube.fetch_youtube_transcript("fixture")
     assert result["text"] == "Bonjour" and result["language"] == "fr"
     assert youtube.fetch_youtube_transcript("fixture", ["en"])["failure_type"] == "transcript_unavailable"

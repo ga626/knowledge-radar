@@ -284,7 +284,7 @@ test('foreign targets do not create even a blank work window',async()=>{
 
 test('ownership marker mismatch forbids closing a recycled tab id',async()=>{
  const s=await setup();s.command('a');await tick();s.result('a');await tick();
- s.groups.set(107,{title:'user group'});
+ s.tabsById.get(7).groupId=107; // 用户自行把工作页加入了自己的组
  s.command('release','liepin','release',{});await tick();
  assert.equal(s.removed.length,0);assert.equal(s.storage.ownedTabs.length,0);
 });
@@ -294,6 +294,10 @@ test('user foreground takeover stops pending work and relinquishes cleanup right
  s.chrome.windows.onFocusChanged.emit(s.tabsById.get(7).windowId);await tick();
  assert.equal(s.sent.find(x=>x.request_id==='a').code,'user_took_work_window');
  s.command('release','liepin','release',{});await tick();assert.equal(s.removed.length,0);
+ const receipt=s.sent.find(x=>x.request_id==='release').data;
+ assert.equal(receipt.work_page_closed,false);
+ assert.equal(receipt.ownership_relinquished,true);
+ assert.equal(receipt.interaction_retained,false);
 });
 
 test('normal completion cleanup preserves a real risk handoff',async()=>{
@@ -445,3 +449,22 @@ for(const hung of [false,true])test(`content deadline produces one terminal even
 });
 test('content explicit cancel produces no late terminal',async()=>assert.equal((await contentDeadline({hung:true,cancel:true})).length,0));
 test('content success produces one terminal',async()=>{const r=await contentDeadline({ready:true});assert.equal(r.length,1);assert.equal(r[0].ok,true);});
+
+test('maimai login callback remains verifiable without a persistent group',async()=>{
+ const s=await setup();s.command('l','maimai','login',{url:'https://maimai.cn/login'});await tick();s.result('l','maimai');await tick();
+ const tab=s.tabsById.get(7);tab.url='https://maimai.cn/community/home/recommended';
+ s.chrome.tabs.onUpdated.emit(7,{url:tab.url},tab);await tick();
+ s.command('v','maimai','auth_verify',{url:tab.url});await tick();
+ assert.ok(s.content.some(m=>m.request_id==='v'));assert.equal(s.groups.size,0);assert.equal(s.created.length,1);
+});
+
+test('twenty reads create zero groups and never focus ordinary work',async()=>{
+ const s=await setup();
+ for(let i=0;i<20;i++){
+  s.command('q'+i);await tick();s.result('q'+i);await tick();
+  s.command('r'+i,'liepin','release',{});await tick();
+  assert.equal(s.sent.find(x=>x.request_id==='r'+i).data.work_page_closed,true);
+ }
+ assert.equal(s.groups.size,0);assert.equal(s.removed.length,20);
+ assert.ok(s.windowCreates.every(w=>w.state==='minimized'));assert.equal(s.windowUpdates.length,0);
+});

@@ -343,3 +343,22 @@ def test_data_move_console_plan_is_sanitized(monkeypatch) -> None:
     assert plan["source"] == {"files": 4, "bytes": 9}
     assert plan["browser_lock_count"] == 1
     assert "path_hash" not in json.dumps(plan)
+
+
+def test_component_labels_show_live_mismatch_and_separate_preview(monkeypatch):
+    from runtime import browser_link, xhs_opencli
+    monkeypatch.setattr(browser_link.BrowserLink, 'health', lambda self: {
+        'ok':False, 'connected':True, 'code':'browser_link_capability_mismatch'})
+    monkeypatch.setattr(xhs_opencli, 'connection_status', lambda: {
+        'connected':False, 'connection_reason':'extension_identity_mismatch', 'observed_version':'9.9.9'})
+    monkeypatch.setenv('KR_CONSOLE_ROLE','stable')
+    items = {c['id']:c for c in product_status.optional_capabilities()}
+    assert '重新加载' in items['browser_link']['status_label']
+    assert '版本不兼容' in items['xhs_bridge']['status_label']
+    assert 'BOSS' in items['xhs_bridge']['description'] and 'BOSS' not in items['browser_link']['description']
+    monkeypatch.setenv('KR_CONSOLE_ROLE','dev')
+    monkeypatch.setattr(browser_link.BrowserLink,'health',lambda self:{'ok':False,'code':'native_host_unavailable'})
+    monkeypatch.setattr(xhs_opencli,'connection_status',lambda:{'connected':False,'connection_reason':'binding_missing'})
+    for item in product_status.optional_capabilities():
+        if item['id'] in ('xhs_bridge','browser_link'):
+            assert '预览' in item['status_label'] and '正式' in item['status_label']

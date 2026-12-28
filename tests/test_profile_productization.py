@@ -13,12 +13,10 @@ def test_profile_registry_example_uses_relative_profile_dirs():
     academic_manual_platforms = {
         "cnki",
         "vip_oa",
-        "coaj",
         "ucdrs",
         "calis_thesis",
         "nstrs",
         "pubscholar",
-        "socolar",
     }
     profiles_by_platform = {row.get("platform"): row for row in data.get("profiles", [])}
 
@@ -30,6 +28,7 @@ def test_profile_registry_example_uses_relative_profile_dirs():
     assert cnki_profiles[0]["launch_policy"] == "explicit_probe_only"
     assert "authorized browser only" in cnki_profiles[0]["notes"][0]
     assert academic_manual_platforms <= set(profiles_by_platform)
+    assert not {"coaj", "socolar"}.intersection(profiles_by_platform)
     for platform in academic_manual_platforms:
         profile = profiles_by_platform[platform]
         assert profile["main_chain_allowed"] is False
@@ -59,4 +58,4 @@ def test_academic_login_profile_launcher_dry_run():
     assert "subprocess.Popen" not in text
     assert "vip_oa" in text
     assert "pubscholar" in text
-    assert "socolar" in text
+    assert "socolar" not in text and "coaj" not in text

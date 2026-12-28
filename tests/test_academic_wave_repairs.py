@@ -480,3 +480,30 @@ def test_pubscholar_known_pdf_uses_pdf_reader_instead_of_article_page(monkeypatc
     result = fulltext.extract_academic_fulltext('pubscholar', url,
         work=AcademicWork('Paper', url, source_database='pubscholar', raw={'pdf_url': url}))
     assert result.status == 'PASS' and result.text == 'real PDF text'
+
+
+@pytest.mark.parametrize('name', ['openalex', 'crossref', 'core', 'europepmc', 'arxiv'])
+@pytest.mark.parametrize('case', ['missing','zero','pending'])
+def test_academic_empty_requires_explicit_response(monkeypatch, name, case):
+    from contextlib import nullcontext
+    from academic_providers import arxiv, core, crossref, europepmc, openalex
+    from runtime import paid_execution
+    monkeypatch.setenv('KR_CORE_API_KEY','fixture')
+    monkeypatch.setattr(core, 'consume_quota', lambda *args: None)
+    monkeypatch.setattr(paid_execution,'paid_send',lambda *a,**kw:nullcontext())
+    monkeypatch.setattr('academic_providers.rate_limit.wait_interval', lambda *a:None)
+    def get(self, url, **kwargs):
+        data={'openalex':{'results':[]},'crossref':{'message':{'items':[]}},'core':{'results':[]},
+              'europepmc':{'resultList':{'result':[]}}}.get(name)
+        if name=='arxiv':
+            text='<html/>' if case=='missing' else '<feed xmlns="http://www.w3.org/2005/Atom"/>'
+            return httpx.Response(202 if case=='pending' else 200,text=text,request=httpx.Request('GET',url))
+        return httpx.Response(202 if case=='pending' else 200,json={} if case=='missing' else data,request=httpx.Request('GET',url))
+    monkeypatch.setattr(httpx.Client,'get',get)
+    provider={'openalex':openalex.OpenAlexProvider,'core':core.CoreProvider,'crossref':crossref.CrossrefProvider,
+              'europepmc':europepmc.EuropePmcProvider,'arxiv':arxiv.ArxivProvider}[name]()
+    rows=provider.search(AcademicSearchRequest('computer vision',provider=name))
+    assert not rows
+    kinds=[d['type'] for d in getattr(rows,'diagnostics',[])]
+    if case=='zero': assert not kinds or kinds==['no_match']
+    else: assert kinds==['upstream_pending' if case=='pending' else 'search_response_unparsed']

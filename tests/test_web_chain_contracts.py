@@ -29,16 +29,23 @@ def isolated_configuration(monkeypatch, tmp_path):
     monkeypatch.delenv('DDGS_BACKENDS', raising=False)
 
 
+@pytest.fixture(autouse=True)
+def isolated_breaker(monkeypatch, tmp_path):
+    from runtime import degradation
+    monkeypatch.setattr(degradation, '_DEFAULT_POLICY', degradation.DegradationPolicy(
+        str(tmp_path/'breaker.sqlite3'), str(tmp_path/'events.jsonl')))
+
+
 def test_pinned_ddgs_default_is_supported_and_preserves_real_upstream(monkeypatch):
-    from ddgs.ddgs import DDGS
+    from ddgs.engines import ENGINES
     from search_providers.providers import DdgsSearchProvider
     calls=[]
-    def search(self, category, query, **kw):
-        calls.append((category, query, kw))
+    def search(self, query, **kw):
+        calls.append((self.name, query, kw))
         return [{'title':'说明','href':'https://example.org/a','body':'正文线索'}]
-    monkeypatch.setattr(DDGS,'_search_sync',search)
+    monkeypatch.setattr(ENGINES['text']['duckduckgo'],'search',search)
     rows=DdgsSearchProvider().search(WebSearchRequest('说明',language='zh'))
-    assert calls[0][2]['backend']=='duckduckgo' and calls[0][2]['region']=='cn-zh'
+    assert calls[0][0]=='duckduckgo' and calls[0][2]['region']=='cn-zh'
     assert rows[0].raw['discovery_backend']=='duckduckgo' and rows[0].raw['upstream_engine']=='bing'
     from search_providers.providers import SearchProviderError
     with pytest.raises(SearchProviderError):
@@ -470,7 +477,7 @@ def test_host_empty_payload_is_not_zero_matches(monkeypatch,tmp_path):
     assert submit('task-a',batch['batch_id'],[],host_tool='web.run',host_outcome='no_results',index=index)['status']=='recorded'
 
 
-@pytest.mark.parametrize('status,kind', [(202,'upstream_challenge'),(403,'access_forbidden'),(429,'rate_limited')])
+@pytest.mark.parametrize('status,kind', [(202,'upstream_pending'),(403,'access_forbidden'),(429,'rate_limited')])
 def test_ddgs_keeps_suppressed_upstream_status(monkeypatch,status,kind):
     from ddgs.http_client import HttpClient
     from types import SimpleNamespace
@@ -484,6 +491,130 @@ def test_ddgs_keeps_suppressed_upstream_status(monkeypatch,status,kind):
         DdgsSearchProvider().search(WebSearchRequest('query',language='en'))
     assert caught.value.error_type==kind and caught.value.status_code==status
     assert len(calls)==1
+
+
+@pytest.mark.parametrize('status', [200, 202])
+def test_ddgs_challenge_blocks_other_queries_until_expiry(monkeypatch, status):
+    from ddgs.http_client import HttpClient
+    from runtime import degradation
+    from search_providers.service import search_web, provider_status
+    monkeypatch.setenv('KR_WEB_SEARCH_PROVIDERS', 'ddgs')
+    calls = []
+    def respond(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            return httpx.Response(status, text='<form id="challenge-form"><img class="anomaly-modal__image"></form>')
+        return httpx.Response(200, text='<div class="result__body"><h2>challenge-form</h2><a href="https://docs.python.org/">Docs</a></div>')
+    monkeypatch.setattr(HttpClient, 'request', respond)
+    req = WebSearchRequest('first', provider='ddgs', language='en')
+    provider_status(force_refresh=True)
+    first = search_web(req).error['details'][0]
+    assert (first['type'], first['status_code']) == ('upstream_challenge', status)
+    assert int(first['retry_after']) > 0
+    policy = degradation.get_degradation_policy()
+    monkeypatch.setattr(degradation, '_DEFAULT_POLICY', degradation.DegradationPolicy(policy.db_path, policy.event_path))
+    assert not provider_status()['ddgs']['usable_for_routing']
+    second = search_web(replace(req, query='second'))
+    assert second.error['details'][0]['type'] == 'challenge_cooldown'
+    assert second.metadata['constraint_application']['ddgs']['language']['sent'] is None
+    assert len(calls) == 1
+    later = degradation._now_ts() + int(first['retry_after']) + 1
+    monkeypatch.setattr(degradation, '_now_ts', lambda: later)
+    assert provider_status()['ddgs']['usable_for_routing']
+    assert search_web(req).items[0].url == 'https://docs.python.org/'
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize('fault,kind', [('tls','transport_error'), ('timeout','timeout_unknown_outcome'),
+    ('unknown','upstream_no_usable_results'), ('invalid_row','upstream_no_usable_results'), ('empty','empty_results')])
+def test_ddgs_distinguishes_no_matches_from_unusable_response(monkeypatch, fault, kind):
+    from ddgs.exceptions import DDGSException, TimeoutException
+    from ddgs.http_client import HttpClient
+    from search_providers.service import search_web
+    monkeypatch.setenv('KR_WEB_SEARCH_PROVIDERS', 'ddgs')
+    def respond(*args, **kwargs):
+        if fault == 'tls':
+            raise DDGSException('TLS handshake EOF https://private.invalid/?token=secret')
+        if fault == 'timeout':
+            raise TimeoutException('private')
+        return httpx.Response(200, text={
+            'empty':'<div class="no-results__message">No results found</div>',
+            'invalid_row':'<div class="result__body"><h2>No link</h2></div>',
+            'unknown':'<p>challenge-form or no-results__message</p>'}[fault])
+    monkeypatch.setattr(HttpClient, 'request', respond)
+    from runtime.research_index import query_outcome
+    result = search_web(WebSearchRequest('q', provider='ddgs'))
+    assert query_outcome(result.to_mcp_dict()) == ('ok' if fault == 'empty' else 'failed')
+    err = result.error['details'][0]
+    assert err['type'] == kind and 'private' not in str(err)
+    if fault == 'tls':
+        assert 'TLS' in err['message'] and err['status_code'] is None
+
+
+def test_ddgs_concurrent_queries_share_the_challenge_pause(monkeypatch):
+    from ddgs.http_client import HttpClient
+    from search_providers.providers import DdgsSearchProvider, SearchProviderError
+    started, release = threading.Event(), threading.Event()
+    calls = []
+    def respond(*args, **kwargs):
+        calls.append(1)
+        started.set()
+        assert release.wait(3)
+        return httpx.Response(202, text='<form id="challenge-form" class="anomaly-modal"></form>')
+    monkeypatch.setattr(HttpClient, 'request', respond)
+    def run(query):
+        with pytest.raises(SearchProviderError) as caught:
+            DdgsSearchProvider().search(WebSearchRequest(query))
+        return caught.value.error_type
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(run, 'one')
+        assert started.wait(3)
+        second = pool.submit(run, 'two')
+        release.set()
+        assert (first.result(), second.result()) == ('upstream_challenge', 'challenge_cooldown')
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('mode', ['host', 'eligible', 'denied', 'exhausted'])
+def test_ddgs_auto_continues_only_with_authorized_supplements(monkeypatch, mode):
+    from ddgs.http_client import HttpClient
+    from search_providers import service
+    from search_providers.providers import DdgsSearchProvider
+    from search_providers.quota import QuotaStatus, SearchQuotaLedger
+    monkeypatch.setenv('KR_WEB_SEARCH_PROVIDERS', 'ddgs' if mode == 'denied' else 'ddgs,tavily')
+    calls = []
+    def respond(*a, **kw):
+        calls.append('ddgs')
+        return httpx.Response(202, text='<form class="anomaly-modal" id="challenge-form"></form>')
+    monkeypatch.setattr(HttpClient, 'request', respond)
+    class Supplement:
+        def __init__(self, name): self.name = name
+        def available(self): return True
+        def status(self): return {'available': True}
+        def search(self, request):
+            calls.append(self.name)
+            return [SearchProviderResult('Docs', 'https://docs.python.org/', source_provider=self.name)]
+    providers = {'ddgs': DdgsSearchProvider(), 'tavily': Supplement('tavily')}
+    if mode == 'host':
+        providers['host_search'] = Supplement('host_search')
+    monkeypatch.setattr(service, '_providers', lambda: providers)
+    service.provider_status(force_refresh=True)
+    monkeypatch.setattr(SearchQuotaLedger, 'status', lambda self, name: QuotaStatus({
+        'status': 'quota_exhausted' if mode == 'exhausted' else 'available'}))
+    explicit = service.search_web(WebSearchRequest('first', provider='ddgs'))
+    assert explicit.error['details'][0]['type'] == 'upstream_challenge' and calls == ['ddgs']
+    result = service.search_web(WebSearchRequest('second', limit=1))
+    assert result.metadata['errors'][0]['type'] == 'challenge_cooldown'
+    assert result.metadata['errors'][0]['execution_state'] == 'not_sent'
+    from runtime.research_index import query_outcome
+    assert 'ddgs' not in result.attempted_providers
+    if mode in ('host', 'eligible'):
+        assert query_outcome(result.to_mcp_dict()) == 'partial'
+        assert calls == ['ddgs', 'host_search' if mode == 'host' else 'tavily']
+        assert result.items and result.fallback_used
+    else:
+        assert calls == ['ddgs'] and not result.items
+        assert query_outcome(result.to_mcp_dict()) == 'failed'
 
 
 def test_ddgs_worker_respects_permission_revoked_before_send(monkeypatch):
@@ -550,3 +681,101 @@ def test_expired_wave_does_not_send_and_running_work_is_reported_draining(monkey
     result=_run_wave(running,{'anysearch':Provider()},['anysearch'])
     assert result[1][0]['execution_state']=='draining'
     time.sleep(.25)
+
+
+@pytest.mark.parametrize('fault,expected', [('connect','network_error'), ('deadline','network_timeout'),
+                                             ('policy','restricted_url')])
+def test_navigation_error_preserves_guarded_cause_without_url_or_exception(monkeypatch, fault, expected):
+    from types import SimpleNamespace
+    from contextlib import asynccontextmanager
+    from generic_web import dynamic, browser_runtime
+    from generic_web.models import GenericWebRequest
+    import httpx
+    target = 'https://example.org/test'
+    monkeypatch.setattr(dynamic, 'public_addresses', lambda u: None)
+    def fetch(*a, **kw):
+        raise {'connect':httpx.ConnectError,'deadline':httpx.ReadTimeout,
+               'policy':dynamic.URLPolicyError}[fault]('private failure detail')
+    monkeypatch.setattr(dynamic, 'guarded_fetch', fetch)
+    class Page:
+        main_frame = object()
+        async def route(self, pattern, callback): self.callback=callback
+        async def add_init_script(self, script): pass
+        async def new_page(self): return self
+        async def abort(self, reason): pass
+        async def goto(self, url, **kw):
+            self.request = SimpleNamespace(url=url, method='GET', resource_type='document',
+                is_navigation_request=lambda:True, frame=self.main_frame)
+            await self.callback(self)
+            raise RuntimeError('outer browser error')
+    @asynccontextmanager
+    async def context(): yield Page(), False
+    monkeypatch.setattr(browser_runtime, 'context', context)
+    result = dynamic.collect_dynamic_url(GenericWebRequest(url=target,timeout=5,use_jina=False))
+    assert result.error['type']==expected and result.error['phase']=='navigation'
+    assert 'private failure detail' not in str(result.error)
+    assert not result.content
+
+
+@pytest.mark.parametrize('source', ['anysearch', 'tavily', 'brave', 'exa'])
+@pytest.mark.parametrize('case,expected', [
+    ('missing','upstream_parse_error'), ('null','upstream_parse_error'),
+    ('wrong','upstream_parse_error'), ('error','upstream_error'),
+    ('invalid','upstream_no_usable_results'), ('empty','empty_results'), ('mixed','ok'),
+    ('json','upstream_parse_error'), ('pending','upstream_pending'), ('limit','rate_limited'),
+    ('budget','budget_blocked'), ('route','proxy_configuration_error'),
+])
+def test_search_discovery_response_contract(monkeypatch, source, case, expected):
+    from contextlib import nullcontext
+    from runtime import paid_execution
+    from runtime.research_index import query_outcome
+    from search_providers import service
+    monkeypatch.setenv('KR_WEB_SEARCH_PROVIDERS',source)
+    monkeypatch.setenv('BRAVE_SEARCH_API_KEY' if source=='brave' else source.upper()+'_API_KEY','fixture')
+    monkeypatch.setattr(service.SearchQuotaLedger,'allow',lambda *a: True)
+    def admit(*args, **kwargs):
+        if case=='budget':
+            raise paid_execution.PaidAdmissionError('paid_quota_exhausted')
+        return nullcontext()
+    monkeypatch.setattr(paid_execution, 'paid_send', admit)
+    calls = []
+    def send(self, request, **kwargs):
+        calls.append(1)
+        if case=='json':
+            return httpx.Response(200,text='<html>unrecognized</html>',request=request)
+        good = {'title':'Docs','url':'https://docs.python.org/'}
+        rows = {'null':None, 'wrong':{'unexpected':1}, 'invalid':[{'title':'no url'}],
+                'mixed':[None,good], 'empty':[]}.get(case, [])
+        body = {} if case=='missing' else {'results':rows}
+        if source=='brave': body={'web':body}
+        if case=='error': body.update(error={'message':'secret detail'})
+        status = {'pending':202, 'limit':429}.get(case, 200)
+        return httpx.Response(status,json=body,request=request)
+    if case=='route':
+        monkeypatch.setenv('KR_PROXY_MODE','off')
+        monkeypatch.setenv('KR_PROXY_REQUIRED_HOSTS','anysearch.com,brave.com,exa.ai,tavily.com')
+    monkeypatch.setattr(httpx.Client,'send',send)
+    response = service.search_web(WebSearchRequest('docs',provider=source,language='en'))
+    if expected=='ok':
+        assert len(response.items)==1 and response.items[0].url=='https://docs.python.org/'
+    else:
+        error = response.error['details'][0]
+        assert error['type']==expected and 'secret detail' not in str(error)
+        assert query_outcome(response.to_mcp_dict())==('ok' if case=='empty' else 'failed')
+    if case in {'budget','route'}:
+        assert not calls and response.metadata['constraint_application'][source]['language']['sent'] is None
+        assert error['execution_state']=='not_sent'
+    else:
+        assert calls==[1]
+
+
+def test_host_missing_payload_not_counted_as_empty(monkeypatch):
+    from search_providers.host import HostSearchProvider
+    from search_providers.providers import SearchProviderError
+    provider = HostSearchProvider({'id':'host_search','enabled':True,'state':'available',
+        'call_contract':{'endpoint':'http://localhost/fixture'}})
+    monkeypatch.setattr(httpx.Client, 'post', lambda *a,**kw: httpx.Response(200, json={},
+        request=httpx.Request('POST','http://localhost/fixture')))
+    with pytest.raises(SearchProviderError) as caught:
+        provider.search(WebSearchRequest('docs'))
+    assert caught.value.error_type=='upstream_parse_error'

@@ -662,7 +662,7 @@ def test_connection_diagnostic_does_not_blame_running_chrome_when_daemon_is_down
     assert list(tmp_path.iterdir())==before
 
 
-@pytest.mark.parametrize('version,connected', [('1.0.26', True), ('1.0.27', True),
+@pytest.mark.parametrize('version,connected', [('1.0.26', True), ('1.0.27', True), ('1.0.29', True),
                                              ('1.0.26.2', False), ('1.0.28', False)])
 def test_connection_accepts_supported_existing_extension_without_reinstall(monkeypatch, tmp_path, version, connected):
     import httpx

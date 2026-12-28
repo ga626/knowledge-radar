@@ -79,6 +79,9 @@ def provider_status(*, force_refresh: bool = False) -> Dict[str, Dict[str, objec
         status = provider_status_cache.get(_load_provider_status, force_refresh=force_refresh)
         provider_status_cache._generation = generation
         status["_status_cache"] = provider_status_cache.summary()
+    # Breakers change independently of the cached configuration snapshot.
+    if status.get('ddgs', {}).get('available'):
+        status['ddgs'].update(DdgsSearchProvider.cooldown_status())
     return status
 
 
@@ -200,7 +203,8 @@ def _search_provider(request: WebSearchRequest, provider: BaseSearchProvider) ->
         if time.monotonic() >= deadline:
             return provider_name, [], {'provider':provider_name, 'type':'deadline_exceeded', 'retryable':False}
         with sending_provider(provider_name, deadline):
-            request.options.setdefault('_sent_providers', []).append(provider_name)
+            if provider_name not in {'ddgs', 'anysearch', 'brave', 'exa', 'tavily'}:
+                request.options.setdefault('_sent_providers', []).append(provider_name)
             items = provider.search(request)
         check_execution()
         from .constraints import filter_results
@@ -214,6 +218,8 @@ def _search_provider(request: WebSearchRequest, provider: BaseSearchProvider) ->
             {"provider": provider_name, "query": request.query, "limit": request.limit},
         )
         error = exc.to_dict()
+        if provider_name not in request.options.get('_sent_providers', []):
+            error['execution_state'] = 'not_sent'
         error['expected_degraded'] = bool(provider_state.get('degraded_ok'))
         error["elapsed_ms"] = round((time.perf_counter() - started) * 1000, 3)
         return provider_name, [], error
@@ -487,6 +493,15 @@ def _search_web(request: WebSearchRequest) -> WebSearchResponse:
         if time.monotonic() >= request.options['_deadline']:
             errors.append({'type':'deadline_exceeded','message':'No new provider started after deadline'})
             break
+        # A known pause is a coverage gap, not another upstream attempt.
+        ddgs = statuses.get('ddgs', {})
+        if ('ddgs' in wave and ddgs.get('status') == 'challenge_cooldown'
+                and (request.options.get('ddgs_backend') or 'duckduckgo') == 'duckduckgo'):
+            skipped = DdgsSearchProvider.cooldown_error(ddgs['retry_after']).to_dict()
+            errors.append({**skipped, 'execution_state': 'not_sent', 'expected_degraded': True})
+            wave = [name for name in wave if name != 'ddgs']
+            if not wave:
+                continue
         wave_items, wave_errors, wave_attempted, concurrency = _run_wave(
             request,
             providers,
@@ -557,7 +572,8 @@ def _search_web(request: WebSearchRequest) -> WebSearchResponse:
             provider="multi",
             items=items,
             acquired_items=aggregate_results(provider_items, None),
-            fallback_used=supplement_used or len(set(successful)) > 1,
+            fallback_used=(supplement_used or len(set(successful)) > 1 or len(wave_concurrency) > 1
+                           or any(error.get('type') == 'challenge_cooldown' for error in errors)),
             attempted_providers=attempted,
             metadata=metadata,
         )

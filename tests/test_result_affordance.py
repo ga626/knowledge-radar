@@ -66,14 +66,15 @@ def test_supported_video_url_keeps_platform_detail_affordance() -> None:
     assert item["evidence_role"] == "media_context_candidate"
 
 
-def test_wechat_article_result_exposes_source_ecology_without_detail_claim() -> None:
+def test_wechat_article_exposes_detail_but_remains_candidate_until_verified() -> None:
     item = attach_result_affordance(
         "微信公众号",
         {"title": "article", "url": "https://mp.weixin.qq.com/s/example"},
     )
 
-    assert item["detail_supported"] is False
-    assert item["recommended_extract_tool"] == "extract_web_page"
+    assert item["detail_supported"] is True
+    assert item["detail_tool"] == "get_content_detail"
+    assert "full_text" in item["detail_capabilities"]
     assert item["source_ecology"] == "wechat_public_article_ecology"
     assert item["evidence_role"] == "public_article_candidate"
     assert item["evidence_strength"] == "candidate_until_detail_or_cross_checked"

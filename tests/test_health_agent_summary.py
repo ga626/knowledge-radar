@@ -21,3 +21,11 @@ def test_health_summary_v2_is_compact_and_never_probes_external_providers(monkey
     from runtime.agent_contracts import catalog
     expected=catalog()
     assert result['tool_count']==expected['tool_count'] and result['contract_hash']==expected['contract_hash']
+
+
+def test_fast_search_probes_never_inflate_pass_count():
+    from runtime.health_checks import HealthCheckService, _validation_rollup
+    probe = HealthCheckService(None)._probe_search_skipped('B站')
+    roll = _validation_rollup({'search_probe_bilibili':probe, 'node':{'status':'ok'}})
+    assert roll['counts']['PASS'] == 1 and roll['counts']['SKIPPED'] == 1
+    assert roll['checks']['search_probe_bilibili']['status_class'] == 'SKIPPED'

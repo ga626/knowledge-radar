@@ -24,7 +24,7 @@ def run():
             return SimpleNamespace(status_code=200,headers={'content-type':'text/html'},content=html.encode())
         raise URLPolicyError('controlled transport blocks every other target')
     with patch.object(dynamic,'guarded_fetch',fetch):
-        response=dynamic._collect_dynamic_url_current_process(GenericWebRequest(url='https://example.com/start',use_jina=False,timeout=15),wait_ms=100)
+        response=dynamic.collect_dynamic_url(GenericWebRequest(url='https://example.com/start',use_jina=False,timeout=15),wait_ms=100)
     ok=not response.error and response.final_url=='https://example.org/article' and 'JS rendered acceptance' in response.content and 'http://127.0.0.1:9/forbidden' in attempts
     return {'schema':'knowledgeradar-browser-acceptance/v1','status':'PASS' if ok else 'FAIL',
             'boundary':'real isolated browser with controlled transport; not public-site acceptance',

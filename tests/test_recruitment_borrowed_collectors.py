@@ -250,7 +250,7 @@ def test_failed_manual_hold_release_persists_auth_but_blocks_until_cleanup(monke
     assert not boss.state_path().with_name('auth-generation.json').exists()
     release_ok = True
     assert boss._site().invoke('search', keyword='Python')['ok']
-    assert calls == ['auth_verify', 'release_login', 'auth_verify', 'release_login', 'search']
+    assert calls == ['auth_verify', 'release_login', 'release_login', 'search']
     completed = boss._site().state()
     assert completed['cleanup_intent']['status'] == 'completed'
     assert completed['cleanup_intent']['id'] == pending['cleanup_intent']['id']

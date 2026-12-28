@@ -34,7 +34,7 @@ def test_maimai_share_keeps_discussion_without_calling_it_a_job(monkeypatch):
 
 
 @pytest.mark.parametrize('transport',['stdio','sse','streamable-http'])
-def test_all_transports_restore_browser_lifecycle(monkeypatch,transport):
+def test_all_transports_forward_without_starting_owner(monkeypatch,transport):
     import server
     from runtime import desktop_notification
     calls=[]
@@ -52,9 +52,10 @@ def test_all_transports_restore_browser_lifecycle(monkeypatch,transport):
     monkeypatch.setattr(desktop_notification,'start_notification_outbox_worker',lambda:Stop())
     async def scenario():
         async with server._mcp_lifespan(None):
-            assert calls==['connect_owner']
+            assert calls == []
             assert server.mcp._kr_forward_owner
         assert not server.mcp._kr_forward_owner
+        assert calls == []
     asyncio.run(scenario())
 
 

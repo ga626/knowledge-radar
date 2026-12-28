@@ -48,7 +48,8 @@ def _send(operation, params, task_id):
         return {**cached,"api_call_count":0,"reused_result":True} if cached else _blocked(claim["reason_code"])
     endpoint = "/api/v1/xiaohongshu/app_v2/"+ENDPOINTS[operation]
     try:
-        with httpx.Client(timeout=20,follow_redirects=False) as client:
+        from runtime.proxy_config import httpx_options
+        with httpx.Client(**httpx_options(base.rstrip('/')+endpoint,adapter='tikhub'),timeout=20,follow_redirects=False) as client:
             response = client.get(base.rstrip("/")+endpoint, params=params,
                 headers={"Authorization":"Bearer "+_api_key(),"Accept":"application/json"})
         payload = response.json()

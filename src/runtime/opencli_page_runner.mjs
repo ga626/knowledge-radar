@@ -22,7 +22,7 @@ const isolatedWork = request.isolatedWork && ['search','detail','comments','prob
 // 需要跨调用DOM上下文的适配器不启用此合同；人工登录始终保留原交接页。
 const session = request.session + (passiveLogin ? ':login' : isolatedWork ? `:work:${randomUUID()}`
   : request.operation === 'auth_verify' ? ':verify' : '');
-const siteSession = !isolatedWork && request.manualWait ? 'persistent' : 'ephemeral';
+const siteSession = !isolatedWork && (request.manualWait || passiveLogin) ? 'persistent' : 'ephemeral';
 // Python调用总时限60秒；新工作代际的120秒只作为异常退出兜底，正常结束显式关闭。
 const idleTimeout = isolatedWork ? 120 : request.idleTimeoutS ?? (['login','attention'].includes(request.operation) ? 300 : 120);
 const stop = code => { throw Object.assign(new Error(code), {code}); };

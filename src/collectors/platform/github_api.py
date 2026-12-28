@@ -87,7 +87,7 @@ def _run_gh(args, *, timeout=20, max_bytes=4 * 1024 * 1024, auth_env=None):
     from runtime.proxy_config import httpx_options
     route = httpx_options('https://api.github.com', adapter='gh-child')
     # 仅本次子进程继承同一路线；不改全局环境/gh账号或代理配置。
-    for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'):
+    for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'NO_PROXY','no_proxy'):
         env.pop(key, None)
     if route['proxy']:
         env['HTTPS_PROXY'] = route['proxy']
@@ -134,6 +134,19 @@ def _auth_stamp():
     return fingerprint([_gh_exe(), stamps, _auth_environment(), os.environ.get('KR_GITHUB_AUTH_EPOCH', '')])
 
 
+def _raise_gh_identity_failure(message):
+    import re
+    # gh may report transport failures in JSON even with process exit code 0.
+    text = str(message).lower()
+    if re.search(r'\b401\b|bad credentials|invalid token|token is invalid', text):
+        raise GitHubError('AUTH_INVALID', 'Active github.com authentication was rejected.')
+    if re.search(r'timeout|timed out|deadline exceeded', text):
+        raise GitHubError('TIMEOUT', 'GitHub identity check timed out; check network route.', retryable=True)
+    if re.search(r'\beof\b|\btls\b|x509|connection|dial tcp|no such host|network is unreachable|proxyconnect|\bdns\b', text):
+        raise GitHubError('NETWORK_ERROR', 'GitHub identity check failed in transport; check network route.', retryable=True)
+    raise GitHubError('AUTH_CHECK_FAILED', 'Cannot verify active gh identity; no anonymous fallback.')
+
+
 def _gh_identity():
     key = _auth_stamp()
     with _AUTH_LOCK:
@@ -147,12 +160,14 @@ def _gh_identity():
     except (ValueError, AttributeError):
         if 'not logged' in error.decode('utf-8', 'replace').lower():
             return None
-        raise GitHubError('AUTH_CHECK_FAILED', 'Cannot determine the active gh identity; no anonymous fallback.') from None
+        _raise_gh_identity_failure(error.decode('utf-8', 'replace'))
+    if not hosts and code:
+        _raise_gh_identity_failure(error.decode('utf-8', 'replace'))
     if not hosts:
         return None
     active = next((row for row in hosts if row.get('active')), None)
     if not active or active.get('state') != 'success':
-        raise GitHubError('AUTH_INVALID', 'Active github.com authentication is invalid; repair gh auth before retrying.')
+        _raise_gh_identity_failure((active or {}).get('error') or error.decode('utf-8', 'replace'))
     identity = fingerprint([active.get('login'), active.get('scopes'), active.get('tokenSource'), key])
     with _AUTH_LOCK:
         _AUTH_CACHE.clear()

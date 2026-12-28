@@ -222,3 +222,86 @@ def _write_updates(path, updates):
         if os.path.exists(temporary):
             os.unlink(temporary)
     return sorted(updates)
+
+
+def select_network(mode, *, name=None, address=None, path=None):
+    """Explicit local selection. Never edit system or legacy proxy variables."""
+    from runtime.file_write_lock import file_write_lock
+    from runtime.search_configuration import read_env
+    from urllib.parse import urlsplit
+    path = path or runtime_env_path()
+    with file_write_lock(path):
+        settings = read_env(path)
+        updates = {}
+        if name is not None:
+            profiles = json.loads(settings.get('KR_PROXY_PROFILES') or '{}')
+            if not isinstance(profiles, dict):
+                raise ValueError('proxy_profiles_invalid')
+            if not re.fullmatch(r'[\w.-]{1,40}',name):
+                raise ValueError('proxy_name_invalid')
+            if address is not None:
+                endpoint = urlsplit(address)
+                if (any(c.isspace() for c in address) or endpoint.scheme not in {'http','https'} or
+                        endpoint.username is not None or not endpoint.hostname or not endpoint.port or
+                        endpoint.path not in ('','/') or endpoint.query or endpoint.fragment):
+                    raise ValueError('proxy_endpoint_required_not_subscription')
+                profiles[name] = address
+                updates['KR_PROXY_PROFILES'] = json.dumps(profiles,ensure_ascii=False,separators=(',',':'))
+            if name not in profiles:
+                raise ValueError('proxy_profile_missing')
+            mode = 'profile:'+name
+        elif mode not in {'system','off','legacy'}:
+            raise ValueError('proxy_mode_invalid')
+        updates['KR_PROXY_MODE'] = mode
+        _write_updates(path, updates)
+        return {'status':'ok','mode':mode,'scope':'new_requests','connectivity':'not_probed'}
+
+
+def network_snapshot():
+    """Expose mode and local ports, never proxy URLs, credentials or request history."""
+    from runtime.proxy_config import proxy_health_summary
+    from runtime.search_configuration import read_env
+    values = read_env(runtime_env_path())
+    try:
+        profiles = json.loads(values.get('KR_PROXY_PROFILES') or '{}')
+    except ValueError:
+        profiles = {}
+    names = [k for k in profiles if re.fullmatch(r'[\w.-]{1,40}', k)] if isinstance(profiles, dict) else []
+    try:
+        state = proxy_health_summary()
+        mode = state['mode']
+        if mode not in ('system','off','legacy','manual') and not re.fullmatch(r'profile:[\w.-]{1,40}', mode):
+            raise ValueError('unknown_proxy_mode')
+        return {key:state[key] for key in ('mode','configured','local_port','upgrade_prompt','source','has_legacy')} | {
+            'profiles':names, 'connectivity':'not_probed'}
+    except (ValueError, TypeError, AttributeError):
+        return {'mode':'invalid', 'profiles':names, 'upgrade_prompt':False, 'connectivity':'invalid'}
+
+
+def network_action(payload):
+    if set(payload) == {'target'}:
+        from runtime.proxy_config import check_connection
+        if payload['target'] not in ('anysearch','tavily','openalex','v2ex'):
+            raise ValueError('请选择列表中的检查目标。')
+        try:
+            result = check_connection(payload['target'])
+        except (ValueError, ImportError, OSError, TypeError):
+            raise ValueError('无法使用当前网络设置，请检查代理端口或切换模式。') from None
+        return {key:result.get(key) for key in ('decision','local_port','phase','http_status','https_reachable')}
+    mode = payload.get('mode')
+    if mode == 'profile' and not set(payload) - {'mode','name','port'}:
+        name = payload.get('name')
+        if not isinstance(name, str) or not re.fullmatch(r'[\w.-]{1,40}', name):
+            raise ValueError('请使用 1 至 40 个文字、数字、点、下划线或短横线命名。')
+        port = payload.get('port')
+        if 'port' in payload and (type(port) is not int or not 1 <= port <= 65535):
+            raise ValueError('本机端口须为 1 到 65535 的整数。')
+        try:
+            select_network(mode, name=name, address=f'http://127.0.0.1:{port}' if port else None)
+        except ValueError:
+            raise ValueError('无法读取保存的代理，请检查名称或选择其他模式。') from None
+    elif mode in ('system','off','legacy') and set(payload) == {'mode'}:
+        select_network(mode)
+    else:
+        raise ValueError('请选择支持的网络模式。')
+    return network_snapshot()

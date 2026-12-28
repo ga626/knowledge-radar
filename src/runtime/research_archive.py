@@ -207,6 +207,8 @@ def source_label(row):
     """来源平台优先于抓取器：同一B站资料不因走不同工具而改分类。"""
     meta = json.loads(row.get('metadata') or '{}')
     presentation = meta.get('source_presentation') or {}
+    if urlsplit(row['source_url']).hostname == 'local-evidence.invalid':
+        return '本地资料'
     # 新平台由适配器提供一次展示合同；网页/学术不会按工具、站点裂变。
     if presentation.get('group') in {'web','academic'}:
         return {'web':'网页','academic':'学术'}[presentation['group']]

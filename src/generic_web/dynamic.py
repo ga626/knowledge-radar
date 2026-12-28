@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import time
+
+import httpx
 from typing import Dict
 from urllib.parse import urlparse
 
@@ -25,6 +27,17 @@ def collect_dynamic_url(request: GenericWebRequest, *, wait_ms: int = 3000) -> G
         return run(_collect_dynamic_url_async(request,wait_ms=wait_ms,started=time.time()), timeout=request.timeout)
     except ExecutionStopped:
         raise
+    except (URLPolicyError, httpx.RequestError, TimeoutError) as exc:
+        if isinstance(exc, URLPolicyError):
+            kind, action = 'restricted_url', 'Inspect the public URL and redirect policy.'
+        elif isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+            kind, action = 'network_timeout', 'Check the acquisition deadline and network route.'
+        else:
+            kind, action = 'network_error', 'Check the configured network route and TLS connectivity.'
+        return GenericWebResponse(url=request.url, final_url=request.url, collector='dynamic_playwright',
+            fetched_at=utc_now_iso(), error={'type':kind, 'message':type(exc).__name__,
+                'phase':'acquisition_deadline' if isinstance(exc, TimeoutError) else 'navigation',
+                'collector':'dynamic_playwright', 'next_action':action})
     except Exception as exc:
         return GenericWebResponse(url=request.url,final_url=request.url,collector='dynamic_playwright',fetched_at=utc_now_iso(),
             error={'type':'dynamic_failed','message':type(exc).__name__,'collector':'dynamic_playwright',
@@ -62,8 +75,9 @@ async def _collect_dynamic_url_async(request: GenericWebRequest, *, wait_ms: int
     from .browser_runtime import context as owned_context
     async with owned_context() as (context, browser_reused):
         navigation_redirects = {}
+        navigation_error = None
         async def guarded_route(route):
-            nonlocal resource_bytes, resource_count
+            nonlocal resource_bytes, resource_count, navigation_error
             req = route.request
             # Text extraction does not need large galleries, video or fonts.
             # Loading them kept the anonymous OCR landing page busy until
@@ -131,11 +145,14 @@ async def _collect_dynamic_url_async(request: GenericWebRequest, *, wait_ms: int
                     return
                 await route.fulfill(status=fetched.status_code, headers=dict(fetched.headers), body=fetched.content)
             except (URLPolicyError, httpx.RequestError) as exc:
+                if navigation:
+                    # Playwright reports route.abort as a generic failure. Preserve the
+                    # main frame cause without promoting optional resource failures.
+                    navigation_error = exc
                 from .url_policy import redact_url
                 if len(resource_failures) < 15:
                     resource_failures.append({"url": redact_url(req.url), "type": type(exc).__name__})
                 await route.abort("blockedbyclient")
-        import httpx
         await context.route("**/*", guarded_route)
         if hasattr(context, "route_web_socket"):
             async def close_socket(ws):
@@ -145,7 +162,13 @@ async def _collect_dynamic_url_async(request: GenericWebRequest, *, wait_ms: int
         page = await context.new_page()
         target = request.url
         for _ in range(6):
-            response = await page.goto(target, wait_until="domcontentloaded", timeout=timeout_ms)
+            navigation_error = None
+            try:
+                response = await page.goto(target, wait_until="domcontentloaded", timeout=timeout_ms)
+            except Exception:
+                if navigation_error is not None:
+                    raise navigation_error from None
+                raise
             redirected = navigation_redirects.pop(target, None)
             if not redirected:
                 break

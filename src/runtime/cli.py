@@ -12,7 +12,7 @@ import time
 
 from pydantic import TypeAdapter, ValidationError
 
-from runtime.execution_owner import OwnerClient
+from runtime.execution_owner import OwnerClient, business_status
 from runtime.knowledge import ReadRequest
 
 
@@ -36,7 +36,7 @@ def _json_file(path, *, max_bytes=1024 * 1024):
 
 
 def _failed(value):
-    return isinstance(value, dict) and value.get('status') == 'error' and 'error' in value
+    return business_status(value) != 'ok'
 
 
 def _write_output(path, value):
@@ -79,6 +79,18 @@ def parser():
     root = ArgumentParser(prog='knowledgeradar', description=__doc__)
     sub = root.add_subparsers(dest='command')
     sub.add_parser('mcp', help='启动薄MCP连接器，执行由唯一内核托管')
+    network = sub.add_parser('network', help='当前 KR 的网络设置，不更改 Windows 或浏览器')
+    modes = network.add_subparsers(dest='action', required=True)
+    for mode in ('status','system','off','legacy'):
+        modes.add_parser(mode)
+    profile = modes.add_parser('profile', help='首次指定名称和代理入口，以后只填名称')
+    profile.add_argument('name')
+    profile.add_argument('address',nargs='?')
+    check = modes.add_parser('check',help='仅检查所选公开站点的 HTTPS 连通性')
+    check.add_argument('target',choices=('openalex','v2ex','github'))
+    route = check.add_mutually_exclusive_group()
+    route.add_argument('--via', help='仅本次检查使用 system、off、legacy 或 profile:名称')
+    route.add_argument('--port', type=int, help='仅本次检查试用本机 HTTP 代理端口，不保存')
     capabilities = sub.add_parser('capabilities', help='读取同源生成合同，不启动或探测来源')
     capabilities.add_argument('--tool', default='')
     runtime = sub.add_parser('runtime', help='显式启动或只读诊断唯一执行内核')
@@ -121,6 +133,18 @@ def parser():
 def execute(args, client):
     if getattr(args, 'output', None) and Path(args.output).exists():
         raise FileExistsError('output_exists_preserve_user_file')
+    if args.command == 'network':
+        from runtime.env_loader import load_runtime_env
+        load_runtime_env()
+        from runtime.proxy_config import proxy_health_summary, check_connection
+        from onboarding.configuration import select_network
+        if args.action == 'status':
+            return proxy_health_summary()
+        if args.action == 'check':
+            from runtime.proxy_config import proxy_scope
+            with proxy_scope(args.via, local_port=args.port):
+                return check_connection(args.target)
+        return select_network(args.action, name=getattr(args,'name',None), address=getattr(args,'address',None))
     if args.command == 'capabilities':
         path = Path(__file__).resolve().parents[2] / 'config/codex-product/tool-contracts.json'
         data = _json_file(path)
@@ -151,8 +175,8 @@ def execute(args, client):
     if args.command == 'invoke':
         value = client.call(args.tool, _json_file(args.input), request_id=args.request_id)
         return {'result': value, 'execution_receipt': client.last_receipt,
-                'status': 'error' if _failed(value) else 'ok',
-                **({'error': value['error']} if _failed(value) else {})}
+                'status': business_status(value),
+                **({'error': value['error']} if isinstance(value, dict) and value.get('error') else {})}
     if args.action in {'read', 'batch'}:
         requests = _json_file(args.input)
         if args.output and Path(args.output).exists():
@@ -234,9 +258,9 @@ def main(argv=None):
         from runtime.agent_contracts import error_result
         value = error_result(exc, 'read_knowledge', not_started=True, layer='cli')
     print(json.dumps(value, ensure_ascii=False, separators=(',', ':')))
-    if value.get('batch_status') == 'partial':
+    if value.get('batch_status') == 'partial' or value.get('status') == 'partial':
         return 3
-    return 2 if _failed(value) or value.get('status') in {'unavailable', 'unreachable', 'incompatible', 'busy', 'unknown', 'rejected', 'failed'} else 0
+    return 2 if _failed(value) else 0
 
 
 if __name__ == '__main__':

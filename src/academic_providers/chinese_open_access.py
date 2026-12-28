@@ -35,6 +35,34 @@ class OpenAccessResults(list):
         self.diagnostics = diagnostics
 
 
+def incomplete_search(kind='search_response_unparsed'):
+    return OpenAccessResults([], [{'type':kind, 'retryable':False}])
+
+
+def metadata_results(payload, path, convert):
+    """Absent or malformed records are not evidence of an empty search."""
+    records = payload
+    for key in path:
+        if not isinstance(records, dict) or records.get('error') or records.get('errors'):
+            return incomplete_search()
+        records = records.get(key)
+    if not isinstance(records, list):
+        return incomplete_search()
+    works = []
+    for record in records:
+        if not isinstance(record, dict) or not record:
+            continue
+        try:
+            work = convert(record)
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+            continue
+        if work.title.strip() and (work.url or work.doi):
+            works.append(work)
+    diagnostics = [] if len(works) == len(records) else [{'type':'search_response_unparsed',
+        'discarded_count':len(records)-len(works), 'retryable':False}]
+    return OpenAccessResults(works, diagnostics)
+
+
 def _fetch_diagnostic(exc):
     status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
     kind = ('rate_limited' if status == 429 else 'access_denied' if status in {401, 403}
@@ -70,10 +98,10 @@ def _fetch_diagnostic(exc):
 
 def public_json_search(provider, request, fetch_records, make_work):
     """Run a verified public search API; missing schema is never a zero hit."""
-    from runtime.proxy_config import get_httpx_proxy
+    from runtime.proxy_config import httpx_options
     try:
         with httpx.Client(timeout=provider.timeout_s, follow_redirects=True, headers=DEFAULT_HEADERS,
-                          proxy=get_httpx_proxy(), trust_env=False) as client:
+                          **httpx_options(provider.config.homepage,adapter='academic-json')) as client:
             records = fetch_records(client)
         if not isinstance(records, list):
             return OpenAccessResults([], [{'type': 'search_response_unparsed', 'retryable': False,
@@ -156,9 +184,9 @@ class ChineseOpenAccessProvider:
         seen = set()
         diagnostics = []
         completed = 0
-        from runtime.proxy_config import get_httpx_proxy
+        from runtime.proxy_config import httpx_options
         with httpx.Client(timeout=self.timeout_s, follow_redirects=True, headers=DEFAULT_HEADERS,
-                          proxy=get_httpx_proxy(), trust_env=False) as client:
+                          **httpx_options(self.config.homepage,adapter='academic-html')) as client:
             for url in list(self.search_urls(request))[: self.max_pages]:
                 try:
                     collected = self._collect_from_url(client, url, request, seen, limit)

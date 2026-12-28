@@ -541,3 +541,17 @@ def test_ci_host_batch_preserves_selected_case_execution_budget(tmp_path, monkey
     assert passed
     assert len(calls)==1
     assert calls[0]['timeout_seconds']>=budget
+
+
+def test_full_scope_covers_unregistered_modules_and_mixed_private_dependencies(tmp_path):
+    module = 'tests/nested/test_new_product.py'
+    file = tmp_path / module
+    file.parent.mkdir(parents=True)
+    file.write_text('def test_product(): pass', encoding='utf-8')
+    private = module + '::test_private'
+    suite = {'cases': [], 'ci': {'private_governance_tests': {private:'private.py'}}}
+    scope = ci.select_scope(tmp_path, suite, [], full=True)
+    offline = ci.partition_scope(scope)['offline']
+    assert module in offline['nodes'] and offline['deselect'] == [private]
+    (tmp_path/'private.py').touch()
+    assert not ci.select_scope(tmp_path, suite, [], full=True)['deselect']

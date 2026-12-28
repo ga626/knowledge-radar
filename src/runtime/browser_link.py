@@ -154,17 +154,25 @@ class BrowserLink:
         request_deadline = request_started + timeout_s
         last_health = self.health() if operation in {'search', 'detail', 'comments', 'transcript', 'login', 'auth_verify', 'attention'} else {'ok': True}
         # 磁盘状态可能来自已退出的旧 Host；只信在线握手的版本，不能挡住正常冷启动。
-        if last_health.get('code') in {'browser_extension_reload_required', 'browser_link_capability_mismatch',
-                'browser_host_build_mismatch'} and last_health.get('connected'):
-            return self._failure(last_health['code'],request_id,request_executed=False,
-                                 browser_readiness={'connection_reason':last_health['code'],
-                                                    'identity_observation':last_health.get('observation',{})})
+        def admission(health):
+            code = health.get('code')
+            if health.get('connected') and code in {'browser_extension_reload_required',
+                    'browser_link_capability_mismatch', 'browser_host_build_mismatch'}:
+                return {'code': code, 'identity_observation': health.get('observation', {}),
+                        'next_action': 'verify_native_host' if code == 'browser_host_build_mismatch'
+                                       else 'check_loaded_extension_directory_and_reload'}
+            return bool(health.get('ok'))
+
+        initial = admission(last_health)
+        if isinstance(initial, dict):
+            return self._failure(initial['code'], request_id, request_executed=False,
+                                 browser_readiness={**initial, 'connection_reason': initial['code']})
         if not last_health.get('ok'):
             from runtime.browser_channel import ensure_borrowed_browser
             def connected():
                 nonlocal last_health
                 last_health = self.health()
-                return bool(last_health.get('ok'))
+                return admission(last_health)
             ready = ensure_borrowed_browser(connected, timeout_s=min(8, timeout_s))
             if not ready['ok']:
                 return self._failure(ready['code'], request_id, request_executed=False,

@@ -53,7 +53,7 @@ const page={
     if(js.includes('const body = document.body')) return {authenticated_ui:mode!=='login',login:mode==='login',risk:mode==='risk',path:'/explore/0123456789abcdef01234567'};
     if(js.includes('const previous = JSON.parse')) return true;
     if(js==='fixture-note') return {title:'笔记',author:'作者',desc:'有用正文',comments:mode==='zero'?'0':'2'};
-    if(js==='fixture-comments') {
+    if(js.includes('function readCommentTree')) {
       if(mode==='partial')throw Object.assign(Error('comments'),{code:'SECURITY_BLOCK'});
       return {results:[{text:'评论',is_reply:false},{text:'回复',is_reply:true,reply_to:'作者'}]};
     }
@@ -113,7 +113,7 @@ def test_media_reuses_ready_note_without_another_detail_settle(fixture_root,monk
     assert result['ok'] and len(result['data']['media_manifest'])==1
     reads=[c for c in calls if c['kind']=='detail-read']
     assert len([c for c in reads if c['extractJs']=='fixture-note'])==1
-    assert len([c for c in reads if c['extractJs']=='fixture-comments'])==1
+    assert len([c for c in reads if 'function readCommentTree' in c['extractJs']])==1
     assert len([c for c in calls if c['kind']=='goto'])==1
 
 
@@ -294,7 +294,7 @@ def test_login_has_foreground_and_finite_native_idle_timeout(fixture_root,monkey
     assert result["ok"] and result["data"]["login_opened"]
     connect=next(c for c in calls if c["kind"]=="connect")
     assert connect["windowMode"]=="foreground" and connect["idleTimeout"]==300
-    assert connect["siteSession"]=="ephemeral"
+    assert connect["siteSession"]=="persistent"
 
 
 @pytest.mark.parametrize('operation',['session_probe','resume'])
@@ -312,3 +312,21 @@ def test_checkpoint_skips_body_and_reads_only_missing_comments_and_media(fixture
     result,calls=run(fixture_root,monkeypatch,checkpoint={"note_id":NOTE,"content":"已有正文","completed_stages":["body"]})
     assert result["ok"] and result["data"]["content"]=="已有正文"
     assert len([c for c in calls if c["kind"]=="goto"])==1
+
+def test_comment_tree_budget_and_parentage_in_browser():
+    from playwright.sync_api import sync_playwright
+    from generic_web.browser_runtime import launch_options
+    js=RUNNER.read_text(encoding='utf8').split('async function readCommentTree',1)[1]
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(**launch_options())
+        try:
+            page=browser.new_page()
+            page.set_content('''<section class="parent-comment"><div class="comment-item" data-comment-id="0123456789abcdef01234567"><span class="content">first</span></div>
+                <div class="reply-container"><div class="comment-item-sub"><span class="content">child</span></div></div></section>
+                <section class="parent-comment"><div class="comment-item"><span class="content">second</span></div></section>''')
+            result=page.evaluate('(async function readCommentTree'+js+')',{ 'roots':2,'replies':1,'rounds':0,'budget':2})
+            assert [r['text'] for r in result['results']]==['first','child']
+            assert result['results'][0]['native_comment_id']==NOTE and result['results'][1]['root_index']==0
+            assert result['results'][1]['is_reply'] and result['krBudgetReached']
+        finally:
+            browser.close()

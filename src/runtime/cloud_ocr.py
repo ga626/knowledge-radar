@@ -152,7 +152,8 @@ def run_cloud_ocr(source, *, timeout_s=600, page_numbers=None, allow_partial=Fal
     blocks, usage, pages, page_errors = [], {}, [], []
     from runtime.execution_context import check_execution
     from runtime.resource_concurrency import acquire_resource
-    with acquire_resource('provider_siliconflow', wait_timeout_s=min(60, timeout_s)) as lease, httpx.Client(follow_redirects=False) as client:
+    from runtime.proxy_config import httpx_options
+    with acquire_resource('provider_siliconflow', wait_timeout_s=min(60, timeout_s)) as lease, httpx.Client(**httpx_options('https://api.siliconflow.cn/v1/chat/completions',adapter='cloud-ocr'),follow_redirects=False) as client:
         images = iter(document_images(source, page_numbers=page_numbers))
         try:
             while True:

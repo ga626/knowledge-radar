@@ -393,3 +393,37 @@ def test_preview_http_saves_only_to_its_new_config_directory(monkeypatch, tmp_pa
         server.shutdown()
         server.server_close()
         worker.join(timeout=5)
+
+
+def test_network_console_upgrade_and_isolation(tmp_path,monkeypatch):
+    env=tmp_path/'runtime.env'
+    env.write_text('HTTPS_PROXY=http://user:private@localhost:8791\n',encoding='utf8')
+    monkeypatch.setenv('KR_RUNTIME_ENV_PATH',str(env))
+    monkeypatch.delenv('KR_PROXY_MODE',raising=False)
+    monkeypatch.delenv('KR_CONSOLE_READ_ONLY',raising=False)
+    server=WizardServer(('127.0.0.1',0))
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+    def call(data=None):
+        from contextlib import closing
+        with closing(HTTPConnection('127.0.0.1',server.server_port,timeout=5)) as c:
+            c.request('GET' if data is None else 'POST','/api/network',
+                body=json.dumps(data) if data is not None else None,
+                headers={'Origin':f'http://127.0.0.1:{server.server_port}',
+                         'X-KR-Setup-Token':server.setup_token,'Content-Type':'application/json'})
+            r=c.getresponse(); raw=r.read().decode('utf8')
+            assert 'private' not in raw and 'user:' not in raw
+            return r.status,json.loads(raw)
+    try:
+        status,old=call()
+        assert status==200 and old['upgrade_prompt'] and old['local_port']==8791
+        assert call({'mode':'system'})[1]['mode']=='system'
+        assert not call()[1]['upgrade_prompt'] and call()[1]['has_legacy']
+        assert call({'mode':'profile','name':'office','port':8123})[1]['local_port']==8123
+        before=env.read_bytes()
+        assert call({'mode':'profile','name':'bad','port':0})[0]==400
+        assert call({'target':'unknown'})[0]==400
+        monkeypatch.setenv('KR_CONSOLE_READ_ONLY','1')
+        assert call({'mode':'off'})[0]==409
+        assert env.read_bytes()==before and b'localhost:8791' in before
+    finally:
+        server.shutdown();server.server_close()

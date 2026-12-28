@@ -51,7 +51,7 @@ try {
     page = await measure('bridge_connect_s', () => bridge.connect({contextId:request.contextId,session,surface:'adapter',
       // Stable KR session key reuses the work tab. Persistent adapter sessions
       // disable upstream idle expiry, even with an explicit idleTimeout.
-      siteSession:'ephemeral',windowMode:request.operation === 'login' ? 'foreground'
+      siteSession:request.operation==='login'?'persistent':'ephemeral',windowMode:request.operation === 'login' ? 'foreground'
         : 'background',
       idleTimeout:request.idleTimeoutS ?? (request.operation === 'login' ? 300 : 120)}));
     if (['search','detail','login'].includes(request.operation)) {
@@ -104,7 +104,7 @@ try {
       await ensureViewport(false);
       requestExecuted = true;
       await navigateOwnedPage(page,client,{url:args[0],contextId:request.contextId,session,surface:'adapter',
-        siteSession:'ephemeral',windowMode:request.operation==='login'?'foreground':'background',
+        siteSession:request.operation==='login'?'persistent':'ephemeral',windowMode:request.operation==='login'?'foreground':'background',
         idleTimeout:request.idleTimeoutS ?? (request.operation==='login'?300:120)});
       await page.wait({time:0.5,timeout:2});
       await ensureViewport(true);
@@ -213,65 +213,21 @@ try {
         data.completed_stages.push('comments');
       }
       if (request.include_comments && !data.completed_stages.includes('comments')) {
-        const {buildCommentsExtractJs,assertCommentsLoaded} = await load('clis/xiaohongshu/comments.js');
-        // 只增强已审核的上游DOM抽取结果；不新增签名API，不按昵称推父ID。
-        const evaluate = page.evaluate.bind(page);
-        let observed;
-        page.evaluate = async js => {
-          if (typeof js === 'string' && js.includes('const results = []') && js.includes('.parent-comment')) {
-            js = js.replace('const results = []', `const readNativeCommentId = el => {
-              const named = el?.getAttribute('data-comment-id');
-              if (named && /^[a-f0-9]{24}$/i.test(named)) return named;
-              return el?.id?.match(/^comment[-_]?([a-f0-9]{24})$/i)?.[1] || null;
-            }; let krRootIndex = -1; const results = []`)
-              .replace('results.push({ author, authorHrefRaw, text,',
-                'krRootIndex++; results.push({ root_index:krRootIndex, native_comment_id:readNativeCommentId(item), author, authorHrefRaw, text,')
-              .replace('results.push({ author: sAuthor,',
-                'results.push({ root_index:krRootIndex, native_comment_id:readNativeCommentId(sub), author: sAuthor,');
-            const budget = Math.max(1,Math.min(200,request.comment_budget ?? 100));
-            js = js.replace('for (const p of parents)', 'for (const p of Array.from(parents).slice(0,limitCount))')
-              .replace('// Extract nested replies', `if (results.length >= ${budget}) break; // Extract nested replies`)
-              .replace(".forEach(sub => {", `.forEach(sub => { if (results.length >= ${budget}) return;`)
-              .replace('return { pageUrl: location.href, securityBlock, loginWall, notFound, commentTotal, skippedEmpty, results }',
-                `return { krBudgetReached:results.length >= ${budget}, pageUrl:location.href, securityBlock, loginWall, notFound, commentTotal, skippedEmpty, results }`);
-            observed = await evaluate(js);
-            return observed;
-          }
-          return evaluate(js);
-        };
-        try {
-          const replyLimit=request.comment_reply_limit ?? 10;
-          const rounds=request.comment_max_pages ?? 5;
-          let extractJs=buildCommentsExtractJs(replyLimit>0,request.comment_limit)
-            .replace('i < 60','i < '+rounds)
-            .replace('round < 3','round < '+Math.min(3,rounds))
-            .replace('if (!text) {','if (!text && !images.length) {')
-            .replace('if (!sText) return','if (!sText && !sImages.length) return')
-            .replace("p.querySelectorAll('.reply-container .comment-item-sub, .sub-comment-list .comment-item').forEach(sub => {",
-              `Array.from(p.querySelectorAll('.reply-container .comment-item-sub, .sub-comment-list .comment-item')).slice(0,${replyLimit}).forEach(sub => {`);
-          const snapshot=await measure('comments_s',()=>readXhsDetailPage(page,{url:request.url,extractJs,retryOnBlock:false}));
-          if(snapshot.securityBlock)stop('SECURITY_BLOCK');
-          if(snapshot.loginWall)stop('AUTH_REQUIRED');
-          if(snapshot.notFound)stop('dead_link');
-          data.comments=snapshot.results || [];
-          assertCommentsLoaded(snapshot,data.comments.length,'xiaohongshu/comments');
-          if (observed?.results) {
-            data.comments = data.comments.map((row,index) => {
-              const raw = observed.results[index];
-              if (!raw || raw.text !== row.text || Boolean(raw.is_reply) !== Boolean(row.is_reply)) return row;
-              return {...row,root_index:raw.root_index,native_comment_id:raw.native_comment_id};
-            });
-            data.comments_observation = {skipped_empty:observed.skippedEmpty || 0, observed_total:observed.commentTotal,
-              extractor:'opencli_dom', exhausted_proven:false};
-            data.comments_observation.expanders_remaining = await evaluate(`(() =>
-              [...document.querySelectorAll('.parent-comment button,.parent-comment [role="button"],.parent-comment span')]
-                .filter(e=>e.getBoundingClientRect().width>0 && /^(展开|查看更多回复|查看.*回复|共\\d+条回复)/.test((e.innerText||'').trim())).length)()`);
-          }
-        } finally { page.evaluate = evaluate; }
-        // 总预算限制返回；未展完回复/全站覆盖绝不宣称complete。
-        const budget = request.comment_budget ?? 100;
-        data.comments_budget_truncated = data.comments.length > budget || Boolean(observed?.krBudgetReached);
-        data.comments = data.comments.slice(0,budget);
+        const {assertCommentsLoaded} = await load('clis/xiaohongshu/comments.js');
+        const limits={roots:request.comment_limit ?? 20,replies:request.comment_reply_limit ?? 10,
+          rounds:request.comment_max_pages ?? 5,budget:Math.min(200,request.comment_budget ?? 100)};
+        const extractJs=`(${readCommentTree.toString()})(${JSON.stringify(limits)})`;
+        const snapshot=await measure('comments_s',()=>readXhsDetailPage(page,{url:request.url,extractJs,retryOnBlock:false}));
+        if(snapshot.securityBlock)stop('SECURITY_BLOCK');
+        if(snapshot.loginWall)stop('AUTH_REQUIRED');
+        if(snapshot.notFound)stop('dead_link');
+        if(!Array.isArray(snapshot.results))stop('comments_schema_changed');
+        assertCommentsLoaded(snapshot,snapshot.results.length,'xiaohongshu/comments');
+        if(!snapshot.results.length && String(data.comment_count)!=='0')stop('comments_unconfirmed');
+        data.comments=snapshot.results.slice(0,limits.budget);
+        data.comments_observation={skipped_empty:snapshot.skippedEmpty || 0, observed_total:snapshot.commentTotal,
+          extractor:'kr_comment_tree',exhausted_proven:false,expanders_remaining:snapshot.remaining};
+        data.comments_budget_truncated=Boolean(snapshot.krBudgetReached || snapshot.results.length>limits.budget);
         data.comments_coverage='bounded_top_level_with_replies';
         data.completed_stages.push('comments');
       }
@@ -279,9 +235,7 @@ try {
         const {buildDownloadExtractJs} = await load('clis/xiaohongshu/download.js');
         const media = await measure('media_discovery_s', async () => {
           // 上游旧提取会丢整段query；保留实际页面提供的完整URL。
-          const upstream = buildDownloadExtractJs(targetId)
-            .replace("let src = raw.split('?')[0];", "let src = raw;")
-            .replace("src = src.replace(/\\/imageView\\d+\\/\\d+\\/w\\/\\d+/, '');", "");
+          const upstream = buildDownloadExtractJs(targetId);
           const extractJs = `(() => {
             const result = ${upstream.trim().replace(/;$/, '')};
             const entry = window.__INITIAL_STATE__?.note?.noteDetailMap?.[${JSON.stringify(targetId)}];
@@ -292,6 +246,8 @@ try {
               if (row.type === 'image') {
                 row.image_index = imageIndex;
                 const original = note?.imageList?.[imageIndex++];
+                const full=original?.urlDefault || original?.url;
+                if(typeof full==='string' && full.startsWith('https://') && full.split('?')[0]===row.url.split('?')[0])row.url=full;
                 if (typeof original?.fileId === 'string') row.native_file_id = original.fileId;
                 row.role = note?.type === 'video' ? 'video_cover' : 'content_image';
                 row.rendition = row.url.split('!')[1]?.split('?')[0] || 'page_default';
@@ -380,3 +336,50 @@ output.metadata={...output.metadata,run_id:runId || request.runId,
   ...(windowControl?.observation?{window_observation:windowControl.observation()}:{}),
   ...(connectionObservation?{connection_observation:connectionObservation}:{})};
 process.stdout.write(JSON.stringify(output));
+
+// Evaluated in the already verified note. Never infer parentage from nicknames.
+async function readCommentTree({roots,replies,rounds,budget}) {
+  const results=[];
+  let skippedEmpty=0, remaining=0;
+  const container=document.querySelector('#noteContainer') || document;
+  const parents=()=>Array.from(container.querySelectorAll('.parent-comment')).slice(0,roots);
+  const blocked=()=>document.querySelector('.captcha-container,.verify-container,.login-container')?.getBoundingClientRect().width>0;
+  const expanders=()=>parents().flatMap(parent=>[...parent.querySelectorAll('.show-more,.more-replies,[role="button"],button')])
+    .filter(el=>el.getBoundingClientRect().width>0 && /^(展开|查看更多回复|查看.*回复|共\d+条回复)/.test(el.innerText.trim()));
+  const seen=new Set();
+  for(let i=0;i<rounds && !blocked();i++){
+    const next=replies && expanders().find(el=>!seen.has(el));
+    if(next){seen.add(next);next.click();}
+    else if(parents().length && parents().length<Math.min(roots,budget))parents().at(-1).scrollIntoView({block:'end'});
+    else break;
+    await new Promise(done=>setTimeout(done,250));
+  }
+  if(blocked())return {securityBlock:!!document.querySelector('.captcha-container,.verify-container'),loginWall:true};
+  function row(el,root_index,is_reply){
+    const author=el.querySelector('.author .name,.author a,.user-name');
+    const text=(el.querySelector('.content,.comment-content')?.innerText || '').trim();
+    const images=[...el.querySelectorAll('.comment-image img,.comment-img img,.pictures img')].map(e=>e.currentSrc||e.src).filter(Boolean);
+    if(!text && !images.length){skippedEmpty++;return false;}
+    const id=el.getAttribute('data-comment-id') || el.id?.replace(/^comment[-_]?/i,'');
+    results.push({root_index,is_reply,text,images,author:author?.innerText?.trim() || '',authorHrefRaw:author?.getAttribute('href'),
+      native_comment_id:/^[a-f0-9]{24}$/i.test(id)?id:null,reply_to:el.querySelector('.reply-to')?.innerText || '',
+      date:el.querySelector('.date')?.innerText || '',likes:el.querySelector('.like-wrapper .count')?.innerText || ''});
+    return true;
+  }
+  let root=0;
+  for(const group of parents()){
+    if(results.length>=budget)break;
+    const item=group.querySelector(':scope > .comment-item,:scope > .comment-item-main');
+    if(!item){skippedEmpty++;continue;}
+    if(!row(item,root,false))continue;
+    const children=[...group.querySelectorAll('.reply-container .comment-item-sub,.sub-comment-list .comment-item')];
+    for(const reply of children.slice(0,replies)){
+      if(results.length>=budget)break;
+      row(reply,root,true);
+    }
+    if(children.length>replies)remaining++;
+    root++;
+  }
+  return {results,skippedEmpty,remaining:remaining+expanders().length,krBudgetReached:results.length>=budget,
+    pageUrl:location.href,commentTotal:container.querySelector('.comments-container .total')?.innerText};
+}

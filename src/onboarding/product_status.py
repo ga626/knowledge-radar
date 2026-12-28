@@ -188,8 +188,21 @@ def optional_capabilities() -> list[dict[str, Any]]:
     from runtime.xhs_opencli import connection_status
     xhs_connection = connection_status()
     xhs_ready = xhs_connection["connected"]
+    preview = os.environ.get('KR_CONSOLE_ROLE') == 'dev'
+    disconnected = '预览未连接，请在正式控制台核对' if preview else '等待连接Chrome'
+    opencli_status = {
+        'daemon_identity_mismatch': 'OpenCLI 服务版本不兼容',
+        'extension_identity_mismatch': 'OpenCLI 扩展版本不兼容',
+        'bound_profile_disconnected': '已绑定的浏览器未连接',
+    }.get(xhs_connection.get('connection_reason'), disconnected)
     from runtime.browser_link import BrowserLink
     browser_link_health = BrowserLink().health()
+    link_status = {
+        'browser_extension_reload_required': '请重新加载 Browser Link 扩展',
+        'browser_link_capability_mismatch': '握手不兼容，请重新加载 Browser Link 扩展',
+        'browser_host_build_mismatch': '请核对 Browser Link 主机程序版本',
+        'browser_link_bundle_invalid': '扩展文件校验失败，请检查安装',
+    }.get(browser_link_health.get('code'), disconnected)
     browser_link_config = Path(__file__).resolve().parents[2] / 'config/browser-link.json'
     connector = json.loads(browser_link_config.read_text(encoding='utf-8')) if browser_link_config.is_file() else {}
 
@@ -222,10 +235,10 @@ def optional_capabilities() -> list[dict[str, Any]]:
         },
         {
             "id": "xhs_bridge",
-            "label": "小红书日常浏览器连接",
-            "description": "OpenCLI复用日常浏览器登录；需要本人启用扩展并绑定对应浏览器。",
+            "label": "OpenCLI 浏览器连接",
+            "description": "小红书、BOSS、微信读书与微信动态正文通过 OpenCLI 连接日常 Chrome；扩展连接和账号登录分别检查。",
             "status": "ready" if xhs_ready else "needs_connection",
-            "status_label": "已连接" if xhs_ready else "等待连接Chrome",
+            "status_label": "已连接" if xhs_ready else opencli_status,
             "requirement": "按需",
             "install_mode": "guided",
             "depends_on": ("node",),
@@ -239,9 +252,9 @@ def optional_capabilities() -> list[dict[str, Any]]:
         },
         {
             "id": "browser_link", "label": "KR 浏览器连接器",
-            "description": "知乎、BOSS、猎聘动态页和脉脉共用一个原生通道；账号留在日常Chrome。",
+            "description": "知乎、猎聘动态页和脉脉共用此通道。握手异常时，先核对扩展目录，再到 Chrome 的扩展程序页重新加载 KnowledgeRadar Browser Link。",
             "status": "ready" if browser_link_health.get('ok') else "needs_connection" if connector.get('extension_ids') else "distribution_pending",
-            "status_label": "已连接" if browser_link_health.get('ok') else "等待连接Chrome" if connector.get('extension_ids') else "等待扩展正式分发",
+            "status_label": "已连接" if browser_link_health.get('ok') else link_status if connector.get('extension_ids') else "等待扩展正式分发",
             "requirement": "浏览器站点必需，HTTP功能无需", "install_mode": "guided",
             "restart_required": False,
             "boundary": "扩展和Host随KR交付。浏览器首次加载需要本人确认；未知旧Host注册会保留并提示接管。",
@@ -311,7 +324,7 @@ def local_component_catalog() -> dict[str, Any]:
                     {
                         "id": "chrome",
                         "label": "Google Chrome",
-                        "description": "小红书、微信读书与微信动态正文通过OpenCLI复用日常Chrome；知乎、BOSS、猎聘动态页与脉脉使用KR浏览器连接器。",
+                        "description": "小红书、BOSS、微信读书与微信动态正文使用 OpenCLI；知乎、猎聘动态页与脉脉使用 KR 浏览器连接器。",
                         "status": "ready" if chrome else "not_installed",
                         "requirement": "启用平台账号后必需",
                         "install_mode": "guided",

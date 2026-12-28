@@ -7,6 +7,8 @@ from urllib.parse import quote
 from dataclasses import replace
 
 import httpx
+from .chinese_open_access import incomplete_search, metadata_results
+from runtime.proxy_config import httpx_options
 
 from .models import AcademicSearchRequest, AcademicWork, normalize_doi
 from .relevance import exact_doi_query
@@ -35,7 +37,7 @@ class CrossrefProvider:
         if mailto:
             params["mailto"] = mailto
         try:
-            with httpx.Client(timeout=self.timeout, headers={"User-Agent": "KnowledgeRadar/academic-pilot"}) as client:
+            with httpx.Client(**httpx_options(self.endpoint, adapter="crossref"), timeout=self.timeout, headers={"User-Agent": "KnowledgeRadar/academic-pilot"}) as client:
                 response = client.get(self.endpoint + ("/" + quote(doi, safe="/") if doi else ""), params=params)
                 if doi and response.status_code == 404:
                     # DOI注册机构不同不等于DOI不存在；仅精确读取公开DataCite元数据。
@@ -51,6 +53,8 @@ class CrossrefProvider:
                         alternative.raise_for_status()
                     return OpenAccessResults([], [{"type": "identifier_not_found", "http_status": 404, "retryable": False}])
                 response.raise_for_status()
+                if response.status_code == 202:
+                    return incomplete_search('upstream_pending')
                 data = response.json()
         except Exception as exc:
             from runtime.execution_context import ExecutionStopped
@@ -62,8 +66,7 @@ class CrossrefProvider:
             if normalize_doi(work.doi) != doi:
                 return OpenAccessResults([], [{"type": "identity_mismatch", "retryable": False}])
             return [replace(work, verification_status="doi_matched", raw={**work.raw, "identity_match": True})]
-        items = ((data.get("message") or {}).get("items") or [])
-        rows = OpenAccessResults([self._work_from_crossref(item) for item in items if isinstance(item, dict)], [])
+        rows = metadata_results(data, ('message', 'items'), self._work_from_crossref)
         rows.continuation = {'source_offset':int(request.options.get('source_offset',0))+len(rows)} if len(rows)==limit else None
         return rows
 

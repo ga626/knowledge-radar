@@ -49,7 +49,7 @@ def test_bad_keyring_identity_cannot_downgrade_to_anonymous(monkeypatch):
         json.dumps({'hosts':{'github.com':[{'active':True, 'state':'error'}]}}).encode(), b''))
     with pytest.raises(api.GitHubError) as failure:
         api.GitHubClient.configured()
-    assert failure.value.code == 'AUTH_INVALID'
+    assert failure.value.code == 'AUTH_CHECK_FAILED'  # 无 401 或凭据拒绝，禁止降级为匿名。
 
 
 @pytest.mark.parametrize('status,headers,message,expected', [
@@ -143,3 +143,13 @@ def test_rest_redirect_and_body_budget_are_enforced(monkeypatch):
     monkeypatch.setattr(api, 'http_client', lambda **kw: original(transport=httpx.MockTransport(lambda r: httpx.Response(200, content=b'123456789')), **kw))
     with pytest.raises(api.GitHubError) as failure: client.get('repos/o/r', max_bytes=4)
     assert failure.value.code == 'CONTENT_TOO_LARGE'
+
+
+@pytest.mark.parametrize('message,expected', [('Get https://api.github.com: EOF','NETWORK_ERROR'),
+    ('TLS handshake timeout','TIMEOUT'), ('HTTP 401: Bad credentials','AUTH_INVALID')])
+def test_gh_auth_transport_is_not_invalid_login(monkeypatch, message, expected):
+    row = {'active':True,'state':'error','error':message+' private-detail'}
+    monkeypatch.setattr(api,'_run_gh',lambda *a,**k:(1,json.dumps({'hosts':{'github.com':[row]}}).encode(),b''))
+    with pytest.raises(api.GitHubError) as failure:
+        api._gh_identity()
+    assert failure.value.code == expected and 'private-detail' not in str(failure.value)

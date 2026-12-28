@@ -193,3 +193,59 @@ $('#account-cards').onclick=async event=>{
 refreshAccounts();setInterval(refreshAccounts,2000);
 
 $('#components-refresh').onclick=status;
+
+// The network setting affects new requests. A probe never saves a route.
+const networkMode=$('#network-mode'), networkResult=$('#network-result');
+const networkLabels={system:'跟随系统',off:'不使用额外代理',legacy:'保留原代理',new:'添加本机代理',manual:'手动代理',invalid:'配置异常'};
+function networkFields(){
+  const adding=networkMode.value==='new';
+  $('#network-name-wrap').hidden=$('#network-port-wrap').hidden=!adding;
+  $('#network-save').textContent=adding?'保存并使用':networkMode.value==='legacy'?'保留原代理':'应用设置';
+}
+function paintNetwork(state){
+  const legacy=state.upgrade_prompt,mode=state.mode;
+  const current=networkLabels[mode]||mode.slice(8);
+  const port=state.local_port?' · 本机端口 '+state.local_port:'';
+  const route=state.source==='windows_auto'?' · 按网站决定':state.source==='system'?' · 当前直连':'';
+  $('#network-current').textContent=(mode==='legacy'?'原代理':current)+port+route;
+  $('#network-alert').hidden=!legacy;
+  $('#network-alert').textContent='正在沿用旧代理'+port+'，前往配置中心选择是否跟随系统 →';
+  $('#network-tip').textContent=legacy?'升级后仍在使用原代理。经常更换加速器时，建议改为跟随系统；也可以选择保留原代理。':
+    mode==='invalid'?'代理设置无法使用，请重新选择连接方式。':'跟随系统会使用 Windows 当前代理，未开启时直连。只提供端口的工具可添加本机代理，无需订阅地址。';
+  const choices=['system','off',...(mode==='legacy'||state.has_legacy?['legacy']:[]),...state.profiles.map(n=>'profile:'+n),'new'];
+  networkMode.replaceChildren(...choices.map(k=>new Option(networkLabels[k]||k.slice(8),k)));
+  networkMode.value=legacy?'system':choices.includes(mode)?mode:'system';
+  networkFields();
+}
+async function networkUpdate(payload=null){
+  const actions=$('#network-actions'),refresh=$('#network-refresh');
+  if(refresh.disabled)return;
+  actions.disabled=refresh.disabled=true;
+  const checking=!!payload?.target;
+  networkResult.textContent=checking?'正在检查连接…':payload?'正在保存…':'正在读取…';
+  let editable=true;
+  try{
+    const result=await api('/api/network',payload);
+    if(checking){
+      const messages={http_response:'网站已响应，尚未验证搜索功能',upstream_pending:'网站尚未完成处理',redirect:'网站要求跳转',authentication_required:'网站要求认证',access_forbidden:'网站拒绝访问',not_found:'网站已响应，检查地址不存在',method_not_allowed:'网站已响应，不支持此检查方式',rate_limited:'网站正在限流，请稍后再试',upstream_error:'网站服务异常',proxy_authentication_required:'代理要求认证',proxy_error:'代理连接失败',tls_error:'安全连接握手失败',dns_error:'域名解析失败',timeout:'连接超时',connection_refused:'端口拒绝连接，请确认代理已启动'};
+      const route=result.local_port?'本机端口 '+result.local_port:result.decision==='direct'?'直连':'代理';
+      const detail=messages[result.phase]||(result.http_status?'网站返回异常状态':'连接失败');
+      networkResult.textContent=$('#network-target').selectedOptions[0].text+' · '+route+' · '+(result.http_status?'HTTP '+result.http_status+' · ':'')+detail+(result.https_reachable?'。':'。请检查网络或切换连接方式。');
+    }else{
+      paintNetwork(result);
+      editable=result.editable!==false;
+      networkResult.textContent=!editable?'此预览只读，请在正式版修改。':payload?'已保存。后续请求使用新设置，可检查当前连接。':'';
+    }
+  }catch(error){networkResult.textContent=error.message;editable=!!payload;}
+  finally{refresh.disabled=false;actions.disabled=!editable;}
+}
+networkMode.onchange=networkFields;
+$('#network-refresh').onclick=()=>networkUpdate();
+$('#network-alert').onclick=()=>{activateView('services');networkMode.focus();};
+$('#network-check').onclick=()=>networkUpdate({target:$('#network-target').value});
+$('#network-save').onclick=()=>{
+  const mode=networkMode.value;
+  if(mode==='new')return networkUpdate({mode:'profile',name:$('#network-name').value.trim(),port:Number($('#network-port').value)});
+  return networkUpdate(mode.startsWith('profile:')?{mode:'profile',name:mode.slice(8)}:{mode});
+};
+networkUpdate();

@@ -7,6 +7,8 @@ from typing import Any, Dict, List
 from xml.etree import ElementTree
 
 import httpx
+from .chinese_open_access import incomplete_search
+from runtime.proxy_config import httpx_options
 
 from .models import AcademicSearchRequest, AcademicWork, normalize_doi
 
@@ -37,7 +39,7 @@ class ArxivProvider:
         offset = int(request.options.get('source_offset', 0))
         params = {'id_list':identifier, 'max_results':limit} if identifier else {
             'search_query':f'all:{request.query}', 'start':offset, 'max_results':limit}
-        with httpx.Client(timeout=self.timeout, headers={"User-Agent": "KnowledgeRadar/academic-pilot"}) as client:
+        with httpx.Client(**httpx_options(self.endpoint, adapter="arxiv"), timeout=self.timeout, headers={"User-Agent": "KnowledgeRadar/academic-pilot"}) as client:
             for attempt in range(self.retries + 1):
                 try:
                     from .rate_limit import wait_interval, cooperative_wait
@@ -49,6 +51,8 @@ class ArxivProvider:
                             continue
                         raise ArxivRateLimitError("arXiv API rate limited (HTTP 429)")
                     response.raise_for_status()
+                    if response.status_code == 202:
+                        return incomplete_search('upstream_pending')
                     text = response.text
                     break
                 except ArxivRateLimitError:
@@ -63,7 +67,10 @@ class ArxivProvider:
                     if isinstance(exc, ExecutionStopped):
                         raise
                     raise ArxivError(type(exc).__name__) from exc
-        entries = _entries(text)
+        try:
+            entries = _entries(text)
+        except (ElementTree.ParseError, ValueError):
+            return incomplete_search()
         if any('/api/errors' in _text(entry.find('{http://www.w3.org/2005/Atom}id')) for entry in entries):
             raise ArxivError('arxiv_atom_error_response')
         from .chinese_open_access import OpenAccessResults
@@ -79,6 +86,8 @@ class ArxivProvider:
 
 def _entries(text: str) -> List[ElementTree.Element]:
     root = ElementTree.fromstring(text)
+    if root.tag != '{http://www.w3.org/2005/Atom}feed':
+        raise ValueError('arxiv_feed_missing')
     ns = {"atom": "http://www.w3.org/2005/Atom"}
     return list(root.findall("atom:entry", ns))
 

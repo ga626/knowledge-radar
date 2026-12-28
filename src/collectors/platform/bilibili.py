@@ -17,6 +17,11 @@ from runtime.task_scope import make_task_scope, merge_scope_metadata
 from runtime.tasks import get_task_store
 from runtime.model_roles import CLOUD_MODEL_REF
 
+def _routed_get(url, **kwargs):
+    from runtime.proxy_config import httpx_options
+    return httpx.get(url, **httpx_options(url,adapter='bilibili'), **kwargs)
+
+
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 log = logging.getLogger("mcp-server")
 L2_MULTIMODAL_SCHEMA_VERSION = "knowledgeradar-l2-video-analysis/v1"
@@ -40,7 +45,7 @@ def extract_bvid(url: str) -> Optional[str]:
     if not aid_match:
         return None
     try:
-        resp = httpx.get(
+        resp = _routed_get(
             "https://api.bilibili.com/x/web-interface/view",
             params={"aid": aid_match.group(1)},
             headers={"User-Agent": "Mozilla/5.0", "Referer": "https://www.bilibili.com/"},
@@ -62,7 +67,7 @@ def legacy_search_bilibili(keyword: str, page_size: int = 10, page: int = 1) -> 
     log.info("search_bilibili: request received; page_size=%s", page_size)
     trace = CollectionTrace("B站", ["http_api", "wbi_signature"])
     try:
-        resp = httpx.get(
+        resp = _routed_get(
             "https://api.bilibili.com/x/web-interface/search/all/v2",
             params={"keyword": keyword, "page": page, "page_size": page_size},
             headers=BILI_HEADERS,
@@ -150,7 +155,7 @@ def legacy_search_bilibili(keyword: str, page_size: int = 10, page: int = 1) -> 
 def get_bilibili_info(bvid: str) -> Optional[Dict]:
     """获取B站视频基本信息"""
     try:
-        resp = httpx.get(
+        resp = _routed_get(
             f"https://api.bilibili.com/x/web-interface/view?bvid={bvid}",
             headers={"User-Agent": "Mozilla/5.0", "Referer": "https://www.bilibili.com/"},
             timeout=15,
@@ -336,7 +341,7 @@ def _probe_bilibili_subtitle(bvid: str, *, output_dir: str, task_id: str, langua
     if not cid:
         return {"hit": False, "duration_s": round(time.time() - started, 3), "reason": "missing_cid"}
     try:
-        player_resp = httpx.get(
+        player_resp = _routed_get(
             "https://api.bilibili.com/x/player/v2",
             params={"bvid": bvid, "cid": cid},
             headers={"User-Agent": "Mozilla/5.0", "Referer": f"https://www.bilibili.com/video/{bvid}"},
@@ -359,7 +364,7 @@ def _probe_bilibili_subtitle(bvid: str, *, output_dir: str, task_id: str, langua
             subtitle_url = "https:" + subtitle_url
         if not subtitle_url:
             return {"hit": False, "duration_s": round(time.time() - started, 3), "reason": "missing_subtitle_url"}
-        subtitle_resp = httpx.get(
+        subtitle_resp = _routed_get(
             subtitle_url,
             headers={"User-Agent": "Mozilla/5.0", "Referer": f"https://www.bilibili.com/video/{bvid}"},
             timeout=15,
@@ -505,7 +510,7 @@ def collect_comments(bvid, *, options=None):
             pages += 1
         else:
             metadata_requests += 1
-        response = httpx.get('https://api.bilibili.com'+path, params=params, headers=headers, timeout=15)
+        response = _routed_get('https://api.bilibili.com'+path, params=params, headers=headers, timeout=15)
         if response.status_code in {401,403,429}:
             raise ValueError({401:'login_required',403:'anti_bot_verification',429:'rate_limited'}[response.status_code])
         response.raise_for_status()

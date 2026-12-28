@@ -52,7 +52,7 @@ def _lease(url):
                 row['client'].close()
 
 
-def request_json(method, url, *, timeout, headers=None, **kwargs):
+def request_json(method, url, *, timeout, headers=None, search_request=None, provider_name='', **kwargs):
     from runtime.search_configuration import check_search_send
     from runtime.execution_context import current_execution
     import time
@@ -63,10 +63,13 @@ def request_json(method, url, *, timeout, headers=None, **kwargs):
     with _lease(url) as client:
         # build_request avoids a mutable default header/cookie identity in the pool.
         request = client.build_request(method.upper(),url,headers=headers,timeout=timeout,**kwargs)
+        check_search_send()
+        if search_request is not None:
+            search_request.options.setdefault('_sent_providers', []).append(provider_name)
         response = client.send(request,follow_redirects=False)
         response.raise_for_status()
-        if 300 <= response.status_code < 400:
-            raise ValueError('provider_redirect_not_permitted')
+        if response.status_code == 202:
+            raise httpx.HTTPStatusError('Pending search response', request=request, response=response)
         check_search_send()
         return response.json()
 

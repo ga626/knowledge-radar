@@ -18,7 +18,7 @@ from capabilities import build_tool_surface
 
 from .dependency_preflight import dependency_preflight_summary
 from .health_layers import PlatformLayerSpec, build_platform_health_layers, layer
-from .proxy_config import proxy_health_summary
+from .proxy_config import proxy_health_summary, httpx_options
 from .project_state import project_governance_manifest
 from .status_schema import (
     aggregate_validation_status,
@@ -114,7 +114,7 @@ class HealthCheckService:
                 "status_class": rollup["status_class"],
                 "counts": rollup["counts"],
                 "checks": rollup["checks"],
-                "status_policy": "PASS and EXPECTED_DEGRADED are non-blocking; FAIL and NEEDS_INTERACTION block. Legacy health status maps PASS=ok, EXPECTED_DEGRADED/NEEDS_INTERACTION=degraded, FAIL=down.",
+                "status_policy": "SKIPPED is unmeasured; PASS and EXPECTED_DEGRADED are non-blocking; FAIL and NEEDS_INTERACTION block. Legacy health status maps PASS=ok, EXPECTED_DEGRADED/NEEDS_INTERACTION=degraded, FAIL=down.",
                 "project_governance": checks.get("project_governance", {}),
             },
             "platform_health_layers": self._build_platform_health_layers(),
@@ -153,8 +153,8 @@ class HealthCheckService:
                     platform="B站",
                     login=lambda c: layer("ok", "B站搜索当前不强依赖登录态"),
                     search=lambda c: layer(
-                        c.get("bilibili", {}).get("status", "unknown"),
-                        c.get("bilibili", {}).get("detail", ""),
+                        c.get("search_probe_bilibili", {}).get("status", "unknown"),
+                        c.get("search_probe_bilibili", {}).get("detail", ""),
                         probe=c.get("search_probe_bilibili", {}),
                     ),
                     detail=lambda c: layer("ok", "B站详情依赖公开视频接口和转写任务队列"),
@@ -191,7 +191,7 @@ class HealthCheckService:
                     ),
                     search=lambda c: layer(
                         c.get("search_probe_xiaohongshu", {}).get("status", c.get("xiaohongshu", {}).get("status", "unknown")),
-                        c.get("search_probe_xiaohongshu", {}).get("detail", "小红书搜索依赖 Scrapling/CDP/bridge"),
+                        c.get("search_probe_xiaohongshu", {}).get("detail", "小红书搜索依赖日常 Chrome 和 OpenCLI"),
                         probe=c.get("search_probe_xiaohongshu", {}),
                         chain=c.get("xiaohongshu_chain_health", {}).get("discovery", {}),
                     ),
@@ -234,6 +234,7 @@ class HealthCheckService:
         try:
             resp = httpx.get(
                 "https://api.bilibili.com/x/web-interface/nav",
+                **httpx_options('https://api.bilibili.com/x/web-interface/nav',adapter='bilibili-health'),
                 headers=self.deps.bili_headers,
                 timeout=5,
             )
@@ -251,9 +252,9 @@ class HealthCheckService:
         try:
             summary = proxy_health_summary()
             if summary.get("configured"):
-                summary["detail"] = f"运行时代理已配置，来源={summary.get('source')}"
+                summary["detail"] = f"代理来源={summary.get('source')}，本地端口={summary.get('local_port')}；配置不代表连通"
             else:
-                summary["detail"] = "运行时代理未配置，将使用直连或各库默认 trust_env 行为"
+                summary["detail"] = "未指定固定代理，按当前模式处理；未探测网站连通性"
             return summary
         except Exception as e:
             return {"status": "degraded", "detail": f"代理配置检查失败: {e}", "retryable": True}
@@ -446,8 +447,9 @@ class HealthCheckService:
         path = _sidecar_contract_path(self.deps.project_root)
         exists = os.path.isfile(path)
         return {
-            "status": "ok" if exists else "degraded",
-            "detail": "L7 sidecar contract available" if exists else "L7 sidecar contract missing",
+            "status": "ok" if exists else "not_applicable",
+            "skipped": not exists,
+            "detail": "L7 sidecar contract available" if exists else "当前目录无开发治理文档；不代表已探测外部服务。",
             "path": path,
             "schema": "knowledgeradar-sidecar-governance/v1",
             "required_fields": ["preflight", "health", "timeout", "schema_normalize", "error_normalize", "kill_switch"],
@@ -684,7 +686,7 @@ class HealthCheckService:
 
     def _probe_search_skipped(self, platform: str) -> Dict:
         return {
-            "status": "ok",
+            "status": "skipped",
             "detail": f"{platform} 真实搜索探活未在 health_check 内执行；请调用对应 search_* 工具验证",
             "skipped": True,
             "reason": "health_check_fast_path",
@@ -729,6 +731,10 @@ def _validation_rollup(checks: Dict[str, Dict]) -> Dict[str, object]:
     for name, check in (checks or {}).items():
         if not isinstance(check, dict):
             continue
+        if check.get('skipped') or check.get('status') == 'skipped':
+            rows.append({'name': name, 'status_class': 'SKIPPED', 'raw_status': check.get('status'),
+                         'reason': check.get('reason') or check.get('detail'), 'blocks_overall_pass': False})
+            continue
         classification = classify_runtime_payload(
             check,
             required=_check_is_required(name, check),
@@ -738,10 +744,11 @@ def _validation_rollup(checks: Dict[str, Dict]) -> Dict[str, object]:
             optional=_check_is_optional(name, check),
         )
         rows.append({"name": name, **classification})
+    measured = [row for row in rows if row['status_class'] != 'SKIPPED']
     return {
         "schema": "knowledgeradar-validation-rollup/v1",
-        "status_class": aggregate_validation_status(rows),
-        "counts": canonical_status_counts(rows),
+        "status_class": aggregate_validation_status(measured) if measured else 'SKIPPED',
+        "counts": {**canonical_status_counts(measured), 'SKIPPED': len(rows) - len(measured)},
         "checks": {
             row["name"]: {
                 "status_class": row["status_class"],

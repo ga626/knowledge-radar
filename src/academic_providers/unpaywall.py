@@ -7,6 +7,7 @@ import re
 from typing import Any, Dict, List
 
 import httpx
+from runtime.proxy_config import httpx_options
 
 from .models import AcademicSearchRequest, AcademicWork, normalize_doi
 from .chinese_open_access import OpenAccessResults
@@ -50,7 +51,7 @@ class UnpaywallProvider:
         if not email:
             raise UnpaywallAuthError("Unpaywall requires an email address via options.mailto, KR_UNPAYWALL_EMAIL, or UNPAYWALL_EMAIL.")
         try:
-            with httpx.Client(timeout=self.timeout, headers={"User-Agent": "KnowledgeRadar/academic-unpaywall"}) as client:
+            with httpx.Client(**httpx_options(self.endpoint, adapter="unpaywall"), timeout=self.timeout, headers={"User-Agent": "KnowledgeRadar/academic-unpaywall"}) as client:
                 response = client.get(f"{self.endpoint}/{doi}", params={"email": email})
                 if response.status_code == 404:
                     return []

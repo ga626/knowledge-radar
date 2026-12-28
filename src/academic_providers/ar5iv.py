@@ -6,6 +6,7 @@ import re
 from typing import Any, Dict, List
 
 import httpx
+from runtime.proxy_config import httpx_options
 
 from .arxiv import ArxivError, ArxivProvider
 from .models import AcademicSearchRequest, AcademicWork
@@ -121,7 +122,7 @@ def _arxiv_id_from_text(text: str) -> str:
 
 def _html_available(url: str, timeout: float) -> bool:
     try:
-        with httpx.Client(timeout=timeout, follow_redirects=True, headers={"User-Agent": "KnowledgeRadar/academic-ar5iv"}) as client:
+        with httpx.Client(**httpx_options(url, adapter="ar5iv"), timeout=timeout, follow_redirects=True, headers={"User-Agent": "KnowledgeRadar/academic-ar5iv"}) as client:
             response = client.get(url, headers={"User-Agent": "KnowledgeRadar/academic-ar5iv", "Range": "bytes=0-2048"})
     except httpx.RequestError as exc:
         from generic_web.acquisition import failure_diagnostics

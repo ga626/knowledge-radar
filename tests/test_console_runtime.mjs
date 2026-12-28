@@ -75,3 +75,10 @@ test('fresh page recovers the server-held request after the old tab was closed',
   assert.match(p.elements.get('runtime-message').textContent,/未知/);
   assert.equal(p.calls.filter(x=>x.url.endsWith('/recover')).length,0);
 });
+
+test('unknown dev runtime is not presented as a failing installation',async()=>{
+  const p=await page({readOnly:true,runtime:{state:'unknown'}});
+  assert.match(p.elements.get('runtime-state').textContent,/开发预览/);
+  assert.match(p.elements.get('runtime-impact').textContent,/正式控制台/);
+  assert.ok(p.elements.get('runtime-recover').disabled);
+});

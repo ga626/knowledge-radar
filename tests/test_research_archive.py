@@ -1254,3 +1254,11 @@ def test_imported_calendar_uses_original_offset_across_midnight():
                               'original_calendar_at': '2026-11-19T03:20:00+09:00'}, '原始研究')
     assert (layout['calendar_date'], layout['calendar_offset']) == ('2026-11-19', '+0900')
     assert layout['directory_title'] == '03：20 原始研究'
+
+
+def test_local_fingerprint_url_is_not_a_webpage():
+    from runtime.research_archive import source_label
+    row = {'metadata':'{"source_presentation":{"group":"web"}}','kind':'document_text',
+           'source_url':'https://local-evidence.invalid/sha256/' + 'a'*64}
+    assert source_label(row) == '本地资料'
+    assert source_label(dict(row, source_url='https://example.org/article')) == '网页'

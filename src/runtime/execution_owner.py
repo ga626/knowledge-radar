@@ -142,6 +142,31 @@ def failure(code, *, started=False, request_id='', layer='runtime_transport'):
     return result
 
 
+def business_status(value):
+    if not isinstance(value, dict):
+        return 'ok'
+    status = value.get('status')
+    if status == 'partial':
+        return 'partial'
+    if (value.get('error') or value.get('ok') is False or status in
+            ('error', 'failed', 'unavailable', 'unreachable', 'incompatible', 'busy', 'unknown',
+             'rejected', 'needs_interaction', 'cancelled', 'interrupted')):
+        return 'error'
+    return 'ok'
+
+
+def result_execution_state(value):
+    # The owner can complete a call without the requested downstream operation starting.
+    if not isinstance(value, dict):
+        return 'completed'
+    error = value.get('error')
+    if isinstance(error, dict) and error.get('execution_state'):
+        return error['execution_state']
+    if value.get('request_executed') is False:
+        return 'not_started'
+    return 'completed' if business_status(value) == 'ok' else 'unknown'
+
+
 class OwnerClient:
     def __init__(self, *, root=None, timeout=900, forward=False):
         self.root = Path(root) if root else owner_root()
@@ -914,8 +939,7 @@ def _serve(*, root=None, bootstrap=None):
 
             def send_reply(self, body, value, request_id, name, *, reused=False):
                 if body.get('include_receipt'):
-                    error = value.get('error') if isinstance(value, dict) else None
-                    state = error.get('execution_state', 'unknown') if isinstance(error, dict) else 'completed'
+                    state = result_execution_state(value)
                     value = {'schema': 'kr-operation-reply/v1', 'result': value,
                         'execution_receipt': {'request_id': request_id, 'operation': name,
                             'generation': generation, 'source_identity': descriptor['source_identity'],

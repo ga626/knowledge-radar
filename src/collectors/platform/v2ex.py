@@ -10,7 +10,7 @@ from urllib.parse import urlsplit, urljoin
 from typing import Dict, List
 import httpx
 from bs4 import BeautifulSoup
-from runtime.proxy_config import get_httpx_proxy
+from runtime.proxy_config import http_client
 from runtime.paths import runtime_state_dir
 from runtime.file_write_lock import file_write_lock
 BASE='https://www.v2ex.com'
@@ -18,7 +18,7 @@ HEADERS={'User-Agent':'KnowledgeRadar/1.0','Accept':'application/json,text/html;
 
 
 def _client():
-    return httpx.Client(timeout=httpx.Timeout(12,connect=5),proxy=get_httpx_proxy(),headers=HEADERS,follow_redirects=False)
+    return http_client(timeout=httpx.Timeout(12,connect=5),headers=HEADERS,follow_redirects=False)
 
 
 def _failure(kind, status=None):

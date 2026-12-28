@@ -31,7 +31,7 @@ FAILURE_TAGS: Dict[str, Dict[str, Any]] = {
     },
     "login_required": {
         "category": "auth",
-        "patterns": ["login_required", "login", "cookie", "登录", "鉴权", "unauthorized", "401", "403"],
+        "patterns": ["login_required", "login", "cookie", "登录", "鉴权", "unauthorized", "401"],
     },
     "rate_limited": {
         "category": "traffic",
@@ -51,7 +51,7 @@ FAILURE_TAGS: Dict[str, Dict[str, Any]] = {
     },
     "network_error": {
         "category": "network",
-        "patterns": ["connect", "connection", "网络", "ssl", "request failed"],
+        "patterns": ["connect", "connection", "网络", "ssl", "transport_error", "certificate verify", "certificate verification", "request failed"],
     },
     "model_unavailable": {
         "category": "model",
@@ -81,8 +81,13 @@ def detect_failure_tags(*values: Any) -> List[str]:
         return []
     tags: List[str] = []
     for tag, spec in FAILURE_TAGS.items():
+        if tag == 'anti_bot_verification' and re.search(r'certificate[_ ]verif|证书验证|证书校验', text):
+            continue
         for pattern in spec.get("patterns", []):
-            if re.search(re.escape(str(pattern).lower()), text):
+            token = re.escape(str(pattern).lower())
+            if str(pattern).isdigit():
+                token = rf'(?<!\d){token}(?!\d)'
+            if re.search(token, text):
                 tags.append(tag)
                 break
     return tags

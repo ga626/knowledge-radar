@@ -13,7 +13,7 @@ from runtime.proxy_config import http_client
 from runtime.paths import runtime_state_dir
 
 from .models import SearchProviderResult, WebSearchRequest, utc_now_iso
-from .providers import BaseSearchProvider, SearchProviderError, _clean_limit
+from .providers import BaseSearchProvider, SearchProviderError, _clean_limit, _request_error, _result_rows
 
 
 CARD_SCHEMA = "knowledgeradar-host-search-card/v1"
@@ -234,10 +234,12 @@ class HostSearchProvider(BaseSearchProvider):
             with http_client(timeout=self.timeout, headers=headers) as client:
                 response = client.post(self.endpoint, json=payload)
                 response.raise_for_status()
+                if response.status_code == 202:
+                    raise httpx.HTTPStatusError('Pending search response', request=response.request, response=response)
                 data = response.json()
         except Exception as exc:
-            raise SearchProviderError(self.name, str(exc), error_type="host_search_failed") from exc
-        items = data.get("items") if isinstance(data, dict) else []
+            raise _request_error(self.name, exc) from exc
+        items = _result_rows(self.name, data, host=True)
         now = utc_now_iso()
         results: List[SearchProviderResult] = []
         for item in items or []:

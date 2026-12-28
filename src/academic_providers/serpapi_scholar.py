@@ -8,6 +8,7 @@ import time
 from typing import Any, Dict, List
 
 import httpx
+from runtime.proxy_config import httpx_options
 
 from .models import AcademicSearchRequest, AcademicWork
 from .quota import consume_quota, quota_status
@@ -78,7 +79,7 @@ class SerpApiScholarProvider:
             params["as_yhi"] = request.options["as_yhi"]
         if request.options.get("start"):
             params["start"] = request.options["start"]
-        with httpx.Client(timeout=self.timeout, headers={"User-Agent": "KnowledgeRadar/academic-pilot"}) as client:
+        with httpx.Client(**httpx_options(self.endpoint, adapter="serpapi_scholar"), timeout=self.timeout, headers={"User-Agent": "KnowledgeRadar/academic-pilot"}) as client:
             try:
                 # 未配置的可选来源不参与本轮费用管理；沿用自身显式授权与日配额。
                 response = client.get(self.endpoint, params=params)
