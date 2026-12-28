@@ -7,7 +7,7 @@ let ownershipReady=Promise.resolve(), persistWrite=Promise.resolve();
 const HOST='com.knowledgeradar.browser_link';
 const SITES=globalThis.KRSiteRoutes;
 const OPS=new Set(['search','detail','comments','transcript','login','attention','probe','auth_verify','release','release_login']);
-const BUILD_ID='link-session-20261228-1';
+const BUILD_ID='link-session-20261229-1';
 // Session-only, bounded diagnostics: no page text, query, account or credentials.
 let diagnosticEvents=[],diagnosticWrite=Promise.resolve();
 function record(p,stage,{code='',host=''}={}) {
@@ -129,7 +129,7 @@ async function release(platform,force=false,reason='idle_cleanup',requestOwnsLoc
 }
 function finish(p,ok,data={},code='',notify=true) {
   if(pending.get(p.id)!==p)return;
-  pending.delete(p.id);locks.delete(p.platform);clearTimeout(p.timer);
+  pending.delete(p.id);locks.delete(p.platform);clearTimeout(p.timer);clearTimeout(p.settleTimer);
   if(!ok && p.tabId!=null)void chrome.tabs.sendMessage(p.tabId,{kind:'cancel',request_id:p.id},{frameId:0}).catch(()=>{});
   record(p,'request_finished',{code:code || data.failure_type || (ok?'ok':'operation_failed')});
   const item=owned.get(p.platform);if(item){
@@ -187,6 +187,22 @@ async function connect(){
     post(port,{type:'hello',protocol:1,profile_id:profileId,extension_version:chrome.runtime.getManifest().version,
       contract_version:1,build_id:BUILD_ID,operations:[...OPS]});
   }catch(error){native=null;setStatus('disconnected',error.message);reconnect();}
+}
+// On a replacement login page, a redirect can race document_idle. Wait before
+// the first dispatch only; neither navigation nor a missing result retries it.
+function settleVerification(p) {
+  clearTimeout(p.settleTimer);
+  if(!p.documentReady || p.dispatched)return;
+  p.settleTimer=setTimeout(async()=>{
+    const item=owned.get(p.platform);
+    if(pending.get(p.id)!==p || p.dispatched || !item)return;
+    const timer=p.settleTimer;
+    const tab=await ownedTab(item).catch(()=>null);
+    if(pending.get(p.id)!==p || timer!==p.settleTimer || !p.documentReady)return;
+    if(!tab || tab.id!==p.tabId || owned.get(p.platform)!==item || !target(p.platform,tab.url))
+      return finish(p,false,{},'work_tab_unavailable');
+    if(tab.status!=='loading')await dispatch(p);
+  },500);
 }
 async function dispatch(p) {
   if(pending.get(p.id)!==p || p.dispatched)return;
@@ -258,7 +274,7 @@ async function execute(message,port) {
     let passive=['probe','attention','auth_verify'].includes(p.operation);
     let tab=await tabFor(p,passive);
     if(!tab && pending.get(id)===p && p.operation==='auth_verify' && p.payload.allow_verification_page===true && platform==='maimai'){
-      passive=false;
+      passive=false;p.replacementVerify=true;
       tab=await tabFor(p,false);
     }
     if(pending.get(id)!==p)return;
@@ -321,6 +337,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
       }
       p.documentId=sender.documentId || p.documentId;
       p.lastStage='content_ready';record(p,p.lastStage);
+      if(p.replacementVerify && !p.dispatched){p.documentReady=true;settleVerification(p);continue;}
       let expected=false;
       try{const actual=new URL(message.url),expectedUrl=new URL(p.target);expected=actual.pathname===expectedUrl.pathname && actual.search===expectedUrl.search;}catch{}
       // Redirects are observed by the site parser; never re-navigate to defeat a wall.
@@ -379,6 +396,10 @@ chrome.tabs.onUpdated.addListener((id,change,tab)=>{
   for(const p of pending.values())if(p.tabId===id && change.status){
     let host='';try{host=new URL(tab.url).hostname;}catch{}
     record(p,change.status==='complete'?'navigation_complete':'navigation_loading',{host});
+    if(p.replacementVerify && !p.dispatched){
+      if(change.status==='loading'){clearTimeout(p.settleTimer);p.settleTimer=null;continue;}
+      settleVerification(p);
+    }
     if(change.status==='loading' && p.dispatched){
       if(p.operation==='login' && owned.get(p.platform)?.returned)finish(p,true,{manual_wait:true});
       else finish(p,false,{},'COMMAND_RESULT_UNKNOWN');

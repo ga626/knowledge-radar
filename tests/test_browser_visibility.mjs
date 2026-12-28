@@ -203,3 +203,20 @@ for(const moved of [false,true])test(`window presentation rebinds after navigati
   assert.equal(requests.filter(r=>r.action==='present').length,moved?0:1);
   if(moved)assert.equal(result.reason,'kr_work_window_identity_changed');
 });
+
+test('login method chooser does not confuse SMS sign-in with a security challenge',()=>{
+ const visible={getBoundingClientRect:()=>({width:240,height:120})};
+ function observe(text,{qr=false,challenge=false}={}){
+  const dialog={...visible,innerText:text,matches:()=>false,
+   querySelector:s=>s.includes('img')?(qr?visible:null):s.includes('button')||s.includes('one-time-code')?visible:null};
+  const document={body:{},querySelectorAll:s=>s.includes('dialog')?[dialog]:challenge?[visible]:[]};
+  return vm.runInNewContext(`(${policy.observe.toString()})()`,{document,getComputedStyle:()=>({}),innerWidth:900,innerHeight:700}).interaction.kind;
+ }
+ const chooser='登录后推荐更懂你的笔记 可用小红书或微信扫码 手机号登录 获取验证码 登录';
+ assert.equal(observe(chooser,{qr:true}),'qr');
+ assert.equal(observe('手机号登录 获取验证码 登录'),'login');
+ assert.equal(observe(chooser,{qr:true,challenge:true}),'captcha');
+ assert.equal(observe(chooser+' 请完成人机验证',{qr:true}),'captcha');
+ assert.equal(observe('请拖动滑块完成验证 手机号登录 获取验证码'),'slider');
+ assert.equal(observe('请输入验证码'),'captcha');
+});
