@@ -73,7 +73,10 @@ def failure(kind, *, url='', message='', **extra):
                       'retryable': False, 'manual_action_required': manual},
             'manual_action_required': manual, 'retryable': False,
             'resume_policy': 'bounded_read_only_probe' if cooling else 'stop_no_auto_resume' if kind == 'request_outcome_unknown' else 'explicit_retry',
-            'recommended_action': "health_check(mode='request_browser_interaction:zhihu:manual_login')" if manual else '核对页面与通道状态后显式重试。', **extra}
+            'recommended_action': ("health_check(mode='reconcile_browser_operation:zhihu')；只核对原操作，不重放。"
+                                   if kind == 'request_outcome_unknown' else
+                                   "health_check(mode='request_browser_interaction:zhihu:manual_login')" if manual else
+                                   '核对页面与通道状态后显式重试。'), **extra}
 
 def _reader_comments(**payload):
     """Normal reader controls through the existing OpenCLI driver; never API fallback."""

@@ -65,3 +65,26 @@ def test_manual_hold_does_not_hide_failed_verification_phase(tmp_path, monkeypat
     assert result['request_executed'] is False
     assert result['metadata']['interaction_verification']['failure_type'] == 'work_tab_unavailable'
     assert result['next_action'] == 'request_explicit_login_handoff'
+
+
+def test_expired_receipt_requires_exact_explicit_decision_no_replay(tmp_path, monkeypatch):
+    from runtime.native_site import NativeSite
+    from collectors.platform import zhihu
+    path = tmp_path/'interaction.json'
+    path.write_text('{"operation_id":"prior","unknown_outcome":true}',encoding='utf8')
+    monkeypatch.setattr(NativeSite,'state_path',lambda _:path)
+    class ReceiptOnly:
+        def receipt(self, operation_id):
+            assert operation_id=='prior'
+            return {'status':'unknown','reason':'receipt_missing_or_expired'}
+    monkeypatch.setattr(NativeSite,'bridge',lambda _:ReceiptOnly())
+    blocked = zhihu._invoke('search', keyword='fixture')
+    assert blocked['request_executed'] is False and '不重放' in blocked['recommended_action']
+    assert blocked['reconciliation']['reconciliation_state']=='receipt_unavailable'
+    site = zhihu._site()
+    assert site.reconcile_outcome(operation_id='other',resolution='abandon')['status']=='conflict'
+    assert site.reconcile_outcome(operation_id='prior',resolution='accept_result')['status']=='unknown'
+    assert not site.admission()['allowed']
+    result = site.reconcile_outcome(operation_id='prior',resolution='abandon')
+    assert result['status']=='resolved' and result['automatic_replay'] is False
+    assert site.admission()['allowed']

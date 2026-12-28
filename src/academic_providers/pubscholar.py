@@ -132,6 +132,9 @@ class PubScholarProvider(ChineseOpenAccessProvider):
         text_candidates = [work for work in works if work.raw.get("pdf_url")]
         diagnostics = [] if items else [{'type': 'no_match',
             'message': '接口明确返回空列表', 'retryable': False}]
+        if works and not text_candidates:
+            diagnostics.append({'type': 'fulltext_unavailable', 'retryable': False,
+                'message': '检索记录未提供 PDF 直链；保留书目信息，详情页的全文可用性尚未核实。'})
         # Search discovery is useful even when a separate article visit is needed
         # to resolve its viewer. Do not discard all metadata as an empty search.
         ordered = text_candidates + [work for work in works if not work.raw.get("pdf_url")]

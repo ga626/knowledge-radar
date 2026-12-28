@@ -146,7 +146,7 @@ class NativeSite:
         result = {**receipt, 'operation_id':original, 'automatic_replay':False,
                   'operation_generation':state.get('operation_generation',''),
                   'next_action':'inspect_original_result_or_explicitly_abandon_operation'}
-        if result.get('reason') == 'original_receipt_unavailable':
+        if result.get('reason') in {'original_receipt_unavailable', 'receipt_missing_or_expired'}:
             result.update(reconciliation_state='receipt_unavailable',
                           next_action='explicitly_abandon_if_no_original_result_can_be_recovered')
         if not resolution:
@@ -165,7 +165,7 @@ class NativeSite:
             history.append({'operation_id':original,'resolution':resolution,'at':time.time(),
                             'original_status':receipt.get('status'),'result_code':observed.get('code','')})
             write_state(self.state_path(),{**state,'unknown_outcome':False,'operation_resolutions':history})
-        return {**result,'status':'resolved','resolution':resolution}
+        return {**result,'status':'resolved','resolution':resolution,'next_action':'none'}
 
     def record_rate_limit(self, retry_after=None):
         from runtime.platform_risk import retry_after_seconds

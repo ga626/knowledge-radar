@@ -628,3 +628,18 @@ def test_unpublished_connector_fails_before_browser_or_http(monkeypatch):
     result = bridge.request('search', {}, platform='zhihu')
     assert result['code'] == 'browser_link_distribution_pending'
     assert result['request_executed'] is False
+
+
+def test_cold_live_incompatibility_stops_before_dispatch(tmp_path, monkeypatch):
+    from runtime import browser_channel as channel
+    from runtime.browser_link import BrowserLink
+    link = BrowserLink(state_file=tmp_path/'host.json')
+    monkeypatch.setenv('KR_STATE_DIR', str(tmp_path))
+    monkeypatch.setattr(channel, '_daily_chrome_running', lambda: True)
+    mismatch = {'ok': False, 'connected': True, 'code': 'browser_link_capability_mismatch',
+                'observation': {'capability_gaps': {'extension_contract':'missing_hello_field'}}}
+    observations = iter([{'ok':False}]*3 + [mismatch])
+    monkeypatch.setattr(link, 'health', lambda: next(observations))
+    result = link._request('search', {}, platform='liepin', timeout_s=1)
+    assert result['code'] == mismatch['code'] and result['request_executed'] is False
+    assert result['browser_readiness']['identity_observation'] == mismatch['observation']

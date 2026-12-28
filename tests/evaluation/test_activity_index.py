@@ -27,3 +27,18 @@ def test_in_place_rewrite_detected_and_replay_not_counted_twice(tmp_path):
     result=trace_activity(path,time.time()-60,database=db)
     assert result['successful']==2 and result['index_read_bytes']>0
     assert trace_activity(path,time.time()-60,database=db)['index_read_bytes']==0
+
+
+def test_dashboard_shows_latest_failure_without_private_details(tmp_path):
+    path = tmp_path/'traces.jsonl'
+    now = time.time()
+    rows = [dict(timestamp=datetime.fromtimestamp(now + delta, timezone.utc).isoformat(),
+                 status='failed', tool_name=name, parent_trace_id=parent, error='private content')
+            for delta, name, parent in [(0,'search',''),(1,'child','parent'),(-3,'older','')]]
+    path.write_text('\n'.join(map(json.dumps,rows))+'\n', encoding='utf8')
+    db = tmp_path/'index.db'
+    first = trace_activity(path, now-10, database=db)
+    assert first['successful']==0 and first['last_failure']['tool']=='search'
+    assert trace_activity(path, now-10, database=db)['last_failure']==first['last_failure']
+    assert trace_activity(path, now+5, database=db)['last_failure'] is None
+    assert b'private content' not in db.read_bytes()

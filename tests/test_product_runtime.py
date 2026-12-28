@@ -735,3 +735,42 @@ def test_owner_token_directory_is_private(tmp_path):
             kernel.LocalFree(ctypes.cast(sddl, ctypes.c_void_p))
     else:
         assert root.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize('value,exit_code,state', [
+    ({'status':'failed','error':{'type':'connection'},'request_executed':False},2,'not_started'),
+    ({'error':{'type':'timeout'}},2,'unknown'),
+    ({'status':'failed'},2,'unknown'),
+    ({'status':'partial','items':[1],'error':{'type':'unfinished'}},3,'unknown'),
+    ({'status':'accepted','task_id':'t'},0,'completed'),
+    ({'status':'empty','items':[],'error':None},0,'completed'),
+    ({'status':'failed','request_executed':False,'error':{'execution_state':'unknown'}},2,'unknown'),
+])
+def test_real_business_result_exit_and_receipt(tmp_path, monkeypatch, capsys, value, exit_code, state):
+    from runtime import cli, execution_owner
+    import json
+    class Client:
+        last_receipt = {'request_id':'test'}
+        def call(self, *a, **kw): return value
+    path = tmp_path/'input.json'
+    path.write_text('{}',encoding='utf8')
+    monkeypatch.setattr(cli,'OwnerClient',Client)
+    assert cli.main(['invoke','--tool','kr_web_search','--request-id','test','--input',str(path)]) == exit_code
+    result = json.loads(capsys.readouterr().out)
+    assert result['result']==value and result['execution_receipt']==Client.last_receipt
+    assert result['status']=={0:'ok',2:'error',3:'partial'}[exit_code]
+    assert execution_owner.result_execution_state(value) == state
+
+
+@pytest.mark.parametrize('reason,action', [
+    ('academic_fulltext_permission_denied; metadata remains readable','read_metadata_only'),
+    ('budget_too_small_increase_max_chars','increase_max_chars'),
+])
+def test_known_refusals_preserve_instructions_after_runtime_attachment(monkeypatch,reason,action):
+    from runtime import runtime_control
+    from runtime.agent_contracts import error_result
+    monkeypatch.setattr(runtime_control,'runtime_snapshot',lambda client:{'runtime':{'next_action':'none'}})
+    result = runtime_control.attach_runtime_failure(None,error_result(ValueError(reason),'read_knowledge'))
+    assert result['error']['code']==reason.split(';')[0]
+    assert result['error']['execution_state']=='not_started'
+    assert result['error']['next_action']==action

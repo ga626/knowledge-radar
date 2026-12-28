@@ -12,7 +12,7 @@ import time
 
 from pydantic import TypeAdapter, ValidationError
 
-from runtime.execution_owner import OwnerClient
+from runtime.execution_owner import OwnerClient, business_status
 from runtime.knowledge import ReadRequest
 
 
@@ -36,7 +36,7 @@ def _json_file(path, *, max_bytes=1024 * 1024):
 
 
 def _failed(value):
-    return isinstance(value, dict) and value.get('status') == 'error' and 'error' in value
+    return business_status(value) != 'ok'
 
 
 def _write_output(path, value):
@@ -151,8 +151,8 @@ def execute(args, client):
     if args.command == 'invoke':
         value = client.call(args.tool, _json_file(args.input), request_id=args.request_id)
         return {'result': value, 'execution_receipt': client.last_receipt,
-                'status': 'error' if _failed(value) else 'ok',
-                **({'error': value['error']} if _failed(value) else {})}
+                'status': business_status(value),
+                **({'error': value['error']} if isinstance(value, dict) and value.get('error') else {})}
     if args.action in {'read', 'batch'}:
         requests = _json_file(args.input)
         if args.output and Path(args.output).exists():
@@ -234,9 +234,9 @@ def main(argv=None):
         from runtime.agent_contracts import error_result
         value = error_result(exc, 'read_knowledge', not_started=True, layer='cli')
     print(json.dumps(value, ensure_ascii=False, separators=(',', ':')))
-    if value.get('batch_status') == 'partial':
+    if value.get('batch_status') == 'partial' or value.get('status') == 'partial':
         return 3
-    return 2 if _failed(value) or value.get('status') in {'unavailable', 'unreachable', 'incompatible', 'busy', 'unknown', 'rejected', 'failed'} else 0
+    return 2 if _failed(value) else 0
 
 
 if __name__ == '__main__':

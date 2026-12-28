@@ -20,7 +20,7 @@ def partition_scope(scope):
     scales = [n for n in SCALE_NODES if any(_covers(p, n) for p in nodes)]
     return {
         'offline': {**scope, 'nodes': [n for n in nodes if not any(_covers(h, n) for h in hosts)],
-                    'node_tests': [], 'deselect': [*hosts, *scales]},
+                    'node_tests': [], 'deselect': [*hosts, *scales, *scope.get('deselect', [])]},
         'host': {**scope, 'nodes': hosts + scales, 'node_tests': []},
         'node': {**scope, 'nodes': [], 'node_tests': scope.get('node_tests', [])}}
 
@@ -128,9 +128,15 @@ def select_scope(root, suite, paths, *, full=False):
                      and (root/p).is_file()]
     all_nodes = [n for n in dict.fromkeys([*registered, *policy.get('full_nodes', []), *changed_tests])
                  if n.split('::')[0] not in private_only]
+    # Include every product test even before its first case registration. Preserve
+    # explicit registered nodes so a deleted required test still fails validation.
+    discovered = sorted(p.relative_to(root).as_posix() for p in (root/'tests').rglob('test_*.py'))
+    all_nodes.extend(n for n in discovered if n not in private_only and not any(_covers(p, n) for p in all_nodes))
+    private_functions = sorted(n for n in private_only if '::' in n)
     all_node_tests = sorted(p.relative_to(root).as_posix() for p in (root/'tests').rglob('test_*.mjs'))
     full_scope = {'mode':'full', 'reason':'explicit_or_unmapped', 'changed_paths':paths,
-                  'nodes':all_nodes, 'node_tests':all_node_tests, 'excluded_private_tests':sorted(private_only)}
+                  'nodes':all_nodes, 'node_tests':all_node_tests, 'excluded_private_tests':sorted(private_only),
+                  'deselect':private_functions}
     if full or not paths or not policy or any(fnmatch.fnmatchcase(path,p)
             for path in paths or [] for p in policy.get('full_sources',[])):
         return full_scope
@@ -147,8 +153,7 @@ def select_scope(root, suite, paths, *, full=False):
     if not groups:
         return full_scope
     # 扫描嵌套用例与Node用例，但仍复用原测试，不生成第二套题库。
-    candidates = sorted(set(all_nodes + [p.relative_to(root).as_posix()
-        for p in (root/'tests').rglob('test_*.py')]))
+    candidates = sorted(set(all_nodes + discovered))
     patterns = [p for name in groups for p in policy['groups'][name]['tests']]
     selected = [n for n in candidates if n.split('::')[0] not in private_only
                 and any(fnmatch.fnmatchcase(n.split('::')[0], p) for p in patterns)]
@@ -157,7 +162,7 @@ def select_scope(root, suite, paths, *, full=False):
         return full_scope
     return {'mode':'affected', 'reason':'coarse_groups', 'groups':sorted(groups), 'changed_paths':paths,
             'nodes':list(dict.fromkeys([*policy['base_nodes'], *selected])), 'node_tests':node_tests,
-            'excluded_private_tests':sorted(private_only)}
+            'excluded_private_tests':sorted(private_only), 'deselect':private_functions}
 
 
 def _node_tests(root, nodes, folder):

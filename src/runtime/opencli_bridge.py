@@ -19,6 +19,20 @@ def extension_supported(version):
     return version in compatible["extension_versions"]
 
 
+def bound_readiness(status):
+    """False waits for the bound profile; an online incompatible peer needs intervention."""
+    if not isinstance(status, dict) or not status:
+        return False
+    if status.get('daemonVersion') != '2.0.2':
+        return {'code': 'daemon_identity_mismatch', 'observed_version': status.get('daemonVersion')}
+    if status.get('profileDisconnected') or status.get('extensionConnected') is not True:
+        return False
+    version = status.get('extensionVersion')
+    if not extension_supported(version):
+        return {'code': 'extension_identity_mismatch', 'observed_version': version}
+    return True
+
+
 def write_state(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix("." + uuid.uuid4().hex + ".pending")
@@ -65,7 +79,7 @@ def invoke_page(*, session, operation, expression="", url="", wait_selector="", 
                     with httpx.Client(timeout=1,trust_env=False) as client:
                         status=client.get('http://127.0.0.1:19825/status',headers={'X-OpenCLI':'1'},
                             params={'contextId':config['context_id']}).json()
-                    return status.get('daemonVersion')=='2.0.2' and status.get('extensionConnected') is True and not status.get('profileDisconnected') and extension_supported(status.get('extensionVersion'))
+                    return bound_readiness(status)
                 except (httpx.HTTPError,ValueError):
                     return False
             readiness=ensure_borrowed_browser(connected,timeout_s=18)

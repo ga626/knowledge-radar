@@ -116,9 +116,12 @@ def attach_runtime_failure(client, value):
     if isinstance(value, dict) and value.get('status') == 'error' and 'error' in value:
         value = dict(value)
         value['runtime'] = runtime_snapshot(client)['runtime']
+        from runtime.agent_contracts import REFUSAL_ACTIONS
         value['error'] = dict(value['error'])
         value['error']['next_action'] = ('reconcile_request' if value['error'].get('execution_state') != 'not_started'
                                          else value['runtime']['next_action'])
+        if value['error'].get('code') in REFUSAL_ACTIONS and value['error'].get('execution_state') == 'not_started':
+            value['error']['next_action'] = REFUSAL_ACTIONS[value['error']['code']]
         value['error']['automatic_investigation'] = False
     return value
 

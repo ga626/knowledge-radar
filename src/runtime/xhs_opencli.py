@@ -138,7 +138,7 @@ def _observe_account(state, reason=""):
 def connection_status():
     """无副作用检查；在线扩展不等于账号已登录。"""
     import httpx
-    from runtime.opencli_bridge import extension_supported
+    from runtime.opencli_bridge import bound_readiness
     context = setting("KR_XHS_OPENCLI_CONTEXT_ID")
     root = Path(setting("KR_XHS_OPENCLI_ROOT") or ".")
     configured = bool(context and (root / "package.json").is_file())
@@ -151,8 +151,10 @@ def connection_status():
                 status = response.json()
         except (httpx.HTTPError, ValueError):
             pass
-    connected = bool(status.get("extensionConnected") and not status.get("profileDisconnected")
-        and status.get("daemonVersion") == "2.0.2" and extension_supported(status.get("extensionVersion")))
+    if not isinstance(status, dict):
+        status = {}
+    readiness = bound_readiness(status)
+    connected = readiness is True
     reason = ('ready' if connected else 'binding_missing' if not configured else
         'daemon_not_running_or_unreachable' if not status else
         'daemon_identity_mismatch' if status.get('daemonVersion') != '2.0.2' else
@@ -160,10 +162,11 @@ def connection_status():
         'extension_reconnecting' if not status.get('extensionConnected') else 'extension_identity_mismatch')
     return {"status": "ok" if connected else "not_connected", "configured": configured,
         "connected": connected, "backend": "opencli", "ownership": "borrowed",
-        "connection_reason": reason, "execution_prepares_daemon": True,
+        "connection_reason": reason, "observed_version": readiness.get("observed_version") if isinstance(readiness, dict) else None, "execution_prepares_daemon": True,
         "auth_state": "not_probed", "risk_stopped": bool(_stop_gate()),
         "login": _json(state_dir() / "login.json"), "single_account": True,
         "detail": "日常Chrome扩展已连接；账号登录未探测。" if connected else
+            "浏览器组件版本不兼容，请核对已加载扩展和后台服务版本。" if isinstance(readiness, dict) else
             "后台服务未运行或暂不可达；执行入口会按需准备，不代表Chrome关闭或扩展未安装。" if not status and configured else
             "扩展尚未连到获准绑定；执行入口会等待重连，超时后再按分层诊断处理。"}
 
@@ -267,7 +270,12 @@ def _run(operation, **kwargs):
     if operation in {'search', 'detail', 'comments', 'session_probe', 'resume', 'login'} and not connection_status().get('connected'):
         from runtime.browser_channel import ensure_borrowed_browser
         # 固定扩展1.0.26的重连退避上限15秒+0.5秒抖动；不因原8秒窗口误报。
-        ready = ensure_borrowed_browser(lambda: bool(connection_status().get('connected')), timeout_s=18)
+        def connected():
+            current = connection_status()
+            if current.get('connection_reason') in {'daemon_identity_mismatch', 'extension_identity_mismatch'}:
+                return {'code': current['connection_reason'], 'observed_version': current.get('observed_version')}
+            return bool(current.get('connected'))
+        ready = ensure_borrowed_browser(connected, timeout_s=18)
         if not ready['ok']:
             return {**_failure(ready['code'], executed=False), 'browser_readiness': ready}
     try:

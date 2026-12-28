@@ -1,12 +1,4 @@
-import sys
-from pathlib import Path
-
-
-TOOLS_ROOT = Path(__file__).resolve().parents[1] / "tools"
-if str(TOOLS_ROOT) not in sys.path:
-    sys.path.insert(0, str(TOOLS_ROOT))
-
-from bilibili_video_url_spike import redact_url, select_video_candidate  # noqa: E402
+from media_direct_url import redact_url, select_video_candidate
 
 
 def test_redact_url_removes_query_tokens() -> None:

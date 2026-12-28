@@ -58,17 +58,24 @@ def ensure_borrowed_browser(connected, *, timeout_s=8):
     from runtime.file_write_lock import file_write_lock
     from runtime.paths import runtime_state_dir
     from runtime.state_file import write_state
+    def probe(launched=False):
+        state = connected()
+        # True means admitted. A live identity refusal is final, never a truthy success.
+        if isinstance(state, dict):
+            return {**state, 'ok': False, 'launched': launched, 'request_executed': False}
+        return {'ok': True, 'launched': launched} if state else None
+
     check_execution()
-    if connected():
-        return {'ok': True, 'launched': False}
+    if (result := probe()) is not None:
+        return result
     # 旧隔离子进程不得成为日常Chrome的父进程；新内核的工作线程运行在owner内。
     if execution_value('KR_DURABLE_WORKER') == '1' and os.environ.get('KR_RUNTIME_ROLE') != 'owner':
         return {'ok': False, 'code': 'browser_channel_not_connected', 'request_executed': False}
     path = runtime_state_dir() / 'borrowed-browser-start.json'
     with file_write_lock(path):
         check_execution()
-        if connected():
-            return {'ok': True, 'launched': False}
+        if (result := probe()) is not None:
+            return result
         try:
             previous = json.loads(path.read_text(encoding='utf-8'))
         except FileNotFoundError:
@@ -94,10 +101,10 @@ def ensure_borrowed_browser(connected, *, timeout_s=8):
         deadline = time.monotonic() + min(30, max(0, timeout_s))
         while True:
             check_execution()
-            if connected():
-                if launched:
+            if (result := probe(launched)) is not None:
+                if launched and result['ok']:
                     write_state(path, {'attempted_at': time.time(), 'connection_established': True})
-                return {'ok': True, 'launched': launched}
+                return result
             if time.monotonic() >= deadline:
                 now_running=_daily_chrome_running()
                 return {'ok': False, 'code': 'browser_channel_not_connected', 'request_executed': False,

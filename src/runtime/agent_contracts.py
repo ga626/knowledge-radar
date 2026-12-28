@@ -30,6 +30,14 @@ class ErrorResponse(BaseModel):
     execution_owner: dict | None=None
 
 
+# Only known local refusal messages are safe to expose as machine codes.
+REFUSAL_ACTIONS = {
+    'academic_fulltext_permission_denied': 'read_metadata_only',
+    'academic_persistent_fulltext_not_authorized': 'read_metadata_only',
+    'budget_too_small_increase_max_chars': 'increase_max_chars',
+}
+
+
 def error_result(exc, name, *, not_started=False, layer="application"):
     from pydantic import ValidationError
     current=exc
@@ -40,7 +48,10 @@ def error_result(exc, name, *, not_started=False, layer="application"):
         code='invalid_arguments' if not_started else 'invalid_tool_result'
     else:
         import re
-        text=str(current)
+        text=str(current).removesuffix('; metadata remains readable')
+        if isinstance(current, ValueError) and text in REFUSAL_ACTIONS:
+            return ErrorResponse(error=AgentError(code=text, execution_state='not_started', layer=layer,
+                next_action=REFUSAL_ACTIONS[text])).model_dump(exclude_none=True)
         code=text if re.fullmatch(r'[a-z][a-z0-9_]{1,100}',text) else type(current).__name__
     if code=='runtime_busy':not_started=True
     return ErrorResponse(error=AgentError(code=code,fields=fields,retryable=code=='runtime_busy',execution_state='not_started' if not_started else 'unknown',layer=layer,next_action=f"Read get_capabilities(tool_name='{name}') for legal fields; correct invalid inputs. For an uncertain execution, inspect its task/receipt before retry.")).model_dump(exclude_none=True)
