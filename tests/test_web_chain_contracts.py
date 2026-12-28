@@ -550,3 +550,37 @@ def test_expired_wave_does_not_send_and_running_work_is_reported_draining(monkey
     result=_run_wave(running,{'anysearch':Provider()},['anysearch'])
     assert result[1][0]['execution_state']=='draining'
     time.sleep(.25)
+
+
+@pytest.mark.parametrize('fault,expected', [('connect','network_error'), ('deadline','network_timeout'),
+                                             ('policy','restricted_url')])
+def test_navigation_error_preserves_guarded_cause_without_url_or_exception(monkeypatch, fault, expected):
+    from types import SimpleNamespace
+    from contextlib import asynccontextmanager
+    from generic_web import dynamic, browser_runtime
+    from generic_web.models import GenericWebRequest
+    import httpx
+    target = 'https://example.org/test'
+    monkeypatch.setattr(dynamic, 'public_addresses', lambda u: None)
+    def fetch(*a, **kw):
+        raise {'connect':httpx.ConnectError,'deadline':httpx.ReadTimeout,
+               'policy':dynamic.URLPolicyError}[fault]('private failure detail')
+    monkeypatch.setattr(dynamic, 'guarded_fetch', fetch)
+    class Page:
+        main_frame = object()
+        async def route(self, pattern, callback): self.callback=callback
+        async def add_init_script(self, script): pass
+        async def new_page(self): return self
+        async def abort(self, reason): pass
+        async def goto(self, url, **kw):
+            self.request = SimpleNamespace(url=url, method='GET', resource_type='document',
+                is_navigation_request=lambda:True, frame=self.main_frame)
+            await self.callback(self)
+            raise RuntimeError('outer browser error')
+    @asynccontextmanager
+    async def context(): yield Page(), False
+    monkeypatch.setattr(browser_runtime, 'context', context)
+    result = dynamic.collect_dynamic_url(GenericWebRequest(url=target,timeout=5,use_jina=False))
+    assert result.error['type']==expected and result.error['phase']=='navigation'
+    assert 'private failure detail' not in str(result.error)
+    assert not result.content

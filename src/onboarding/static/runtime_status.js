@@ -34,6 +34,14 @@
     byId('runtime-recover').disabled = busy || storageFailed || pending || card.dataset.readOnly === 'true' || !snapshot?.manual_recovery_allowed;
     byId('runtime-refresh').disabled = busy;
     if (!snapshot) return;
+    if (card.dataset.readOnly === 'true' && snapshot.state === 'unknown') {
+      text('runtime-state', '开发预览 · 未核验正式内核');
+      text('runtime-progress', '此页面只展示开发版，不管理正式内核。');
+      text('runtime-failure', '');
+      text('runtime-impact', '请在正式控制台查看运行状态和恢复选项。');
+      text('runtime-detail', '预览配置与正式安装独立。');
+      return;
+    }
     text('runtime-state', labels[snapshot.state] || labels.unknown);
     const r = snapshot.recovery || {};
     text('runtime-progress', `自动额外重启最多 ${r.maximum_restarts ?? '—'} 次，剩余 ${r.remaining_restarts ?? '—'} 次。${snapshot.supervisor?.status === 'unavailable' ? '管理器当前未连接。' : ''}`);
