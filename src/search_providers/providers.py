@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import math
 import os
-from runtime.search_configuration import config_value
+import threading
+import time
 from typing import Any, Dict, List
 
 import httpx
+
+from runtime.search_configuration import config_value
 
 from .models import SearchProviderResult, WebSearchRequest, utc_now_iso
 from .http_client import request_json
@@ -432,6 +436,43 @@ def _request_error(provider, exc):
     return SearchProviderError(provider, type(exc).__name__, error_type='transport_error')
 
 
+# One active runtime owns the search workers. Serialize DuckDuckGo sends so
+# a waiting query sees a challenge recorded by the first worker before sending.
+_DDG_SEND_LOCK = threading.Lock()
+_DDG_BREAKER = 'provider:ddgs:duckduckgo:challenge'
+_DDG_PAUSE_S = 1800
+
+
+def _duckduckgo_page(text):
+    # Do not match query text/snippets mentioning a challenge or no results.
+    if 'challenge-form' not in text and 'no-results' not in text:
+        return None
+    from lxml import html
+    tree = html.fromstring(text)
+    if tree.xpath('//form[@id="challenge-form"]') and tree.xpath('//*[contains(@class,"anomaly-modal")]'):
+        return 'upstream_challenge'
+    if tree.xpath('//div[contains(concat(" ",normalize-space(@class)," ")," no-results ") or '
+                  'contains(concat(" ",normalize-space(@class)," ")," no-results__message ")]'):
+        return 'empty_results'
+    return None
+
+
+def _ddgs_transport_error(exc):
+    from ddgs.exceptions import TimeoutException, RatelimitException
+    if isinstance(exc, (TimeoutException, TimeoutError, httpx.TimeoutException)):
+        return SearchProviderError('ddgs', 'Request timed out; outcome unknown.', error_type='timeout_unknown_outcome')
+    if isinstance(exc, RatelimitException):
+        return SearchProviderError('ddgs', 'Upstream rate limit.', error_type='rate_limited')
+    # DDGS wraps client errors with URLs. Never copy these into receipts.
+    detail = str(exc).lower()
+    phase = next((label for label, markers in (
+        ('TLS', ('tls', 'ssl', 'certificate', 'handshake')),
+        ('DNS', ('dns', 'name resolution', 'getaddrinfo')),
+        ('proxy', ('proxy', 'tunnel')),
+    ) if any(marker in detail for marker in markers)), 'network')
+    return SearchProviderError('ddgs', f'{phase} failure before HTTP response.', error_type='transport_error')
+
+
 class DdgsSearchProvider(BaseSearchProvider):
     name = 'ddgs'
 
@@ -457,57 +498,110 @@ class DdgsSearchProvider(BaseSearchProvider):
         allowed = set(ENGINES.get('text', {}))
         if backend not in allowed or backend in {'auto','all'}:
             raise SearchProviderError(self.name, 'Choose one supported backend: '+', '.join(sorted(allowed)), error_type='invalid_backend')
+        if backend != 'duckduckgo':
+            return self._search_engine(request, backend, ENGINES['text'][backend])
+        from runtime.degradation import get_degradation_policy
+        if not _DDG_SEND_LOCK.acquire(timeout=self.timeout):
+            raise SearchProviderError(self.name, 'DuckDuckGo busy; request not sent.', error_type='provider_busy')
+        try:
+            policy = get_degradation_policy()
+            state = policy.is_open(_DDG_BREAKER)
+            if state['open']:
+                raise self.cooldown_error(self._remaining(state))
+            try:
+                rows = self._search_engine(request, backend, ENGINES['text'][backend])
+            except SearchProviderError as exc:
+                if exc.error_type == 'upstream_challenge':
+                    policy.mark_failure(_DDG_BREAKER, 'search_provider', exc.error_type,
+                                        failure_threshold=1, cooldown_seconds=_DDG_PAUSE_S, retryable=False)
+                    exc.retry_after = str(_DDG_PAUSE_S)
+                raise
+            if state.get('probe_allowed'):
+                policy.mark_success(_DDG_BREAKER, 'search_provider')
+            return rows
+        finally:
+            _DDG_SEND_LOCK.release()
+
+    @classmethod
+    def cooldown_error(cls, remaining):
+        return SearchProviderError(cls.name, 'DuckDuckGo paused after human verification; request not sent.',
+                                   error_type='challenge_cooldown', retry_after=remaining)
+
+    @staticmethod
+    def _remaining(state):
+        return str(max(1, math.ceil(state['half_open_until'] - time.time())))
+
+    @classmethod
+    def cooldown_status(cls):
+        from runtime.degradation import get_degradation_policy
+        if config_value('DDGS_BACKENDS', 'duckduckgo') != 'duckduckgo':
+            return {}
+        state = get_degradation_policy().is_open(_DDG_BREAKER)
+        if not state['open']:
+            return {}
+        return {'usable_for_routing': False, 'status': 'challenge_cooldown',
+                'health': 'upstream_challenge', 'retry_after': cls._remaining(state)}
+
+    def _search_engine(self, request, backend, engine_type):
+        from runtime.search_configuration import check_search_send
         region = str(request.options.get('region') or config_value('DDGS_REGION') or
                      {'zh':'cn-zh', 'zh-CN':'cn-zh', 'en':'us-en'}.get(request.language, 'wt-wt'))
         from runtime.proxy_config import httpx_options
         from dataclasses import asdict
-        engine_request_status = []
-        send_failures = []
-        # Use one concrete engine. Do not patch library instances, workers or global state.
-        engine_type = ENGINES['text'][backend]
+        from runtime.execution_context import ExecutionStopped
         try:
-            target = engine_type.search_url
-            route = httpx_options(target, adapter='ddgs')
-            class SingleEngine(engine_type):
-                def request(self, *args, **kwargs):
-                    try:
-                        check_search_send()
-                    except Exception as exc:
-                        send_failures.append(exc)
-                        raise
+            route = httpx_options(engine_type.search_url, adapter='ddgs')
+        except ValueError as exc:
+            raise SearchProviderError(self.name, 'Proxy route unavailable; request not sent.',
+                                      error_type='proxy_configuration_error') from exc
+
+        class SingleEngine(engine_type):
+            empty_confirmed = False
+
+            def request(self, *args, **kwargs):
+                check_search_send()
+                request.options.setdefault('_sent_providers', []).append('ddgs')
+                try:
                     response = self.http_client.request(*args, **kwargs)
-                    engine_request_status.append(response.status_code)
-                    if response.status_code != 200:
-                        raise ValueError('upstream_http_error')
-                    return response.text
+                except ExecutionStopped:
+                    raise
+                except Exception as exc:
+                    raise _ddgs_transport_error(exc) from exc
+                status = response.status_code
+                if backend == 'duckduckgo' and status in (200, 202, 403):
+                    page = _duckduckgo_page(response.text)
+                    if page == 'upstream_challenge':
+                        raise SearchProviderError('ddgs', 'DuckDuckGo requires human verification; searches paused.',
+                                                  error_type=page, status_code=status)
+                    self.empty_confirmed = page == 'empty_results'
+                if status != 200:
+                    kind = {202:'upstream_pending', 403:'access_forbidden', 429:'rate_limited',
+                            451:'legal_restriction'}.get(status, 'upstream_error' if status >= 500 else 'upstream_http_error')
+                    raise SearchProviderError('ddgs', f'{backend} returned HTTP {status}; no automatic retry.',
+                                              error_type=kind, status_code=status)
+                return response.text
+
+        try:
             engine = SingleEngine(proxy=route['proxy'], timeout=self.timeout)
             check_search_send()
             results = engine.search(request.query, region=region,
                 timelimit={'day':'d','week':'w','month':'m','year':'y'}.get(request.freshness))
-            if not results:
-                raise ValueError('upstream_no_usable_results')
-            rows = [x if isinstance(x,dict) else asdict(x) for x in results][:_clean_limit(request.limit)]
+            rows = [x if isinstance(x, dict) else asdict(x) for x in results or []]
+        except (ExecutionStopped, SearchProviderError):
+            raise
+        except PermissionError as exc:
+            raise _request_error(self.name, exc) from exc
+        except TimeoutError as exc:
+            raise SearchProviderError(self.name, 'Search deadline exceeded.', error_type='deadline_exceeded') from exc
         except Exception as exc:
-            from runtime.execution_context import ExecutionStopped
-            if isinstance(exc,PermissionError):
-                raise _request_error(self.name, exc) from exc
-            if send_failures:
-                raise _request_error(self.name, send_failures[0]) from send_failures[0]
-            if isinstance(exc, ExecutionStopped):
-                raise
-            from ddgs.exceptions import TimeoutException, RatelimitException
-            status = next((s for s in engine_request_status if s != 200), None)
-            if status is not None:
-                kind = {202:'upstream_challenge', 403:'access_forbidden',429:'rate_limited',
-                        451:'legal_restriction'}.get(status,'upstream_error' if status >= 500 else 'upstream_http_error')
-                raise SearchProviderError(self.name,
-                    f'{backend} returned HTTP {status}; no automatic retry or backend rotation.',
-                    error_type=kind, status_code=status) from exc
-            kind = ('timeout_unknown_outcome' if isinstance(exc, TimeoutException) else
-                    'rate_limited' if isinstance(exc, RatelimitException) else 'upstream_no_usable_results')
-            raise SearchProviderError(self.name, type(exc).__name__, error_type=kind) from exc
+            raise SearchProviderError(self.name, type(exc).__name__, error_type='upstream_parse_error') from exc
         check_search_send()
-        return [SearchProviderResult(title=str(x.get('title','')),url=str(x.get('href') or x.get('url') or ''),
+        items = [SearchProviderResult(title=str(x['title']), url=str(x.get('href') or x.get('url')),
             snippet=str(x.get('body') or '')[:800], source_provider=self.name, retrieved_at=utc_now_iso(),
-            raw={'upstream_engine':getattr(ENGINES['text'][backend], 'provider', 'unknown'),
-                 'discovery_backend':backend,'region':region,'discovery_only':True}) for x in rows if x.get('title') and (x.get('href') or x.get('url'))]
+            raw={'upstream_engine':getattr(engine_type, 'provider', 'unknown'),
+                 'discovery_backend':backend,'region':region,'discovery_only':True}) for x in rows
+            if x.get('title') and (x.get('href') or x.get('url'))]
+        if not items and not engine.empty_confirmed:
+            raise SearchProviderError(self.name, 'No recognizable results or explicit empty page.',
+                                      error_type='upstream_no_usable_results')
+        return items[:_clean_limit(request.limit)]
