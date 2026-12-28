@@ -715,3 +715,67 @@ def test_navigation_error_preserves_guarded_cause_without_url_or_exception(monke
     assert result.error['type']==expected and result.error['phase']=='navigation'
     assert 'private failure detail' not in str(result.error)
     assert not result.content
+
+
+@pytest.mark.parametrize('source', ['anysearch', 'tavily', 'brave', 'exa'])
+@pytest.mark.parametrize('case,expected', [
+    ('missing','upstream_parse_error'), ('null','upstream_parse_error'),
+    ('wrong','upstream_parse_error'), ('error','upstream_error'),
+    ('invalid','upstream_no_usable_results'), ('empty','empty_results'), ('mixed','ok'),
+    ('json','upstream_parse_error'), ('pending','upstream_pending'), ('limit','rate_limited'),
+    ('budget','budget_blocked'), ('route','proxy_configuration_error'),
+])
+def test_search_discovery_response_contract(monkeypatch, source, case, expected):
+    from contextlib import nullcontext
+    from runtime import paid_execution
+    from runtime.research_index import query_outcome
+    from search_providers import service
+    monkeypatch.setenv('KR_WEB_SEARCH_PROVIDERS',source)
+    monkeypatch.setenv('BRAVE_SEARCH_API_KEY' if source=='brave' else source.upper()+'_API_KEY','fixture')
+    monkeypatch.setattr(service.SearchQuotaLedger,'allow',lambda *a: True)
+    def admit(*args, **kwargs):
+        if case=='budget':
+            raise paid_execution.PaidAdmissionError('paid_quota_exhausted')
+        return nullcontext()
+    monkeypatch.setattr(paid_execution, 'paid_send', admit)
+    calls = []
+    def send(self, request, **kwargs):
+        calls.append(1)
+        if case=='json':
+            return httpx.Response(200,text='<html>unrecognized</html>',request=request)
+        good = {'title':'Docs','url':'https://docs.python.org/'}
+        rows = {'null':None, 'wrong':{'unexpected':1}, 'invalid':[{'title':'no url'}],
+                'mixed':[None,good], 'empty':[]}.get(case, [])
+        body = {} if case=='missing' else {'results':rows}
+        if source=='brave': body={'web':body}
+        if case=='error': body.update(error={'message':'secret detail'})
+        status = {'pending':202, 'limit':429}.get(case, 200)
+        return httpx.Response(status,json=body,request=request)
+    if case=='route':
+        monkeypatch.setenv('KR_PROXY_MODE','off')
+        monkeypatch.setenv('KR_PROXY_REQUIRED_HOSTS','anysearch.com,brave.com,exa.ai,tavily.com')
+    monkeypatch.setattr(httpx.Client,'send',send)
+    response = service.search_web(WebSearchRequest('docs',provider=source,language='en'))
+    if expected=='ok':
+        assert len(response.items)==1 and response.items[0].url=='https://docs.python.org/'
+    else:
+        error = response.error['details'][0]
+        assert error['type']==expected and 'secret detail' not in str(error)
+        assert query_outcome(response.to_mcp_dict())==('ok' if case=='empty' else 'failed')
+    if case in {'budget','route'}:
+        assert not calls and response.metadata['constraint_application'][source]['language']['sent'] is None
+        assert error['execution_state']=='not_sent'
+    else:
+        assert calls==[1]
+
+
+def test_host_missing_payload_not_counted_as_empty(monkeypatch):
+    from search_providers.host import HostSearchProvider
+    from search_providers.providers import SearchProviderError
+    provider = HostSearchProvider({'id':'host_search','enabled':True,'state':'available',
+        'call_contract':{'endpoint':'http://localhost/fixture'}})
+    monkeypatch.setattr(httpx.Client, 'post', lambda *a,**kw: httpx.Response(200, json={},
+        request=httpx.Request('POST','http://localhost/fixture')))
+    with pytest.raises(SearchProviderError) as caught:
+        provider.search(WebSearchRequest('docs'))
+    assert caught.value.error_type=='upstream_parse_error'

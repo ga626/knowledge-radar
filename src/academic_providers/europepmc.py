@@ -6,6 +6,7 @@ import re
 from typing import Any, Dict, List
 
 import httpx
+from .chinese_open_access import incomplete_search, metadata_results
 from runtime.proxy_config import httpx_options
 
 from .models import AcademicSearchRequest, AcademicWork, normalize_doi
@@ -44,14 +45,16 @@ class EuropePmcProvider:
             with httpx.Client(**httpx_options(self.endpoint, adapter="europepmc"), timeout=self.timeout, headers={"User-Agent": "KnowledgeRadar/academic-europepmc"}) as client:
                 response = client.get(self.endpoint, params=params)
                 response.raise_for_status()
+                if response.status_code == 202:
+                    return incomplete_search('upstream_pending')
                 data = response.json()
         except Exception as exc:
             from runtime.execution_context import ExecutionStopped
             if isinstance(exc, ExecutionStopped):
                 raise
             raise EuropePmcError(str(exc)) from exc
-        items = ((data.get("resultList") or {}).get("result") or [])
-        return [self._work_from_europepmc(item) for item in items if isinstance(item, dict)]
+        return metadata_results(data, ('resultList', 'result'), self._work_from_europepmc)
+
 
     def _work_from_europepmc(self, item: Dict[str, Any]) -> AcademicWork:
         full_text_urls = _full_text_urls(item)

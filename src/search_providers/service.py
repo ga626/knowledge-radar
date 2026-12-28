@@ -203,7 +203,7 @@ def _search_provider(request: WebSearchRequest, provider: BaseSearchProvider) ->
         if time.monotonic() >= deadline:
             return provider_name, [], {'provider':provider_name, 'type':'deadline_exceeded', 'retryable':False}
         with sending_provider(provider_name, deadline):
-            if not isinstance(provider, DdgsSearchProvider):
+            if provider_name not in {'ddgs', 'anysearch', 'brave', 'exa', 'tavily'}:
                 request.options.setdefault('_sent_providers', []).append(provider_name)
             items = provider.search(request)
         check_execution()
@@ -218,7 +218,7 @@ def _search_provider(request: WebSearchRequest, provider: BaseSearchProvider) ->
             {"provider": provider_name, "query": request.query, "limit": request.limit},
         )
         error = exc.to_dict()
-        if provider_name == 'ddgs' and provider_name not in request.options.get('_sent_providers', []):
+        if provider_name not in request.options.get('_sent_providers', []):
             error['execution_state'] = 'not_sent'
         error['expected_degraded'] = bool(provider_state.get('degraded_ok'))
         error["elapsed_ms"] = round((time.perf_counter() - started) * 1000, 3)

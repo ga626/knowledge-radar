@@ -7,6 +7,7 @@ from typing import Any, Dict, List
 from xml.etree import ElementTree
 
 import httpx
+from .chinese_open_access import incomplete_search
 from runtime.proxy_config import httpx_options
 
 from .models import AcademicSearchRequest, AcademicWork, normalize_doi
@@ -50,6 +51,8 @@ class ArxivProvider:
                             continue
                         raise ArxivRateLimitError("arXiv API rate limited (HTTP 429)")
                     response.raise_for_status()
+                    if response.status_code == 202:
+                        return incomplete_search('upstream_pending')
                     text = response.text
                     break
                 except ArxivRateLimitError:
@@ -64,7 +67,10 @@ class ArxivProvider:
                     if isinstance(exc, ExecutionStopped):
                         raise
                     raise ArxivError(type(exc).__name__) from exc
-        entries = _entries(text)
+        try:
+            entries = _entries(text)
+        except (ElementTree.ParseError, ValueError):
+            return incomplete_search()
         if any('/api/errors' in _text(entry.find('{http://www.w3.org/2005/Atom}id')) for entry in entries):
             raise ArxivError('arxiv_atom_error_response')
         from .chinese_open_access import OpenAccessResults
@@ -80,6 +86,8 @@ class ArxivProvider:
 
 def _entries(text: str) -> List[ElementTree.Element]:
     root = ElementTree.fromstring(text)
+    if root.tag != '{http://www.w3.org/2005/Atom}feed':
+        raise ValueError('arxiv_feed_missing')
     ns = {"atom": "http://www.w3.org/2005/Atom"}
     return list(root.findall("atom:entry", ns))
 

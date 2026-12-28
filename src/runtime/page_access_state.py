@@ -10,6 +10,14 @@ from __future__ import annotations
 from typing import Any, Dict, Iterable, Sequence
 
 
+def http_failure_type(status: int) -> str:
+    """Classify protocol evidence only. A browser login or challenge needs page evidence."""
+    return {202: 'upstream_pending', 401: 'authentication_required', 403: 'access_forbidden',
+            404: 'not_found', 405: 'method_not_allowed', 407: 'proxy_authentication_required',
+            429: 'rate_limited', 451: 'legal_restriction'}.get(
+                status, 'upstream_error' if status >= 500 else 'http_error' if status >= 400 else '')
+
+
 def classify_page_access_state(
     *,
     platform: str,
@@ -57,7 +65,7 @@ def classify_page_access_state(
     query_state = "unknown" if query_reflected is None else ("reflected" if query_reflected else "not_reflected")
     security_strength = _normalize_evidence_strength(security_evidence_strength)
     login_strength = _normalize_evidence_strength(login_evidence_strength)
-    hard_security_signal = bool(captcha_count > 0 or blocking_modals > 0 or status_code == 403 or url_signal == "verification_redirect")
+    hard_security_signal = bool(captcha_count > 0 or blocking_modals > 0 or url_signal == "verification_redirect")
     hard_login_signal = bool(login_modals > 0 or status_code == 401 or url_signal == "login_redirect")
     if security_strength == "strong":
         hard_security_signal = True
@@ -79,6 +87,10 @@ def classify_page_access_state(
         content_readable=content_readable,
         operation=operation,
     )
+
+    http_failure = http_failure_type(status_code)
+    if http_failure or (operation == 'search' and structured_list_expected and not item_count):
+        readable = False
 
     signals = {
         "blocked_marker": bool(blocked_marker),
@@ -133,18 +145,6 @@ def classify_page_access_state(
             "page_state": page_state,
         }
 
-    if parse_failed:
-        return {
-            "status": "failed",
-            "failure_type": "parse_failed",
-            "platform_state": "parse_failed",
-            "manual_action_required": False,
-            "manual_confidence": "none",
-            "safe_to_retry": True,
-            "safe_to_switch_account": False,
-            "page_state": {**page_state, "platform_state": "parse_failed"},
-        }
-
     if rate_limited:
         return {
             "status": "retry_later",
@@ -179,6 +179,27 @@ def classify_page_access_state(
             "safe_to_retry": False,
             "safe_to_switch_account": True,
             "page_state": {**page_state, "platform_state": "login_required"},
+        }
+
+    if http_failure:
+        reason = http_failure
+        return {
+            'status': 'failed', 'failure_type': reason, 'platform_state': reason,
+            'manual_action_required': False, 'manual_confidence': 'none',
+            'safe_to_retry': False, 'safe_to_switch_account': False,
+            'page_state': {**page_state, 'platform_state': reason},
+        }
+
+    if parse_failed:
+        return {
+            "status": "failed",
+            "failure_type": "parse_failed",
+            "platform_state": "parse_failed",
+            "manual_action_required": False,
+            "manual_confidence": "none",
+            "safe_to_retry": True,
+            "safe_to_switch_account": False,
+            "page_state": {**page_state, "platform_state": "parse_failed"},
         }
 
     if suspected_security or suspected_login:

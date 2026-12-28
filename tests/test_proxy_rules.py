@@ -285,3 +285,28 @@ def test_one_check_uses_temporary_port_and_restores_even_on_failure(tmp_path, mo
     with pytest.raises(ValueError):
         run('--port', '65536')
     assert seen == [8791, None] and path.read_bytes() == before
+
+
+@pytest.mark.parametrize('status,kind', [(200,'http_response'),(202,'upstream_pending'),(403,'access_forbidden'),(429,'rate_limited'),(503,'upstream_error')])
+def test_network_distinguishes_http_response_and_service_status(route_env,monkeypatch,status,kind):
+    import httpx
+    monkeypatch.setattr(httpx.Client,'head',lambda self,url:httpx.Response(status))
+    result = route_env.check_connection('v2ex')
+    assert result['http_status']==status and result['phase']==kind
+    assert not result['business_verified'] and result['https_reachable']
+    assert (result['status']=='ok')==(status==200)
+
+
+def test_upgrade_reads_legacy_file_without_restart(route_env,tmp_path,monkeypatch):
+    from onboarding.configuration import select_network
+    path=tmp_path/'runtime.env'
+    monkeypatch.setenv('KR_RUNTIME_ENV_PATH',str(path))
+    assert route_env.proxy_health_summary()['mode']=='system'
+    path.write_text('HTTPS_PROXY=http://127.0.0.1:8991\n',encoding='utf8')
+    assert route_env.proxy_decision('https://example.org/')['local_port']==8991
+    assert route_env.proxy_health_summary()['upgrade_prompt']
+    select_network('system')
+    assert route_env.proxy_decision('https://example.org/')['local_port']==7897
+    select_network('legacy')
+    assert not route_env.proxy_health_summary()['upgrade_prompt']
+    assert route_env.proxy_decision('https://example.org/')['local_port']==8991

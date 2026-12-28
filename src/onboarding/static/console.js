@@ -26,7 +26,7 @@ const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
       setInterval(reconnectConsole,5000);
 
 const views=[...document.querySelectorAll('[data-view-panel]')],nav=[...document.querySelectorAll('[data-view]')];function activateView(id){if(!views.some(v=>v.dataset.viewPanel===id))return;views.forEach(v=>{const on=v.dataset.viewPanel===id;v.classList.toggle('is-active',on);v.hidden=!on;});nav.forEach(b=>b.setAttribute('aria-selected',String(b.dataset.view===id)));history.replaceState(null,'','#'+id);window.scrollTo({top:0,behavior:'instant'});}nav.forEach(b=>b.onclick=()=>activateView(b.dataset.view));function bindGo(){document.querySelectorAll('[data-go-to]').forEach(b=>b.onclick=()=>activateView(b.dataset.goTo));}function targetView(x){return x.id==='accounts_browser'?'accounts':x.id==='browser'||x.id==='xhs_bridge'?'components':'services';}function taskRows(rows,empty){return rows.length?rows.map(t=>'<article class="task '+esc(t.status)+'"><i class="dot"></i><div><b>'+esc(t.label)+'</b><small>'+esc(t.platform)+' · '+esc(t.status_label)+'</small></div><span class="time">'+esc(t.updated_label)+'<br>'+(t.status==='queued'||t.status==='running'?'已等待 ':'耗时 ')+duration(t.duration_seconds)+'</span></article>').join(''):'<p class="empty">'+esc(empty)+'</p>';}
-function dashboard(d){const p=d.control_plane||{capabilities:[],connected_count:0,attention_count:0},c=p.capabilities||[],t=d.activity?.tasks||{},tools=d.activity?.tools||{},i=d.installation||{},ready=d.research_readiness==='ready',active=Number(t.active||0),done=Number(t.completed||0),attention=Number(p.attention_count||0),connected=Number(p.connected_count||0),recent=Array.isArray(t.recent_tasks)?t.recent_tasks:[],running=Array.isArray(t.active_tasks)?t.active_tasks:[],names=(tools.top_tools||[]).map(x=>x.label).join(' · ');$('#topbar-subtitle').textContent=(d.window?.label||'近 7 天')+' · 仅本机已有记录';$('#radar').dataset.state=t.available?(active?'active':'idle'):'attention';$('#radar-title').textContent=active?active+' 项研究任务正在跟踪':t.available?'雷达待命':'任务库未连接';$('#radar-detail').textContent=active?'扫描速度随真实任务状态同步调整。':t.available?'后台任务出现时会自动记录到下方列表。':'没有用示例任务代替缺失的本机记录。';$('#radar-primary').textContent=active?String(active):t.available?'待命':'—';$('#radar-label').textContent=active?'项任务运行中':t.available?'本机队列空闲':'未连接任务库';$('#task-source').textContent=t.available?'已连通':'未连通';$('#radar-queue').textContent=t.available?(active?active+' 项运行':'队列空闲'):'未连接';$('#ready-source').textContent=ready?'已就绪':'待配置';$('#alert-node').classList.toggle('active',attention>0);$('#active-node').classList.toggle('active',active>0);$('#ready-state').textContent=ready?'已配置':'待配置';$('#ready-note').textContent=(ready?'本次刷新未实测搜索。':'至少需要一个网页搜索来源。')+(tools.last_failure?' 最近失败：'+tools.last_failure.tool+'（'+new Date(tools.last_failure.at*1000).toLocaleString('zh-CN')+'）':'');$('#coverage-state').textContent=connected+'/'+c.length;$('#coverage-note').textContent=connected===c.length?'所有已声明能力都已接入。':(c.length-connected)+' 项未接入，按需查看。';$('#active-state').textContent=t.available?String(active):'无记录';$('#active-note').textContent=t.available?(active?'队列正在处理研究任务。':'任务库已连通，当前没有运行任务。'):'任务库尚不可读。';$('#attention-state').textContent=attention?attention+' 项':'无';$('#attention-note').textContent=attention?'它们是配置、登录或下载事项，不是任务。':'当前没有需要人工处理的事项。';$('#tools-value').textContent=tools.available?String(tools.successful||0):'—';$('#tools-note').textContent=tools.available?(names?'常用：'+names:'已有记录，暂未形成常用功能。'):'尚无工具调用记录。';$('#completed-value').textContent=t.available?String(done):'—';$('#completed-note').textContent=t.available?(done?'来自本机任务库汇总。':'本周期没有完成任务。'):'尚无任务记录。';$('#version-value').textContent=i.available?String(i.version||'—'):'未识别';$('#version-note').textContent=i.available?(i.channel||'unknown')+' · '+(i.rollback_available?'可回退':'无回退记录'):String(i.message||'安装状态不可用');$('#data-value').textContent=i.available?(i.data_root_present?'可用':'待检查'):'未识别';$('#data-note').textContent=i.available?'更新不会覆盖数据根。':'没有读取到产品安装记录。';$('#active-count').textContent=t.available?active+' 项':'未连接';$('#active-tasks').innerHTML=t.available?taskRows(running,'当前没有正在进行的任务。'):'<p class="empty">任务库尚不可读；不会用示例任务代替。</p>';$('#recent-tasks').innerHTML=t.available?taskRows(recent.slice(0,5),'暂时没有可展示的产品态任务记录。'):'<p class="empty">任务库尚不可读。</p>';$('#task-summary').textContent=t.available?active+' 项进行中 · '+recent.length+' 条最近记录 · 已脱敏':'未建立可读取的任务库';const todo=c.filter(x=>!['connected','local_ready'].includes(x.state));$('#attention-count').textContent=attention?attention+' 项':'无需处理';$('#attention-list').innerHTML=todo.length?todo.map(x=>'<article class="attention-row"><i class="attention-dot"></i><div><b>'+esc(x.label)+'</b><small>'+esc(x.detail)+'</small></div><button class="button" data-go-to="'+targetView(x)+'">'+(x.state==='manual'?'查看登录方式':x.id==='browser'||x.id==='xhs_bridge'?'管理组件':'去配置')+'</button></article>').join(''):'<p class="empty">当前没有待处理的能力项。</p>';bindGo();}
+function dashboard(d){const p=d.control_plane||{capabilities:[],connected_count:0,attention_count:0},c=p.capabilities||[],t=d.activity?.tasks||{},tools=d.activity?.tools||{},i=d.installation||{},ready=d.research_readiness==='ready',active=Number(t.active||0),done=Number(t.completed||0),attention=Number(p.attention_count||0),connected=Number(p.connected_count||0),recent=Array.isArray(t.recent_tasks)?t.recent_tasks:[],running=Array.isArray(t.active_tasks)?t.active_tasks:[],names=(tools.top_tools||[]).map(x=>x.label).join(' · ');$('#topbar-subtitle').textContent=(d.window?.label||'近 7 天')+' · 仅本机已有记录';$('#radar').dataset.state=t.available?(active?'active':'idle'):'attention';$('#radar-title').textContent=active?active+' 项研究任务正在跟踪':t.available?'雷达待命':'任务库未连接';$('#radar-detail').textContent=active?'扫描速度随真实任务状态同步调整。':t.available?'后台任务出现时会自动记录到下方列表。':'没有用示例任务代替缺失的本机记录。';$('#radar-primary').textContent=active?String(active):t.available?'待命':'—';$('#radar-label').textContent=active?'项任务运行中':t.available?'本机队列空闲':'未连接任务库';$('#task-source').textContent=t.available?'已连通':'未连通';$('#radar-queue').textContent=t.available?(active?active+' 项运行':'队列空闲'):'未连接';$('#ready-source').textContent=ready?'已就绪':'待配置';$('#alert-node').classList.toggle('active',attention>0);$('#active-node').classList.toggle('active',active>0);$('#ready-state').textContent=ready?'可研究':'待配置';$('#ready-note').textContent=ready?'核心网页研究已通过本机配置检查。':'至少需要一个网页搜索来源。';$('#coverage-state').textContent=connected+'/'+c.length;$('#coverage-note').textContent=connected===c.length?'所有已声明能力都已接入。':(c.length-connected)+' 项按需启用，不影响核心研究。';$('#active-state').textContent=t.available?String(active):'无记录';$('#active-note').textContent=t.available?(active?'队列正在处理研究任务。':'任务库已连通，当前没有运行任务。'):'任务库尚不可读。';$('#attention-state').textContent=attention?attention+' 项':'无';$('#attention-note').textContent=attention?'它们是配置、登录或下载事项，不是任务。':'当前没有需要人工处理的事项。';$('#tools-value').textContent=tools.available?String(tools.successful||0):'—';$('#tools-note').textContent=tools.available?(names?'常用：'+names:'已有记录，暂未形成常用功能。'):'尚无工具调用记录。';$('#completed-value').textContent=t.available?String(done):'—';$('#completed-note').textContent=t.available?(done?'来自本机任务库汇总。':'本周期没有完成任务。'):'尚无任务记录。';$('#version-value').textContent=i.available?String(i.version||'—'):'未识别';$('#version-note').textContent=i.available?(i.channel||'unknown')+' · '+(i.rollback_available?'可回退':'无回退记录'):String(i.message||'安装状态不可用');$('#data-value').textContent=i.available?(i.data_root_present?'可用':'待检查'):'未识别';$('#data-note').textContent=i.available?'更新不会覆盖数据根。':'没有读取到产品安装记录。';$('#active-count').textContent=t.available?active+' 项':'未连接';$('#active-tasks').innerHTML=t.available?taskRows(running,'当前没有正在进行的任务。'):'<p class="empty">任务库尚不可读；不会用示例任务代替。</p>';$('#recent-tasks').innerHTML=t.available?taskRows(recent.slice(0,5),'暂时没有可展示的产品态任务记录。'):'<p class="empty">任务库尚不可读。</p>';$('#task-summary').textContent=t.available?active+' 项进行中 · '+recent.length+' 条最近记录 · 已脱敏':'未建立可读取的任务库';const todo=c.filter(x=>!['connected','local_ready'].includes(x.state));$('#attention-count').textContent=attention?attention+' 项':'无需处理';$('#attention-list').innerHTML=todo.length?todo.map(x=>'<article class="attention-row"><i class="attention-dot"></i><div><b>'+esc(x.label)+'</b><small>'+esc(x.detail)+'</small></div><button class="button" data-go-to="'+targetView(x)+'">'+(x.state==='manual'?'查看登录方式':x.id==='browser'||x.id==='xhs_bridge'?'管理组件':'去配置')+'</button></article>').join(''):'<p class="empty">当前没有待处理的能力项。</p>';bindGo();}
 async function refresh(){try{dashboard(await api('/api/dashboard'));}catch(e){$('#radar-title').textContent='状态读取失败';$('#radar-detail').textContent=e.message;}}function openDrawer(){$('#drawer').setAttribute('aria-hidden','false');$('#drawer-bg').classList.add('open');$('#drawer').classList.add('open');}function closeDrawer(){$('#drawer-bg').classList.remove('open');$('#drawer').classList.remove('open');$('#drawer').setAttribute('aria-hidden','true');$('#drawer-input').value='';}$('#drawer-close').onclick=closeDrawer;$('#drawer-bg').onclick=closeDrawer;async function saveProvider(remove=false){
   if(!activeGuide)return;
   const guide=activeGuide,value=$('#drawer-input').value.trim();
@@ -194,3 +194,59 @@ $('#account-cards').onclick=async event=>{
 refreshAccounts();setInterval(refreshAccounts,2000);
 
 $('#components-refresh').onclick=status;
+
+// The network setting affects new requests. A probe never saves a route.
+const networkMode=$('#network-mode'), networkResult=$('#network-result');
+const networkLabels={system:'跟随系统',off:'不使用额外代理',legacy:'保留原代理',new:'添加本机代理',manual:'手动代理',invalid:'配置异常'};
+function networkFields(){
+  const adding=networkMode.value==='new';
+  $('#network-name-wrap').hidden=$('#network-port-wrap').hidden=!adding;
+  $('#network-save').textContent=adding?'保存并使用':networkMode.value==='legacy'?'保留原代理':'应用设置';
+}
+function paintNetwork(state){
+  const legacy=state.upgrade_prompt,mode=state.mode;
+  const current=networkLabels[mode]||mode.slice(8);
+  const port=state.local_port?' · 本机端口 '+state.local_port:'';
+  const route=state.source==='windows_auto'?' · 按网站决定':state.source==='system'?' · 当前直连':'';
+  $('#network-current').textContent=(mode==='legacy'?'原代理':current)+port+route;
+  $('#network-alert').hidden=!legacy;
+  $('#network-alert').textContent='正在沿用旧代理'+port+'，前往配置中心选择是否跟随系统 →';
+  $('#network-tip').textContent=legacy?'升级后仍在使用原代理。经常更换加速器时，建议改为跟随系统；也可以选择保留原代理。':
+    mode==='invalid'?'代理设置无法使用，请重新选择连接方式。':'跟随系统会使用 Windows 当前代理，未开启时直连。只提供端口的工具可添加本机代理，无需订阅地址。';
+  const choices=['system','off',...(mode==='legacy'||state.has_legacy?['legacy']:[]),...state.profiles.map(n=>'profile:'+n),'new'];
+  networkMode.replaceChildren(...choices.map(k=>new Option(networkLabels[k]||k.slice(8),k)));
+  networkMode.value=legacy?'system':choices.includes(mode)?mode:'system';
+  networkFields();
+}
+async function networkUpdate(payload=null){
+  const actions=$('#network-actions'),refresh=$('#network-refresh');
+  if(refresh.disabled)return;
+  actions.disabled=refresh.disabled=true;
+  const checking=!!payload?.target;
+  networkResult.textContent=checking?'正在检查连接…':payload?'正在保存…':'正在读取…';
+  let editable=true;
+  try{
+    const result=await api('/api/network',payload);
+    if(checking){
+      const messages={http_response:'网站已响应，尚未验证搜索功能',upstream_pending:'网站尚未完成处理',redirect:'网站要求跳转',authentication_required:'网站要求认证',access_forbidden:'网站拒绝访问',not_found:'网站已响应，检查地址不存在',method_not_allowed:'网站已响应，不支持此检查方式',rate_limited:'网站正在限流，请稍后再试',upstream_error:'网站服务异常',proxy_authentication_required:'代理要求认证',proxy_error:'代理连接失败',tls_error:'安全连接握手失败',dns_error:'域名解析失败',timeout:'连接超时',connection_refused:'端口拒绝连接，请确认代理已启动'};
+      const route=result.local_port?'本机端口 '+result.local_port:result.decision==='direct'?'直连':'代理';
+      const detail=messages[result.phase]||(result.http_status?'网站返回异常状态':'连接失败');
+      networkResult.textContent=$('#network-target').selectedOptions[0].text+' · '+route+' · '+(result.http_status?'HTTP '+result.http_status+' · ':'')+detail+(result.https_reachable?'。':'。请检查网络或切换连接方式。');
+    }else{
+      paintNetwork(result);
+      editable=result.editable!==false;
+      networkResult.textContent=!editable?'此预览只读，请在正式版修改。':payload?'已保存。后续请求使用新设置，可检查当前连接。':'';
+    }
+  }catch(error){networkResult.textContent=error.message;editable=!!payload;}
+  finally{refresh.disabled=false;actions.disabled=!editable;}
+}
+networkMode.onchange=networkFields;
+$('#network-refresh').onclick=()=>networkUpdate();
+$('#network-alert').onclick=()=>{activateView('services');networkMode.focus();};
+$('#network-check').onclick=()=>networkUpdate({target:$('#network-target').value});
+$('#network-save').onclick=()=>{
+  const mode=networkMode.value;
+  if(mode==='new')return networkUpdate({mode:'profile',name:$('#network-name').value.trim(),port:Number($('#network-port').value)});
+  return networkUpdate(mode.startsWith('profile:')?{mode:'profile',name:mode.slice(8)}:{mode});
+};
+networkUpdate();

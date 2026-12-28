@@ -7,6 +7,7 @@ import re
 from typing import Any, Dict, Iterable, List
 
 import httpx
+from .chinese_open_access import incomplete_search, metadata_results
 from runtime.proxy_config import httpx_options
 
 from .models import AcademicSearchRequest, AcademicWork, normalize_doi
@@ -76,6 +77,9 @@ class CoreProvider:
                 if response.status_code == 429:
                     raise CoreRateLimitError("CORE rate limited (HTTP 429)")
                 response.raise_for_status()
+                if response.status_code == 202:
+                    consume_quota(self.name, self.daily_limit)
+                    return incomplete_search('upstream_pending')
                 data = response.json()
         except (CoreAuthError, CoreRateLimitError):
             raise
@@ -84,8 +88,8 @@ class CoreProvider:
         except Exception as exc:
             raise CoreError(str(exc)) from exc
         consume_quota(self.name, self.daily_limit)
-        items = data.get("results") if isinstance(data, dict) else []
-        return [self._work_from_result(item) for item in items or [] if isinstance(item, dict)]
+        return metadata_results(data, ('results',), self._work_from_result)
+
 
     def _work_from_result(self, item: Dict[str, Any]) -> AcademicWork:
         doi = normalize_doi(_first_string(item.get("doi")) or _doi_from_identifiers(item.get("identifiers")))

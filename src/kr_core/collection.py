@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional
 
 from runtime.failure_tags import detect_failure_tags, describe_failure_tags
+from runtime.page_access_state import http_failure_type
 from .affordance import attach_result_affordance
 
 
@@ -22,6 +24,13 @@ ERROR_TYPE_ALIASES = {
 }
 
 ERROR_TYPE_NORMALIZED = {
+    **{key: key for key in (
+        'transport_error', 'network_error', 'network_timeout', 'timeout_unknown_outcome',
+        'proxy_configuration_error', 'proxy_authentication_required', 'legal_restriction',
+        'method_not_allowed', 'upstream_challenge', 'access_forbidden', 'not_found', 'upstream_error',
+        'upstream_pending', 'upstream_parse_error', 'upstream_no_usable_results', 'challenge_cooldown',
+        'browser_channel_not_connected', 'budget_blocked', 'deadline_exceeded', 'permission_revoked',
+        'tool_failure_needs_repair', 'authentication_required', 'invalid_backend', 'disabled_or_unauthorized')},
     "recruitment_gate_unavailable": "recruitment_gate_unavailable",
     "anti_bot": "anti_bot_verification",
     "ambiguous_page_state": "ambiguous_page_state",
@@ -136,19 +145,26 @@ def normalize_error_type(raw_type: Any, message: str = "", platform_state: str =
     text = f"{value} {message or ''} {platform_state or ''}".lower()
     if value in ERROR_TYPE_ALIASES:
         value = ERROR_TYPE_ALIASES[value]
+    if value in ('', 'request_failed', 'provider_error', 'unknown', 'http_error'):
+        match = re.search(r'(?:^|\bhttp(?:/\d(?:\.\d)?)?[ _:=-]*|\bstatus[ _:=-]+)(202|[45]\d\d)\b',
+                          str(message or '').strip(), re.I)
+        if match:
+            return http_failure_type(int(match[1]))
     if value in ERROR_TYPE_NORMALIZED:
         return ERROR_TYPE_NORMALIZED[value]
+    if re.search(r'certificate[_ ]verif|证书验证|证书校验', text):
+        return 'transport_error'
+    if re.search(r'(?<!\d)429(?!\d)|\brate[ _-]?limit|too many requests|限流', text):
+        return 'rate_limited'
     if any(token in text for token in ("verification", "captcha", "风控", "拦截", "验证", "扫码查看")):
         return "anti_bot_verification"
-    if any(token in text for token in ("login", "cookie", "登录", "鉴权", "401", "403", "unauthorized")):
+    if any(token in text for token in ("login", "cookie", "登录", "鉴权", "unauthorized")) or re.search(r'(?<!\d)401(?!\d)', text):
         return "login_required"
-    if any(token in text for token in ("429", "rate", "限流")):
-        return "rate_limited"
     if any(token in text for token in ("cdp", "chrome")):
         return "cdp_unavailable"
     if any(token in text for token in ("parse", "解析")):
         return "parse_failed"
-    if any(token in text for token in ("empty", "空结果", "无结果")):
+    if any(token in text for token in ('empty_results', 'no results found', '空结果', '无结果')):
         return "empty_results"
     return value or "request_failed"
 
@@ -161,13 +177,17 @@ def normalize_search_error(
     stage: str = "search",
 ) -> Dict[str, Any]:
     message = str(error_item.get("error") or error_item.get("message") or "平台采集失败")
+    kind = error_item.get('type') or error_item.get('failure_type')
+    status = error_item.get('status_code') or error_item.get('http_status')
+    if re.fullmatch(r'202|[45]\d{2}', str(status)) and kind in (None, '', 'request_failed', 'provider_error', 'unknown', 'http_error'):
+        kind = http_failure_type(int(status))
     error_type = normalize_error_type(
-        error_item.get("type") or error_item.get("failure_type"),
+        kind,
         message=message,
         platform_state=str(error_item.get("platform_state") or ""),
     )
     retryable = bool(error_item.get("retryable"))
-    if error_type in {"login_required", "rate_limited", "cdp_unavailable", "empty_results"}:
+    if "retryable" not in error_item and error_type in {"login_required", "rate_limited", "cdp_unavailable", "empty_results"}:
         retryable = True
     if error_type in {"anti_bot_verification", "recruitment_gate_unavailable"}:
         retryable = False

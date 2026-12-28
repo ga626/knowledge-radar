@@ -216,6 +216,11 @@ def _handler_factory(server: WizardServer):
             if self.path == "/api/dashboard":
                 self._send_json(HTTPStatus.OK, dashboard_snapshot())
                 return
+            if self.path == '/api/network':
+                from onboarding.configuration import network_snapshot
+                editable = os.environ.get('KR_CONSOLE_READ_ONLY') != '1' or _preview_config_is_isolated()
+                self._send_json(HTTPStatus.OK, {**network_snapshot(), 'editable':editable})
+                return
             if self.path == "/api/configuration":
                 self._send_json(HTTPStatus.OK, console_configuration_snapshot())
                 return
@@ -275,6 +280,7 @@ def _handler_factory(server: WizardServer):
                 "/api/research",
                 "/api/account-recovery",
                 "/api/config",
+                "/api/network",
                 "/api/media-cleanup",
                 "/api/data-move-plan",
                 "/api/data-move-apply",
@@ -293,7 +299,7 @@ def _handler_factory(server: WizardServer):
             if install_root and (Path(install_root)/'backup/data-move-pending.json').is_file() and self.path not in {'/api/data-move-plan','/api/data-move-apply','/api/data-move-rollback','/api/console/stop'}:
                 self._send_json(HTTPStatus.CONFLICT,{'ok':False,'error':'数据迁移尚未完成，请在原迁移计划中继续；其他写入已暂停。'})
                 return
-            local_config = self.path == "/api/config" and _preview_config_is_isolated()
+            local_config = self.path in {"/api/config", "/api/network"} and _preview_config_is_isolated()
             evaluation_feedback = self.path == '/api/evaluation-feedback' and _preview_config_is_isolated()
             if os.environ.get("KR_CONSOLE_READ_ONLY") == "1" and self.path not in {"/api/console/stop", "/api/research"} and not local_config and not evaluation_feedback:
                 self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": "开发预览只读复用稳定数据；配置必须写入独立开发目录，其他维护请使用正式版。"})
@@ -310,6 +316,10 @@ def _handler_factory(server: WizardServer):
                     from runtime.runtime_control import console_runtime_action
                     response = console_runtime_action(self.path.rsplit('/', 1)[1], payload)
                     self._send_json(HTTPStatus.CONFLICT if response.get('status') == 'rejected' else HTTPStatus.OK, response)
+                    return
+                if self.path == '/api/network':
+                    from onboarding.configuration import network_action
+                    self._send_json(HTTPStatus.OK, network_action(payload))
                     return
                 if self.path == '/api/evaluation-feedback':
                     from onboarding.console_page import _developer_view_enabled

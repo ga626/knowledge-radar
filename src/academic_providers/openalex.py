@@ -9,6 +9,7 @@ from .chinese_open_access import OpenAccessResults
 from typing import Any, Dict, List
 
 import httpx
+from .chinese_open_access import incomplete_search, metadata_results
 from runtime.proxy_config import httpx_options
 
 from .models import AcademicSearchRequest, AcademicWork, normalize_doi
@@ -76,6 +77,8 @@ class OpenAlexProvider:
                 if doi and response.status_code==404:
                     return OpenAccessResults([], [{'type':'identifier_not_found','http_status':404,'retryable':False}])
                 response.raise_for_status()
+                if response.status_code == 202:
+                    return incomplete_search('upstream_pending')
                 data = response.json()
         except Exception as exc:
             raise OpenAlexError(type(exc).__name__) from exc
@@ -83,7 +86,9 @@ class OpenAlexProvider:
             if not isinstance(data,dict) or normalize_doi(data.get('doi'))!=doi:
                 return OpenAccessResults([], [{'type':'identity_mismatch','retryable':False}])
             return OpenAccessResults([self._work_from_openalex(data)], [])
-        rows = OpenAccessResults([self._work_from_openalex(item) for item in data.get('results') or [] if isinstance(item, dict)], [])
+        rows = metadata_results(data, ('results',), self._work_from_openalex)
+        if not isinstance(data, dict) or rows.diagnostics:
+            return rows
         following = (data.get('meta') or {}).get('next_cursor')
         rows.continuation = {'source_cursor':following} if following else (
             {'source_offset':int(request.options.get('source_offset',0))+len(rows)} if len(rows)==limit else None)

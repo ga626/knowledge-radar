@@ -13,6 +13,7 @@ import httpx
 from runtime.search_configuration import config_value
 
 from .models import SearchProviderResult, WebSearchRequest, utc_now_iso
+from runtime.page_access_state import http_failure_type
 from .http_client import request_json
 
 
@@ -64,6 +65,44 @@ def _freshness_to_tavily_range(freshness: str) -> str:
     return mapping.get(value, "")
 
 
+def _result_rows(provider, data, *, host=False):
+    """Only a recognized, explicitly empty list can establish zero results."""
+    from urllib.parse import urlsplit
+    malformed = SearchProviderError(provider, 'Unrecognized search response.', error_type='upstream_parse_error')
+    if not isinstance(data, dict):
+        raise malformed
+    body = data.get('data') if isinstance(data.get('data'), dict) else data
+    if provider == 'brave':
+        body = data.get('web')
+    elif host or (provider == 'exa' and ('results' in data or 'items' in data)):
+        body = data
+    for obj in (data, body):
+        if isinstance(obj, dict) and (obj.get('error') or obj.get('errors') or obj.get('success') is False
+                                     or obj.get('ok') is False or obj.get('status') in ('failed', 'error')):
+            raise SearchProviderError(provider, 'Upstream reported an error.', error_type='upstream_error')
+    if not isinstance(body, dict):
+        raise malformed
+    keys = ('items',) if host else ('results',) if provider == 'brave' else ('results', 'items')
+    rows = next((body[k] for k in keys if k in body), None)
+    if not isinstance(rows, list):
+        raise malformed
+    valid = []
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get('title'), str) or not row['title'].strip():
+            continue
+        if not isinstance(row.get('url'), str):
+            continue
+        try:
+            url = urlsplit(row['url'])
+            if url.scheme in ('http', 'https') and url.hostname:
+                valid.append(row)
+        except ValueError:
+            continue
+    if rows and not valid:
+        raise SearchProviderError(provider, 'No usable search rows.', error_type='upstream_no_usable_results')
+    return valid
+
+
 class TavilySearchProvider(BaseSearchProvider):
     name = "tavily"
 
@@ -113,22 +152,16 @@ class TavilySearchProvider(BaseSearchProvider):
             import json
             with paid_send("tavily", {k: v for k, v in payload.items() if k != "api_key"},
                            bound=len(json.dumps(payload).encode("utf-8"))):
-                data = request_json("POST", self.endpoint, timeout=self.timeout, json=payload)
+                data = request_json("POST", self.endpoint, search_request=request, provider_name=self.name, timeout=self.timeout, json=payload)
         except PaidAdmissionError as exc:
             raise SearchProviderError(self.name, exc.error_code, error_type="budget_blocked") from exc
         except Exception as exc:
             raise _request_error(self.name, exc) from exc
 
         now = utc_now_iso()
-        body = data.get("data") if isinstance(data.get("data"), dict) else data
-        result_items = body.get("results") or body.get("items")
-
         results = []
-        for item in result_items or []:
-            url = str(item.get("url") or "")
-            title = str(item.get("title") or "")
-            if not url or not title:
-                continue
+        for item in _result_rows(self.name, data):
+            url, title = item['url'], item['title']
             raw = {k: v for k, v in item.items() if k not in {"raw_content"}}
             if request.include_raw_content and item.get("raw_content"):
                 raw["raw_content"] = item.get("raw_content")
@@ -200,7 +233,7 @@ class BraveSearchProvider(BaseSearchProvider):
             from runtime.paid_execution import paid_send, PaidAdmissionError
             import json
             with paid_send("brave", params, bound=len(json.dumps(params).encode("utf-8"))):
-                data = request_json("GET", self.endpoint, timeout=self.timeout, headers=headers, params=params)
+                data = request_json("GET", self.endpoint, search_request=request, provider_name=self.name, timeout=self.timeout, headers=headers, params=params)
         except PaidAdmissionError as exc:
             raise SearchProviderError(self.name, exc.error_code, error_type="budget_blocked") from exc
         except Exception as exc:
@@ -208,11 +241,8 @@ class BraveSearchProvider(BaseSearchProvider):
 
         now = utc_now_iso()
         results = []
-        for item in (data.get("web") or {}).get("results") or []:
-            url = str(item.get("url") or "")
-            title = str(item.get("title") or "")
-            if not url or not title:
-                continue
+        for item in _result_rows(self.name, data):
+            url, title = item['url'], item['title']
             results.append(
                 SearchProviderResult(
                     title=title,
@@ -280,23 +310,16 @@ class ExaSearchProvider(BaseSearchProvider):
             from runtime.paid_execution import paid_send, PaidAdmissionError
             import json
             with paid_send("exa", payload, bound=len(json.dumps(payload).encode("utf-8"))):
-                data = request_json("POST", self.endpoint, timeout=self.timeout, headers=headers, json=payload)
+                data = request_json("POST", self.endpoint, search_request=request, provider_name=self.name, timeout=self.timeout, headers=headers, json=payload)
         except PaidAdmissionError as exc:
             raise SearchProviderError(self.name, exc.error_code, error_type="budget_blocked") from exc
         except Exception as exc:
             raise _request_error(self.name, exc) from exc
 
         now = utc_now_iso()
-        result_items = data.get("results") or data.get("items")
-        if not result_items and isinstance(data.get("data"), dict):
-            result_items = data["data"].get("results") or data["data"].get("items")
-
         results = []
-        for item in result_items or []:
-            url = str(item.get("url") or "")
-            title = str(item.get("title") or "")
-            if not url or not title:
-                continue
+        for item in _result_rows(self.name, data):
+            url, title = item['url'], item['title']
             raw = dict(item)
             snippet = str(item.get("text") or item.get("summary") or "")
             if not request.include_raw_content:
@@ -379,22 +402,16 @@ class AnySearchProvider(BaseSearchProvider):
             import json
             admission = paid_send("anysearch", payload, bound=len(json.dumps(payload).encode("utf-8")), endpoint=self.endpoint)
             with admission:
-                data = request_json("POST", self.endpoint, timeout=self.timeout, headers=headers, json=payload)
+                data = request_json("POST", self.endpoint, search_request=request, provider_name=self.name, timeout=self.timeout, headers=headers, json=payload)
         except PaidAdmissionError as exc:
             raise SearchProviderError(self.name, exc.error_code, error_type="budget_blocked") from exc
         except Exception as exc:
             raise _request_error(self.name, exc) from exc
 
         now = utc_now_iso()
-        body = data.get("data") if isinstance(data.get("data"), dict) else data
-        result_items = body.get("results") or body.get("items")
-
         results = []
-        for item in result_items or []:
-            url = str(item.get("url") or "")
-            title = str(item.get("title") or "")
-            if not url or not title:
-                continue
+        for item in _result_rows(self.name, data):
+            url, title = item['url'], item['title']
             raw = dict(item)
             if not request.include_raw_content:
                 raw.pop("raw_content", None)
@@ -424,9 +441,16 @@ def _request_error(provider, exc):
     from runtime.execution_context import ExecutionStopped
     if isinstance(exc, ExecutionStopped):
         raise exc
+    import json
+    if isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError, httpx.DecodingError)):
+        return SearchProviderError(provider, 'Invalid search response.', error_type='upstream_parse_error')
+    if isinstance(exc, TimeoutError):
+        return SearchProviderError(provider, 'Search deadline exceeded.', error_type='deadline_exceeded')
+    if isinstance(exc, ValueError) and str(exc) in {'required_proxy_unavailable','manual_proxy_invalid','unknown_proxy_mode'}:
+        return SearchProviderError(provider, 'Proxy route unavailable.', error_type='proxy_configuration_error')
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
-        kind = {401:'authentication_required',403:'access_forbidden',404:'not_found',429:'rate_limited',451:'legal_restriction'}.get(status, 'upstream_error' if status >= 500 else 'http_error')
+        kind = http_failure_type(status) or 'http_error'
         return SearchProviderError(provider, f'HTTP {status}', error_type=kind,
             status_code=status, retry_after=exc.response.headers.get('retry-after', ''))
     if isinstance(exc, PermissionError):
@@ -575,8 +599,7 @@ class DdgsSearchProvider(BaseSearchProvider):
                                                   error_type=page, status_code=status)
                     self.empty_confirmed = page == 'empty_results'
                 if status != 200:
-                    kind = {202:'upstream_pending', 403:'access_forbidden', 429:'rate_limited',
-                            451:'legal_restriction'}.get(status, 'upstream_error' if status >= 500 else 'upstream_http_error')
+                    kind = http_failure_type(status) or 'upstream_http_error'
                     raise SearchProviderError('ddgs', f'{backend} returned HTTP {status}; no automatic retry.',
                                               error_type=kind, status_code=status)
                 return response.text

@@ -40,22 +40,25 @@ def proxy_scope(mode, *, local_port=None):
 
 def _preferences():
     keys = {'KR_PROXY_MODE','KR_PROXY_PROFILES','KR_PROXY_URL','KR_PROXY_REQUIRED_HOSTS'}
-    settings = {k:os.environ.get(k,'') for k in keys}
+    keys.update(PROXY_ENV_KEYS)
+    keys.add('NO_PROXY')
+    settings = {k:os.environ.get(k) or os.environ.get(k.lower(), '') for k in keys}
     path = os.environ.get('KR_RUNTIME_ENV_PATH') or os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))),'.env')
     if os.path.isfile(path):
         with open(path,encoding='utf-8-sig') as source:
             for line in source:
                 key, _, value = line.partition('=')
-                if key.strip() in keys:
-                    settings[key.strip()] = value.strip().strip('"').strip("'")
+                if key.strip().upper() in keys:
+                    settings[key.strip().upper()] = value.strip().strip('"').strip("'")
     return settings
 
 
 def _mode(settings=None):
     if isinstance(_override.get(), ProxyConfig):
         return 'temporary'
-    configured = _override.get() or (settings or _preferences())['KR_PROXY_MODE'].strip()
-    return configured or ('legacy' if any(os.getenv(k) or os.getenv(k.lower()) for k in PROXY_ENV_KEYS) else 'system')
+    settings = settings or _preferences()
+    configured = _override.get() or settings['KR_PROXY_MODE'].strip()
+    return configured or ('legacy' if any(settings[k] for k in PROXY_ENV_KEYS) else 'system')
 
 
 def _windows_settings():
@@ -165,9 +168,9 @@ def get_runtime_proxy(url: str = '') -> ProxyConfig:
         scheme = urlsplit(url).scheme
         keys = (scheme.upper()+'_PROXY','ALL_PROXY') if scheme in ('http','https') else PROXY_ENV_KEYS
         for key in keys:
-            value = os.getenv(key) or os.getenv(key.lower())
+            value = settings[key]
             if value and value.strip():
-                return ProxyConfig(key,value.strip(),_read_no_proxy())
+                return ProxyConfig(key,value.strip(),settings['NO_PROXY'])
     elif mode != 'system':
         raise ValueError('unknown_proxy_mode')
     server, exceptions, pac, detect = _windows_settings()
@@ -196,10 +199,14 @@ def get_yt_dlp_proxy(url) -> Optional[str]:
 
 
 def proxy_health_summary() -> Dict[str, object]:
+    settings = _preferences()
+    mode = _mode(settings)
     config = get_runtime_proxy()
     with _health_lock:
         recent = list(_recent.values())[-8:]
-    return {**config.summary(), 'legacy_override':_mode()=='legacy', 'mode':_mode(), 'status':'ok', 'configuration_only':True,
+    return {**config.summary(), 'legacy_override':mode=='legacy', 'mode':mode,
+            'has_legacy':any(settings[k] for k in PROXY_ENV_KEYS),
+            'upgrade_prompt':mode=='legacy' and not settings['KR_PROXY_MODE'].strip(), 'status':'ok', 'configuration_only':True,
             'applies_to': ['routed_requests', 'new_owned_browser_contexts'],
             'daily_chrome': 'browser_managed', 'tunnel_egress': 'not_observed',
             'local_port':_local_port(config.url), 'connectivity':'not_probed', 'recent_requests':recent}
@@ -278,20 +285,51 @@ def httpx_options(url, *, adapter='httpx'):
     return {'proxy': proxy, 'trust_env': False}
 
 
+def transport_phase(exc):
+    """Return only a cause category, never endpoints or upstream exception text."""
+    import socket
+    import ssl
+    import httpx
+    if isinstance(exc, httpx.TimeoutException):
+        return 'timeout'
+    if isinstance(exc, httpx.ProxyError):
+        return 'proxy_error'
+    cause = exc
+    for _ in range(6):
+        if not cause:
+            break
+        if isinstance(cause, ssl.SSLError):
+            return 'tls_error'
+        if isinstance(cause, socket.gaierror):
+            return 'dns_error'
+        if isinstance(cause, ConnectionRefusedError):
+            return 'connection_refused'
+        cause = cause.__cause__ or cause.__context__
+    return type(exc).__name__
+
+
 def check_connection(target):
     import httpx
-    hosts = {'openalex':'api.openalex.org','v2ex':'www.v2ex.com','github':'api.github.com'}
+    hosts = {'openalex':'api.openalex.org', 'v2ex':'www.v2ex.com', 'github':'api.github.com',
+             'anysearch':'api.anysearch.com', 'tavily':'api.tavily.com'}
+    if target not in hosts:
+        raise ValueError('unknown_network_target')
     url = 'https://' + hosts[target] + '/'
     proxy, decision = _route(url, required=target=='github')
+    base = {**decision, 'scope':'https_reachable_only', 'business_verified':False, 'automatic_retry':False}
     try:
         with httpx.Client(proxy=proxy, trust_env=False, timeout=8, follow_redirects=False) as client:
             result = client.head(url)
     except httpx.TransportError as exc:
-        _observe(decision,type(exc).__name__)
-        return {**decision,'status':'failed','phase':type(exc).__name__,'automatic_retry':False}
-    _observe(decision,'http_response',result.status_code)
-    return {**decision,'status':'ok','phase':'http_response','http_status':result.status_code,
-            'scope':'https_reachable_only','business_verified':False}
+        phase = transport_phase(exc)
+        _observe(decision, phase)
+        return {**base, 'status':'failed', 'phase':phase, 'https_reachable':False}
+    code = result.status_code
+    from runtime.page_access_state import http_failure_type
+    phase = http_failure_type(code) or ('redirect' if code >= 300 else 'http_response')
+    _observe(decision, phase, code)
+    return {**base, 'status':'ok' if phase == 'http_response' else 'http_response',
+            'phase':phase, 'http_status':code, 'https_reachable':True}
 
 
 def _observe(decision, phase, status=None):
