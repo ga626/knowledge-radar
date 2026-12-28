@@ -6,6 +6,7 @@ import re
 from typing import Any, Dict, List
 
 import httpx
+from runtime.proxy_config import httpx_options
 
 from .models import AcademicSearchRequest, AcademicWork, normalize_doi
 
@@ -40,7 +41,7 @@ class EuropePmcProvider:
             "resultType": "core",
         }
         try:
-            with httpx.Client(timeout=self.timeout, headers={"User-Agent": "KnowledgeRadar/academic-europepmc"}) as client:
+            with httpx.Client(**httpx_options(self.endpoint, adapter="europepmc"), timeout=self.timeout, headers={"User-Agent": "KnowledgeRadar/academic-europepmc"}) as client:
                 response = client.get(self.endpoint, params=params)
                 response.raise_for_status()
                 data = response.json()

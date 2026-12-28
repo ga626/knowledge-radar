@@ -435,3 +435,17 @@ def test_slow_discovery_preserves_explicit_fulltext_shortcut_but_only_submits(mo
     assert submitted[0]['timeout_s']==600
     assert result['items'][0]['raw']['fulltext_task']['task_id']=='independent-fulltext'
     assert result['metadata']['fulltext_resolution']['resolved_count']==0
+
+def test_openalex_doi_is_exact_and_rejects_another_work(monkeypatch):
+    from academic_providers.openalex import OpenAlexProvider
+    client=httpx.Client
+    seen=[]
+    def respond(req):
+        seen.append(req.url)
+        assert 'search' not in req.url.params and req.url.path.endswith('/https://doi.org/10.1234/'+('right' if len(seen)==1 else 'another'))
+        return httpx.Response(200,json={'doi':'10.1234/right' if len(seen)==1 else '10.1234/wrong','display_name':'Paper'})
+    monkeypatch.setattr(httpx,'Client',lambda **kw:client(transport=httpx.MockTransport(respond),**kw))
+    request=AcademicSearchRequest('https://doi.org/10.1234/RIGHT')
+    assert OpenAlexProvider().search(request)[0].doi=='10.1234/right'
+    bad=OpenAlexProvider().search(AcademicSearchRequest('10.1234/another'))
+    assert not bad and bad.diagnostics[0]['type']=='identity_mismatch'

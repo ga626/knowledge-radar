@@ -215,9 +215,7 @@ def acquire_media_ref(ref: MediaRef):
             if parsed.hostname in {'www.bilibili.com', 'bilibili.com'} and 'p' in parse_qs(parsed.query):
                 # yt-dlp按URL的p选择CID；playlist_items=1会覆盖此选择。
                 options.pop('playlist_items', None)
-            proxy = get_yt_dlp_proxy()
-            if proxy:
-                options['proxy'] = proxy
+            options['proxy'] = get_yt_dlp_proxy(ref.uri) or ''
             # 站点专用公开请求头由适配器提供，绝不搬Cookie或启动浏览器。
             options['http_headers'] = {k: v for k, v in ref.metadata.get('headers', {}).items()
                                        if k.lower() in {'referer', 'origin', 'user-agent'}}

@@ -41,7 +41,7 @@ def test_elapsed_login_wait_stays_pending_and_status_queries_are_read_only(monke
         assert not gate["allowed"]
         assert gate["reason"] == "pending_manual_interaction"
         assert gate["manual_action_required"]
-        assert s.interaction_status() == "waiting"
+        assert s.interaction_status() == "expired"  # 提示过期，人工锁仍由上面三项断言保护
     assert s.state_path().read_bytes() == before
 
 

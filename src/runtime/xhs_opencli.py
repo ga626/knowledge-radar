@@ -178,7 +178,7 @@ def cancel_login():
         _save(state_dir() / "login.json", pending)
     return {"status": "cancelled", "browser_closed": False, "owned_tab_cleanup": "native_idle_timeout"}
 
-def latch(reason):
+def latch(reason, operation_id=""):
     from runtime.file_write_lock import file_write_lock
     with file_write_lock(state_dir() / "risk"):
         previous = _json(state_dir() / "stop.json")
@@ -189,7 +189,7 @@ def latch(reason):
         if previous.get("reason") == reason and _stop_gate():
             return
         seconds = 60
-        _save(state_dir() / "stop.json", {"reason": reason, "at": now,
+        _save(state_dir() / "stop.json", {"reason": reason, "at": now, "operation_id":operation_id or uuid.uuid4().hex,
             "retry_at": now + seconds, "unknown_outcome": reason in UNKNOWN_CODES,
             "context_id": setting("KR_XHS_OPENCLI_CONTEXT_ID")})
 
@@ -208,10 +208,10 @@ def _stop_gate():
     return {"code": "RATE_LIMITED" if state.get("reason") == "RATE_LIMITED" else "platform_cooldown",
             "retry_after_s": until-time.time()}
 
-def _failure(code, *, executed=True, data=None):
+def _failure(code, *, executed=True, data=None, operation_id=""):
     restricted = code in RISK_CODES
     if executed and (restricted or code == "RATE_LIMITED" or code in UNKNOWN_CODES):
-        latch(code)
+        latch(code, operation_id)
     if executed and (restricted or code == "AUTH_REQUIRED"):
         _observe_account("needs_verification" if restricted else "needs_login", code)
     kind = ("request_outcome_unknown" if code in UNKNOWN_CODES else "rate_limited" if code == "RATE_LIMITED" else
@@ -220,6 +220,7 @@ def _failure(code, *, executed=True, data=None):
         "platform": "小红书", "error": {"error": code, "type": kind, "retryable": False},
         "failure_type": kind, "manual_action_required": code == "AUTH_REQUIRED",
         "request_executed": executed, "data": data or {},
+        **({"operation_id":operation_id} if operation_id else {}),
         "next_action": "inspect_original_request_receipt_do_not_replay" if code in UNKNOWN_CODES else
             "wait_for_cooldown_then_new_bounded_attempt" if code in {"RATE_LIMITED", "platform_cooldown"} else "inspect_platform_state",
         "metadata": {"transport": "opencli", "fallback_used": False}}
@@ -283,17 +284,17 @@ def _run(operation, **kwargs):
             input=json.dumps(payload, ensure_ascii=False), capture_output=True,
             encoding="utf-8", timeout=150, cwd=str(root))
     except subprocess.TimeoutExpired:
-        return observed(_failure("opencli_caller_timeout"))
+        return observed(_failure("opencli_caller_timeout",operation_id=run_id))
     except OSError:
         return observed(_failure("opencli_process_unavailable", executed=False))
     try:
         result = json.loads(response.stdout)
     except (ValueError, TypeError):
-        return observed(_failure("opencli_invalid_output"))
+        return observed(_failure("opencli_invalid_output",operation_id=run_id))
     if not result.get("ok"):
         diagnostic = result.get('diagnostic')
         runner_metadata = result.get('metadata') or {}
-        result = _failure(str(result.get("code") or "opencli_failed"), data=result.get("data"), executed=bool(result.get("request_executed")))
+        result = _failure(str(result.get("code") or "opencli_failed"), data=result.get("data"), operation_id=run_id, executed=bool(result.get("request_executed")))
         for key in ('browser_timings', 'cleanup_warnings', 'work_session', 'work_page_closed',
                     'retained_for_interaction', 'retention_max_s', 'automatic_retry', 'run_id', 'window_observation', 'connection_observation', 'attention', 'presentation'):
             if key in runner_metadata:
@@ -318,6 +319,13 @@ def invoke(operation, **kwargs):
         return {**_failure(gate["code"], executed=False), "retry_after_s": gate["retry_after_s"]}
     if operation in {"search", "detail"} and _json(state_dir() / "login.json"):
         state = interaction_state()
+        pending = _json(state_dir() / "login.json")
+        if state in {"waiting","expired"} and not pending.get('cancelled') and pending.get('interaction_id'):
+            verified=complete_login()
+            if verified.get('status')=='completed':
+                state='ready'
+            elif verified.get('failure_type')!='login_required':
+                return verified
         if state != "ready":
             return _failure("AUTH_REQUIRED", executed=False)
     if operation == "inventory":
@@ -374,19 +382,28 @@ def _request_login_once():
         return response
     if response.get("data", {}).get("authenticated_ui"):
         return complete_login()
-    pending = {"expires_at": time.time()+300, "context": browser().context_id,
+    pending = {"expires_at": time.time()+300, "context": browser().context_id, "interaction_id":uuid.uuid4().hex,
         "instruction": "请在已打开的小红书页面扫码；完成后确认登录并继续任务。"}
     _save(state_dir() / "login.json", pending)
     return {"status": "waiting_for_user", **pending}
 
 def complete_login():
     # 仅显式人工确认可解除风控锁；探针不执行导航，不绕验证。
+    pending = _json(state_dir() / "login.json")
+    if _stop_gate().get('code')=='COMMAND_RESULT_UNKNOWN':
+        return _failure('COMMAND_RESULT_UNKNOWN',executed=False)
+    if pending.get('cancelled'):
+        return _failure('manual_interaction_cancelled',executed=False)
+    if pending.get('context') and pending['context'] != browser().context_id:
+        return _failure('browser_generation_changed', executed=False)
+    before_stop = _json(state_dir()/"stop.json")
     response = invoke("resume")
     if not response.get("ok"):
         return response
     if not response.get("data", {}).get("authenticated_ui"):
         return _failure("auth_state_unknown", executed=False)
-    pending = _json(state_dir() / "login.json")
+    if _json(state_dir()/"login.json") != pending:
+        return _failure('interaction_changed_during_probe', executed=False)
     if pending.get("context") and pending["context"] != browser().context_id:
         return _failure("browser_generation_changed", executed=False)
     if (response.get('metadata') or {}).get('work_page_closed') is not True:
@@ -394,10 +411,17 @@ def complete_login():
         # 不自动轮询，也不清掉等待记录后伪称收口。
         return {**_failure('manual_window_cleanup_unconfirmed',executed=False),
                 'authenticated':True, 'metadata':response.get('metadata',{})}
-    _save(state_dir() / "auth.json", {"revision": time.time()})
-    _observe_account("auth_verified")
-    for name in ("stop.json", "login.json"):
-        (state_dir() / name).unlink(missing_ok=True)
+    from runtime.file_write_lock import file_write_lock
+    with file_write_lock(state_dir()/'risk'):
+        stop = _json(state_dir()/'stop.json')
+        if stop.get('unknown_outcome') or stop.get('reason') in UNKNOWN_CODES:
+            return _failure('COMMAND_RESULT_UNKNOWN',executed=False)
+        if before_stop != stop or _json(state_dir()/'login.json') != pending:
+            return _failure('interaction_changed_during_probe',executed=False)
+        _save(state_dir() / "auth.json", {"revision": time.time()})
+        _observe_account("auth_verified")
+        for name in ('stop.json','login.json'):
+            (state_dir()/name).unlink(missing_ok=True)
     return {"status": "completed", "authenticated": True, "resumable": True}
 
 def interaction_state():
@@ -411,9 +435,6 @@ def interaction_state():
         return "blocked"
     if pending.get("expires_at", 0) <= time.time():
         return "expired"
-    response = invoke("session_probe")
-    if response.get("ok") and response.get("data", {}).get("authenticated_ui"):
-        return "ready" if complete_login().get("authenticated") else "blocked"
     return "waiting"
 
 def _recover_or_fallback(response, operation, *, task_id="", **payload):
@@ -954,3 +975,33 @@ def _enhance_detail(request, data, checkpoint, previous, timings, started):
         data['status'] = 'partial'
     checkpoint.write(data)
     return data
+
+
+def reconcile_outcome(*,operation_id='',resolution=''):
+    """OpenCLI has no result replay endpoint. Only an exact explicit abandonment is supported."""
+    from runtime.file_write_lock import file_write_lock
+    path=state_dir()/'stop.json'
+    history=state_dir()/'operation_resolutions.json'
+    with file_write_lock(state_dir()/'risk'):
+        record=_json(path)
+        decisions=_json(history)
+        uncertain=record.get('unknown_outcome') or record.get('reason') in UNKNOWN_CODES
+        original=record.get('operation_id') if uncertain else decisions.get('latest')
+        if uncertain and not original:
+            original='legacy-'+hashlib.sha256(json.dumps(record,sort_keys=True).encode()).hexdigest()
+        key=operation_id or original
+        response={'operation_id':key,'automatic_replay':False,'status':'conflict'}
+        if not key:
+            return {**response,'status':'none' if not resolution else 'conflict'}
+        if key in decisions.get('resolved',{}) and resolution in {'','abandon'} and not (uncertain and key==original):
+            return {**response,'status':'resolved','resolution':'abandon','next_action':'none'}
+        if key!=original or not uncertain or resolution and (resolution!='abandon' or operation_id!=key):
+            return response
+        if not resolution:
+            return {**response,'status':'unknown','reason':'original_receipt_unavailable',
+                    'next_action':'explicitly_abandon_if_no_original_result_can_be_recovered'}
+        decisions.setdefault('resolved',{})[key]=time.time()
+        decisions['latest']=key
+        _save(history,decisions)
+        path.unlink(missing_ok=True)
+        return {**response,'status':'resolved','resolution':'abandon','next_action':'none'}

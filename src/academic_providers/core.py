@@ -7,6 +7,7 @@ import re
 from typing import Any, Dict, Iterable, List
 
 import httpx
+from runtime.proxy_config import httpx_options
 
 from .models import AcademicSearchRequest, AcademicWork, normalize_doi
 from .quota import consume_quota, quota_status
@@ -67,7 +68,7 @@ class CoreProvider:
         headers = {"Authorization": f"Bearer {self.api_key}", "User-Agent": "KnowledgeRadar/academic-core"}
         params = {"q": request.query, "limit": limit}
         try:
-            with httpx.Client(timeout=self.timeout, headers=headers, follow_redirects=True) as client:
+            with httpx.Client(**httpx_options(self.endpoint, adapter="core"), timeout=self.timeout, headers=headers, follow_redirects=True) as client:
                 response = client.get(self.endpoint, params=params)
                 self.last_rate_limit_headers = _rate_limit_headers(response.headers)
                 if response.status_code in {401, 403}:

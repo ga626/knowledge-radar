@@ -52,7 +52,7 @@ def connection_config():
         "state_root": state}
 
 
-def invoke_page(*, session, operation, expression="", url="", wait_selector="", login_expression="", idle_timeout_s=None,
+def invoke_page(*, session, operation, request_id=None, expression="", url="", wait_selector="", login_expression="", idle_timeout_s=None,
                 capture_pattern="", network_expression="", wait_text="", steps=None, manual_wait=False,
                 passive_manual_login=False, isolated_work=False, capture_region_field=''):
     from runtime.browser_channel import BorrowedBrowser, browser_site_key, _HELD_SITES
@@ -95,11 +95,12 @@ def invoke_page(*, session, operation, expression="", url="", wait_selector="", 
             "isolatedWork": isolated_work}
         payload['captureRegionField'] = capture_region_field
         # Reuse the same execution context's outer site lease; other tasks still contend.
-        run_id = 'kr-' + uuid.uuid4().hex
+        run_id = 'kr-' + (request_id or uuid.uuid4().hex)
         payload['runId'] = run_id
         from runtime.browser_sessions import observe_borrowed_call
         from runtime.tool_trace import current_tool_trace
         def observed(result):
+            result["request_id"] = run_id[3:]
             return observe_borrowed_call(result, platform=browser_site_key(session).removeprefix('daily-chrome:'),
                 context_id=config['context_id'], session=session, run_id=run_id, operation=operation,
                 task_id=current_tool_trace().get('research_task_id', ''))

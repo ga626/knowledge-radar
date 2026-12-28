@@ -222,3 +222,36 @@ def _write_updates(path, updates):
         if os.path.exists(temporary):
             os.unlink(temporary)
     return sorted(updates)
+
+
+def select_network(mode, *, name=None, address=None, path=None):
+    """Explicit local CLI only. Never edit system or legacy proxy variables."""
+    from runtime.file_write_lock import file_write_lock
+    from runtime.search_configuration import read_env
+    from urllib.parse import urlsplit
+    path = path or runtime_env_path()
+    with file_write_lock(path):
+        settings = read_env(path)
+        updates = {}
+        if name is not None:
+            profiles = json.loads(settings.get('KR_PROXY_PROFILES') or '{}')
+            if not isinstance(profiles, dict):
+                raise ValueError('proxy_profiles_invalid')
+            if not re.fullmatch(r'[\w.-]{1,40}',name):
+                raise ValueError('proxy_name_invalid')
+            if address is not None:
+                endpoint = urlsplit(address)
+                if (any(c.isspace() for c in address) or endpoint.scheme not in {'http','https'} or
+                        endpoint.username is not None or not endpoint.hostname or not endpoint.port or
+                        endpoint.path not in ('','/') or endpoint.query or endpoint.fragment):
+                    raise ValueError('proxy_endpoint_required_not_subscription')
+                profiles[name] = address
+                updates['KR_PROXY_PROFILES'] = json.dumps(profiles,ensure_ascii=False,separators=(',',':'))
+            if name not in profiles:
+                raise ValueError('proxy_profile_missing')
+            mode = 'profile:'+name
+        elif mode not in {'system','off','legacy'}:
+            raise ValueError('proxy_mode_invalid')
+        updates['KR_PROXY_MODE'] = mode
+        _write_updates(path, updates)
+        return {'status':'ok','mode':mode,'scope':'new_requests','connectivity':'not_probed'}

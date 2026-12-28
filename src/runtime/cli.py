@@ -79,6 +79,15 @@ def parser():
     root = ArgumentParser(prog='knowledgeradar', description=__doc__)
     sub = root.add_subparsers(dest='command')
     sub.add_parser('mcp', help='启动薄MCP连接器，执行由唯一内核托管')
+    network = sub.add_parser('network', help='当前 KR 的网络设置，不更改 Windows 或浏览器')
+    modes = network.add_subparsers(dest='action', required=True)
+    for mode in ('status','system','off','legacy'):
+        modes.add_parser(mode)
+    profile = modes.add_parser('profile', help='首次指定名称和代理入口，以后只填名称')
+    profile.add_argument('name')
+    profile.add_argument('address',nargs='?')
+    check = modes.add_parser('check',help='仅检查所选公开站点的 HTTPS 连通性')
+    check.add_argument('target',choices=('openalex','v2ex','github'))
     capabilities = sub.add_parser('capabilities', help='读取同源生成合同，不启动或探测来源')
     capabilities.add_argument('--tool', default='')
     runtime = sub.add_parser('runtime', help='显式启动或只读诊断唯一执行内核')
@@ -121,6 +130,16 @@ def parser():
 def execute(args, client):
     if getattr(args, 'output', None) and Path(args.output).exists():
         raise FileExistsError('output_exists_preserve_user_file')
+    if args.command == 'network':
+        from runtime.env_loader import load_runtime_env
+        load_runtime_env()
+        from runtime.proxy_config import proxy_health_summary, check_connection
+        from onboarding.configuration import select_network
+        if args.action == 'status':
+            return proxy_health_summary()
+        if args.action == 'check':
+            return check_connection(args.target)
+        return select_network(args.action, name=getattr(args,'name',None), address=getattr(args,'address',None))
     if args.command == 'capabilities':
         path = Path(__file__).resolve().parents[2] / 'config/codex-product/tool-contracts.json'
         data = _json_file(path)

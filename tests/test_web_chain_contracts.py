@@ -30,15 +30,15 @@ def isolated_configuration(monkeypatch, tmp_path):
 
 
 def test_pinned_ddgs_default_is_supported_and_preserves_real_upstream(monkeypatch):
-    from ddgs.ddgs import DDGS
+    from ddgs.engines import ENGINES
     from search_providers.providers import DdgsSearchProvider
     calls=[]
-    def search(self, category, query, **kw):
-        calls.append((category, query, kw))
+    def search(self, query, **kw):
+        calls.append((self.name, query, kw))
         return [{'title':'说明','href':'https://example.org/a','body':'正文线索'}]
-    monkeypatch.setattr(DDGS,'_search_sync',search)
+    monkeypatch.setattr(ENGINES['text']['duckduckgo'],'search',search)
     rows=DdgsSearchProvider().search(WebSearchRequest('说明',language='zh'))
-    assert calls[0][2]['backend']=='duckduckgo' and calls[0][2]['region']=='cn-zh'
+    assert calls[0][0]=='duckduckgo' and calls[0][2]['region']=='cn-zh'
     assert rows[0].raw['discovery_backend']=='duckduckgo' and rows[0].raw['upstream_engine']=='bing'
     from search_providers.providers import SearchProviderError
     with pytest.raises(SearchProviderError):

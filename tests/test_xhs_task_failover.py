@@ -40,3 +40,16 @@ def test_chrome_manager_xhs_entrypoints_delegate_without_cdp(monkeypatch):
     assert cm.request_browser_interaction("xhs","login")["status"]=="waiting_for_user"
     assert cm.complete_browser_interaction("xhs")["status"]=="completed"
     assert cm.probe_browser_auth("xhs")["ok"]
+
+
+def test_status_is_read_only_and_login_never_discards_an_unknown_request(monkeypatch):
+    oc._save(oc.state_dir()/'login.json',{'expires_at':oc.time.time()+90,'context':'daily'})
+    monkeypatch.setattr(oc,'invoke',lambda *a,**kw:pytest.fail('no browser action'))
+    assert oc.interaction_state()=='waiting'
+    oc.latch('opencli_caller_timeout','operation-1')
+    assert oc.complete_login()['failure_type']=='request_outcome_unknown'
+    assert oc.reconcile_outcome()['operation_id']=='operation-1'
+    assert oc.reconcile_outcome(operation_id='another',resolution='abandon')['status']=='conflict'
+    assert oc.reconcile_outcome(operation_id='operation-1',resolution='abandon')['status']=='resolved'
+    assert oc.reconcile_outcome()['status']=='resolved'
+    assert oc.interaction_state()=='waiting'

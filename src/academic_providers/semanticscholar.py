@@ -11,6 +11,7 @@ from email.utils import parsedate_to_datetime
 from typing import Any, Dict, List
 
 import httpx
+from runtime.proxy_config import httpx_options
 
 from .models import AcademicSearchRequest, AcademicWork, normalize_doi
 from .chinese_open_access import OpenAccessResults
@@ -87,8 +88,7 @@ class SemanticScholarProvider:
         headers = {"User-Agent": "KnowledgeRadar/academic-pilot"}
         if self.api_key:
             headers["x-api-key"] = self.api_key
-        from runtime.proxy_config import get_httpx_proxy
-        with httpx.Client(timeout=self.timeout, headers=headers, proxy=get_httpx_proxy(), trust_env=False) as client:
+        with httpx.Client(**httpx_options(self.endpoint, adapter="semanticscholar"), timeout=self.timeout, headers=headers) as client:
             for attempt in range(self.retries + 1):
                 try:
                     self._reserve()

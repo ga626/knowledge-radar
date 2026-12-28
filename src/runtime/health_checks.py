@@ -18,7 +18,7 @@ from capabilities import build_tool_surface
 
 from .dependency_preflight import dependency_preflight_summary
 from .health_layers import PlatformLayerSpec, build_platform_health_layers, layer
-from .proxy_config import proxy_health_summary
+from .proxy_config import proxy_health_summary, httpx_options
 from .project_state import project_governance_manifest
 from .status_schema import (
     aggregate_validation_status,
@@ -234,6 +234,7 @@ class HealthCheckService:
         try:
             resp = httpx.get(
                 "https://api.bilibili.com/x/web-interface/nav",
+                **httpx_options('https://api.bilibili.com/x/web-interface/nav',adapter='bilibili-health'),
                 headers=self.deps.bili_headers,
                 timeout=5,
             )
@@ -251,9 +252,9 @@ class HealthCheckService:
         try:
             summary = proxy_health_summary()
             if summary.get("configured"):
-                summary["detail"] = f"运行时代理已配置，来源={summary.get('source')}"
+                summary["detail"] = f"代理来源={summary.get('source')}，本地端口={summary.get('local_port')}；配置不代表连通"
             else:
-                summary["detail"] = "运行时代理未配置，将使用直连或各库默认 trust_env 行为"
+                summary["detail"] = "未指定固定代理，按当前模式处理；未探测网站连通性"
             return summary
         except Exception as e:
             return {"status": "degraded", "detail": f"代理配置检查失败: {e}", "retryable": True}

@@ -87,7 +87,7 @@ def _run_gh(args, *, timeout=20, max_bytes=4 * 1024 * 1024, auth_env=None):
     from runtime.proxy_config import httpx_options
     route = httpx_options('https://api.github.com', adapter='gh-child')
     # 仅本次子进程继承同一路线；不改全局环境/gh账号或代理配置。
-    for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'):
+    for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'NO_PROXY','no_proxy'):
         env.pop(key, None)
     if route['proxy']:
         env['HTTPS_PROXY'] = route['proxy']

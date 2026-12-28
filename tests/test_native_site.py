@@ -88,3 +88,36 @@ def test_expired_receipt_requires_exact_explicit_decision_no_replay(tmp_path, mo
     result = site.reconcile_outcome(operation_id='prior',resolution='abandon')
     assert result['status']=='resolved' and result['automatic_replay'] is False
     assert site.admission()['allowed']
+
+def test_missing_driver_id_is_unique_and_resolution_survives_lookup(tmp_path,monkeypatch):
+    from runtime.native_site import NativeSite
+    site=NativeSite('boss','boss','','',bool)
+    monkeypatch.setattr(site,'state_path',lambda:tmp_path/'interaction.json')
+    class Driver:
+        def request(self,*a,**kw):return {'ok':False,'code':'opencli_caller_timeout','request_executed':True}
+    monkeypatch.setattr(site,'bridge',Driver)
+    first=site.invoke('search')['operation_id']
+    assert first and first!='legacy-unidentified'
+    assert site.reconcile_outcome(operation_id=first,resolution='abandon')['status']=='resolved'
+    assert site.reconcile_outcome()['status']=='resolved'
+    assert site.invoke('search')['operation_id']!=first
+    assert site.reconcile_outcome(operation_id=first)['status']=='resolved'
+    assert not site.admission()['allowed']
+
+
+def test_expired_handoff_and_cleanup_retry_only(tmp_path,monkeypatch):
+    from runtime.native_site import NativeSite
+    site=NativeSite('maimai','maimai','','',bool)
+    path=tmp_path/'interaction.json'
+    path.write_text('{"expires_at":1}')
+    monkeypatch.setattr(site,'state_path',lambda:path)
+    assert site.interaction_status()=='expired'
+    calls=[]
+    def invoke(op,**kw):
+        calls.append(op)
+        return {'ok':True,'data':{'auth':True,'work_page_closed':len(calls)>2}}
+    monkeypatch.setattr(site,'invoke',invoke)
+    assert site.complete_login()['failure_type']=='manual_hold_release_failed'
+    assert site.state()['cleanup_intent']['status']=='pending'
+    assert site.complete_login()['status']=='ok'
+    assert calls==['auth_verify','release_login','release_login']

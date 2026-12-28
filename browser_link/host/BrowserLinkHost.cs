@@ -65,17 +65,39 @@ internal static class BrowserLinkHost
         using (var hash = SHA256.Create()) return Path.Combine(Path.GetDirectoryName(StateFile), "receipts",
             BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(ProfileId + ":" + id))).Replace("-", "") + ".json");
     }
+    private static string IndexPath(string path) { return Path.Combine(Path.GetDirectoryName(path), "index", Path.GetFileName(path)); }
+    private static Dictionary<string, object> Unavailable(string reason)
+    { return new Dictionary<string, object> { { "status", "unknown" }, { "reason", reason } }; }
     private static void SaveReceipt(string id, string status, Dictionary<string, object> result)
     {
         var record = new Dictionary<string, object> { { "status", status }, { "request_id", id },
             { "generation", Generation }, { "profile_id", ProfileId }, { "at", DateTimeOffset.UtcNow.ToUnixTimeSeconds() } };
         if (result != null) record["result"] = result;
         lock (StateLock) {
-            AtomicJson(ReceiptPath(id), record);
+            string path = ReceiptPath(id);
+            // Retain identity separately; eviction never makes an old ID reusable.
+            var index = new Dictionary<string, object>(record);
+            index.Remove("result");
+            AtomicJson(IndexPath(path), index);
+            AtomicJson(path, record);
             var files = new DirectoryInfo(Path.GetDirectoryName(ReceiptPath(id))).GetFiles("*.json");
             if (files.Length > 256) {
                 Array.Sort(files, (a, b) => a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc));
-                for (int i = 0; i < files.Length - 256; i++) files[i].Delete();
+                int excess = files.Length - 256;
+                foreach (var file in files) {
+                    if (excess <= 0) break;
+                    // Legacy, incomplete, oversized or damaged records must not be evicted as successes.
+                    string marker = IndexPath(file.FullName);
+                    if (!File.Exists(marker)) continue;
+                    Dictionary<string, object> metadata;
+                    try {
+                        if (new FileInfo(marker).Length > 4096) continue;
+                        metadata = Serializer().DeserializeObject(File.ReadAllText(marker)) as Dictionary<string, object>;
+                    } catch (Exception) { continue; }
+                    if (Text(metadata,"profile_id")!=ProfileId || ReceiptPath(Text(metadata,"request_id"))!=file.FullName) continue;
+                    if (Text(metadata, "status") != "recorded" || Pending.ContainsKey(Text(metadata, "request_id"))) continue;
+                    file.Delete(); excess--;
+                }
             }
         }
     }
@@ -83,12 +105,18 @@ internal static class BrowserLinkHost
     {
         string path = ReceiptPath(id);
         lock (StateLock) {
+            bool onlyIndex = !File.Exists(path);
+            if (onlyIndex) path = IndexPath(path);
             if (!File.Exists(path)) return null;
             try {
-                if (new FileInfo(path).Length > 1024 * 1024) return null;
+                if (new FileInfo(path).Length > 1024 * 1024) return Unavailable("receipt_too_large");
                 var record = Serializer().DeserializeObject(File.ReadAllText(path)) as Dictionary<string, object>;
-                return Text(record, "profile_id") == ProfileId && Text(record, "request_id") == id ? record : null;
-            } catch (Exception ex) { Console.Error.WriteLine("receipt: " + ex.GetType().Name); return null; }
+                if (record == null) return Unavailable("receipt_corrupt");
+                if (Text(record, "profile_id") != ProfileId || Text(record, "request_id") != id) return Unavailable("receipt_identity_mismatch");
+                if (onlyIndex && Text(record,"status")=="recorded") return Unavailable("receipt_body_expired");
+                if (Text(record,"status")=="recorded" && (!record.ContainsKey("result") || !(record["result"] is Dictionary<string,object>))) return Unavailable("receipt_corrupt");
+                return record;
+            } catch (Exception ex) { Console.Error.WriteLine("receipt: " + ex.GetType().Name); return Unavailable("receipt_corrupt"); }
         }
     }
     private static void Send(object value)
@@ -164,6 +192,14 @@ internal static class BrowserLinkHost
             var first = ReadMessage(); if (first == null || Text(first, "type") != "hello" || !Hello(first)) return;
             while (true) {
                 var message = ReadMessage(); if (message == null) break;
+                if (Text(message,"type")=="started" && Text(message,"generation")==Generation) {
+                    string id = Text(message,"request_id"); PendingRequest current;
+                    if (Pending.TryGetValue(id,out current) && current.Platform==Text(message,"platform")) lock(current) {
+                        if (current.Result==null) try { SaveReceipt(id,"content_started",null); }
+                        catch (Exception ex) { Console.Error.WriteLine("started: " + ex.GetType().Name); }
+                    }
+                    continue;
+                }
                 if (Text(message, "type") != "result" || Text(message, "generation") != Generation) continue;
                 PendingRequest p; if (Pending.TryGetValue(Text(message, "request_id"), out p) && Text(message, "platform") == p.Platform) p.Finish(message);
             }
@@ -171,7 +207,9 @@ internal static class BrowserLinkHost
         finally {
             Connected = false; WriteState();
             foreach (var pair in Pending) pair.Value.Finish(Failure("browser_disconnected", pair.Key, true));
-            Thread.Sleep(150); try { Listener.Stop(); } catch { }
+            // EOF may follow the last content reply immediately. Let HTTP handlers finish writing it.
+            SpinWait.SpinUntil(() => Pending.IsEmpty, 2000);
+            try { Listener.Stop(); } catch { }
         }
     }
     private static Dictionary<string, object> ReadBody(HttpListenerContext context)
@@ -198,6 +236,7 @@ internal static class BrowserLinkHost
             if (context.Request.HttpMethod != "POST") { context.Response.StatusCode = 405; context.Response.Close(); return; }
             if (path == "/receipt") {
                 var body = ReadBody(context); string id = Text(body, "request_id");
+                if (!Regex.IsMatch(id, @"\A[A-Za-z0-9_.:-]{1,128}\z")) { Reply(context,400,Failure("invalid_request_id","",false)); return; }
                 PendingRequest active; Dictionary<string, object> completed;
                 if (Receipts.TryGetValue(id, out completed)) Reply(context, 200, new Dictionary<string, object> { { "ok", true }, { "status", "recorded" }, { "request_id", id }, { "generation", Generation }, { "result", completed } });
                 else {
@@ -207,7 +246,8 @@ internal static class BrowserLinkHost
                         Reply(context, 200, persisted);
                     } else Reply(context, 200, new Dictionary<string, object> { { "ok", true },
                         { "status", Pending.TryGetValue(id, out active) ? "pending" : "unknown" },
-                        { "reason", persisted == null ? "receipt_missing_or_expired" : "host_interrupted_after_dispatch" },
+                        { "reason", persisted == null ? "receipt_missing" : Text(persisted,"reason") != "" ? Text(persisted,"reason") :
+                           Text(persisted,"status")=="registered" ? "dispatch_not_confirmed" : "host_interrupted_after_dispatch" },
                         { "request_id", id }, { "generation", Generation }, { "automatic_replay", false } });
                 }
                 return;
@@ -216,7 +256,13 @@ internal static class BrowserLinkHost
             if (path == "/resume") { lock (AdmissionLock) { Draining = false; Send(new Dictionary<string, object> { { "type", "resume" } }); Reply(context, 200, new Dictionary<string, object> { { "ok", true } }); } return; }
             if (path == "/shutdown") {
                 if (!Draining || Pending.Count != 0) { Reply(context, 409, Failure("channel_not_drained", "", false)); return; }
-                Reply(context, 200, new Dictionary<string, object> { { "ok", true } }); Connected = false; WriteState(); Listener.Stop(); return;
+                // Complete a non-persistent response before stopping HTTP.sys; otherwise Stop
+                // can reset the pooled client connection before it receives the final receipt.
+                context.Response.KeepAlive = false;
+                Connected = false;
+                WriteState();
+                Reply(context, 200, new Dictionary<string, object> { { "ok", true } });
+                Listener.Stop(); return;
             }
             if (path == "/cancel" || path == "/cancel_task") {
                 var body = ReadBody(context); string id = Text(body, "request_id"), task = Text(body, "task_id"); int count = 0;
@@ -238,11 +284,12 @@ internal static class BrowserLinkHost
                 long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), removed;
                 foreach (var pair in Seen) if (now - pair.Value > 600) { Seen.TryRemove(pair.Key, out removed); Dictionary<string, object> expired; Receipts.TryRemove(pair.Key, out expired); }
                 foreach (var pair in CancelledTasks) if (now - pair.Value > 600) CancelledTasks.TryRemove(pair.Key, out removed);
-                if (requestId == "" || Seen.ContainsKey(requestId) || LoadReceipt(requestId) != null) { Reply(context, 409, Failure("duplicate_request", requestId, false)); return; }
+                if (!Regex.IsMatch(requestId, @"\A[A-Za-z0-9_.:-]{1,128}\z")) { Reply(context,400,Failure("invalid_request_id","",false)); return; }
+                if (Seen.ContainsKey(requestId) || LoadReceipt(requestId) != null) { Reply(context, 409, Failure("duplicate_request", requestId, false)); return; }
                 if (Pending.Count >= 2) { Reply(context, 409, Failure("browser_busy", requestId, false)); return; }
                 foreach (var pair in Pending) if (pair.Value.Platform == platform) { Reply(context, 409, Failure("browser_busy", requestId, false)); return; }
                 if (request.TaskId != "" && CancelledTasks.ContainsKey(request.TaskId)) { Reply(context, 409, Failure("cancelled", requestId, false)); return; }
-                try { SaveReceipt(requestId, "dispatched", null); } // 首次发送前必须持久化。
+                try { SaveReceipt(requestId, "registered", null); } // 首次发送前必须持久化。
                 catch (Exception ex) { Console.Error.WriteLine("receipt-before-send: " + ex.GetType().Name); Reply(context, 503, Failure("receipt_persistence_failed", requestId, false)); return; }
                 Seen[requestId] = now; Pending[requestId] = request;
             }
@@ -250,7 +297,10 @@ internal static class BrowserLinkHost
                 int timeout = 20000, parsed; if (Int32.TryParse(Text(command, "timeout_ms"), out parsed)) timeout = Math.Max(1, Math.Min(20000, parsed));
                 lock (request) {
                     if (request.TaskId != "" && CancelledTasks.ContainsKey(request.TaskId)) request.Finish(Failure("cancelled", requestId, false));
-                    if (request.Result == null) Send(new Dictionary<string, object> { { "type", "command" }, { "request_id", requestId }, { "platform", platform }, { "operation", operation }, { "payload", payload }, { "generation", Generation }, { "timeout_ms", timeout } });
+                    if (request.Result == null) {
+                        Send(new Dictionary<string, object> { { "type", "command" }, { "request_id", requestId }, { "platform", platform }, { "operation", operation }, { "payload", payload }, { "generation", Generation }, { "timeout_ms", timeout } });
+                        // Only an extension acknowledgment proves delivery; do not infer it from a pipe write.
+                    }
                 }
                 if (!request.Done.Wait(timeout + 300)) Cancel(requestId, "native_command_timeout");
                 var result = request.Result ?? Failure("native_command_timeout", requestId, true);

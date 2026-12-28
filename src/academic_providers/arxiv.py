@@ -7,6 +7,7 @@ from typing import Any, Dict, List
 from xml.etree import ElementTree
 
 import httpx
+from runtime.proxy_config import httpx_options
 
 from .models import AcademicSearchRequest, AcademicWork, normalize_doi
 
@@ -37,7 +38,7 @@ class ArxivProvider:
         offset = int(request.options.get('source_offset', 0))
         params = {'id_list':identifier, 'max_results':limit} if identifier else {
             'search_query':f'all:{request.query}', 'start':offset, 'max_results':limit}
-        with httpx.Client(timeout=self.timeout, headers={"User-Agent": "KnowledgeRadar/academic-pilot"}) as client:
+        with httpx.Client(**httpx_options(self.endpoint, adapter="arxiv"), timeout=self.timeout, headers={"User-Agent": "KnowledgeRadar/academic-pilot"}) as client:
             for attempt in range(self.retries + 1):
                 try:
                     from .rate_limit import wait_interval, cooperative_wait

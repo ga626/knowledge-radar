@@ -290,7 +290,7 @@ def fetch_youtube_transcript(video_id: str, preferred_languages: Optional[List[s
 
     with TranscriptSession() as session:
         session.trust_env = False
-        proxy = get_httpx_proxy()
+        proxy = get_httpx_proxy('https://www.youtube.com/')
         if proxy:
             session.proxies.update({"http": proxy, "https": proxy})
         try:
@@ -353,7 +353,7 @@ def _youtube_get(resource: str, params: Dict) -> Dict:
     url = f"{YOUTUBE_API_BASE}/{resource}"
     params = dict(params)
     api_key = str(params.pop("key", "") or "")
-    proxy = get_httpx_proxy()
+    proxy = get_httpx_proxy(url)
     timeout_s = float(os.environ.get("KR_YOUTUBE_API_TIMEOUT_S", "20"))
     retries = max(0, int(os.environ.get("KR_YOUTUBE_API_RETRIES", "2")))
     last_exc: Exception | None = None
@@ -403,7 +403,7 @@ def _youtube_get_once(url: str, params: Dict, *, api_key: str, timeout_s: float,
     timeout = httpx.Timeout(timeout_s, connect=min(timeout_s, 3.0), read=timeout_s, write=min(timeout_s, 3.0), pool=min(timeout_s, 3.0))
     headers = {"X-Goog-Api-Key": api_key} if api_key else {}
     # 已选择的出口失败就报告该出口的错误；不得偷偷换直连重放请求。
-    with httpx.Client(timeout=timeout, proxy=proxy, trust_env=True, headers=headers) as client:
+    with httpx.Client(timeout=timeout, proxy=proxy, trust_env=False, headers=headers) as client:
         resp = client.get(url, params=params)
     if resp.status_code >= 400:
         try:

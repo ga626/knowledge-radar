@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import os
+from urllib.parse import quote
+from .relevance import exact_doi_query
+from .chinese_open_access import OpenAccessResults
 from typing import Any, Dict, List
 
 import httpx
+from runtime.proxy_config import httpx_options
 
 from .models import AcademicSearchRequest, AcademicWork, normalize_doi
 
@@ -48,23 +52,37 @@ class OpenAlexProvider:
         if cursor:
             params.pop('page', None)
             params['cursor'] = cursor
+        doi = exact_doi_query(request.query)
+        endpoint = self.endpoint
+        if doi:
+            if cursor or request.options.get('source_offset'):
+                return OpenAccessResults([], [])
+            endpoint = self.endpoint.rstrip('/') + '/https://doi.org/' + quote(doi, safe='/')
+            params = {'select':params['select']}
         mailto = request.options.get("mailto")
         if mailto:
             params["mailto"] = mailto
         if self.api_key:
             params["api_key"] = self.api_key
         try:
-            with httpx.Client(timeout=self.timeout, headers={"User-Agent": "KnowledgeRadar/academic-pilot"}) as client:
+            with httpx.Client(**httpx_options(endpoint, adapter="openalex"), timeout=self.timeout, headers={"User-Agent": "KnowledgeRadar/academic-pilot"}) as client:
                 from runtime.paid_execution import paid_send
                 import json
                 safe_params = {k: v for k, v in params.items() if k != "api_key"}
+                if doi:
+                    safe_params['doi'] = doi
                 with paid_send("openalex", safe_params, bound=len(json.dumps(safe_params).encode("utf-8")), endpoint=self.endpoint, authenticated=bool(self.api_key)):
-                    response = client.get(self.endpoint, params=params)
+                    response = client.get(endpoint, params=params)
+                if doi and response.status_code==404:
+                    return OpenAccessResults([], [{'type':'identifier_not_found','http_status':404,'retryable':False}])
                 response.raise_for_status()
                 data = response.json()
         except Exception as exc:
-            raise OpenAlexError(str(exc)) from exc
-        from .chinese_open_access import OpenAccessResults
+            raise OpenAlexError(type(exc).__name__) from exc
+        if doi:
+            if not isinstance(data,dict) or normalize_doi(data.get('doi'))!=doi:
+                return OpenAccessResults([], [{'type':'identity_mismatch','retryable':False}])
+            return OpenAccessResults([self._work_from_openalex(data)], [])
         rows = OpenAccessResults([self._work_from_openalex(item) for item in data.get('results') or [] if isinstance(item, dict)], [])
         following = (data.get('meta') or {}).get('next_cursor')
         rows.continuation = {'source_cursor':following} if following else (

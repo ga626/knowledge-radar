@@ -49,7 +49,8 @@ def _download_asr_model(role, root):
     archive = root.parent / (role['model'] + '.tar.bz2')
     expected = role['weight_revision'].removeprefix('sha256:')
     if not archive.is_file() or file_sha(archive) != expected:
-        with httpx.Client(timeout=120, follow_redirects=True) as client:
+        from runtime.proxy_config import http_client
+        with http_client(timeout=120, follow_redirects=True) as client:
             _download_file(client, role['weight_source'], archive, expected)
     required = role['model_files']
     with tarfile.open(archive, 'r:bz2') as bundle:

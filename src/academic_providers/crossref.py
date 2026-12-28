@@ -7,6 +7,7 @@ from urllib.parse import quote
 from dataclasses import replace
 
 import httpx
+from runtime.proxy_config import httpx_options
 
 from .models import AcademicSearchRequest, AcademicWork, normalize_doi
 from .relevance import exact_doi_query
@@ -35,7 +36,7 @@ class CrossrefProvider:
         if mailto:
             params["mailto"] = mailto
         try:
-            with httpx.Client(timeout=self.timeout, headers={"User-Agent": "KnowledgeRadar/academic-pilot"}) as client:
+            with httpx.Client(**httpx_options(self.endpoint, adapter="crossref"), timeout=self.timeout, headers={"User-Agent": "KnowledgeRadar/academic-pilot"}) as client:
                 response = client.get(self.endpoint + ("/" + quote(doi, safe="/") if doi else ""), params=params)
                 if doi and response.status_code == 404:
                     # DOI注册机构不同不等于DOI不存在；仅精确读取公开DataCite元数据。

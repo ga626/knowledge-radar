@@ -263,7 +263,7 @@ def test_youtube_http_cursor_rejection_is_classified_before_retry(monkeypatch):
             calls.append(url)
             return httpx.Response(400, json={'error':{'errors':[{'reason':'invalidPageToken'}]}})
     monkeypatch.setattr(youtube.httpx, 'Client', Client)
-    monkeypatch.setattr(youtube, 'get_httpx_proxy', lambda:None)
+    monkeypatch.setattr(youtube, 'get_httpx_proxy', lambda url:None)
     monkeypatch.setattr(youtube, 'youtube_api_key', lambda:'fixture')
     result=youtube.search_youtube('question', page_token='expired')
     assert result['error']['type']=='invalid_page_token'

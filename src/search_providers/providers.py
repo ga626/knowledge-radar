@@ -452,7 +452,6 @@ class DdgsSearchProvider(BaseSearchProvider):
         check_search_send()
         if not self.available():
             raise SearchProviderError(self.name, 'DDGS component is missing', error_type='component_missing')
-        from ddgs.ddgs import DDGS
         from ddgs.engines import ENGINES
         backend = str(request.options.get('ddgs_backend') or config_value('DDGS_BACKENDS', 'duckduckgo'))
         allowed = set(ENGINES.get('text', {}))
@@ -460,35 +459,38 @@ class DdgsSearchProvider(BaseSearchProvider):
             raise SearchProviderError(self.name, 'Choose one supported backend: '+', '.join(sorted(allowed)), error_type='invalid_backend')
         region = str(request.options.get('region') or config_value('DDGS_REGION') or
                      {'zh':'cn-zh', 'zh-CN':'cn-zh', 'en':'us-en'}.get(request.language, 'wt-wt'))
-        from runtime.proxy_config import get_httpx_proxy
-        # One fixed engine means one worker already. Do not mutate the library's
-        # process-global DDGS.threads while other tasks might be searching.
+        from runtime.proxy_config import httpx_options
+        from dataclasses import asdict
         engine_request_status = []
         send_failures = []
-        from contextvars import copy_context
-        send_context = copy_context()
+        # Use one concrete engine. Do not patch library instances, workers or global state.
+        engine_type = ENGINES['text'][backend]
         try:
-            client = DDGS(proxy=get_httpx_proxy(), timeout=self.timeout)
-            # Per-instance observation: the pinned DDGS library discards every
-            # non-200 response in BaseSearchEngine.request. Preserve its status
-            # without a global monkeypatch or another request.
-            engine = client._get_engines('text', backend)[0]
-            request_http = engine.http_client.request
-            def observed_request(*args, **kwargs):
-                try:
-                    send_context.run(check_search_send)
-                except Exception as exc:
-                    send_failures.append(exc)
-                    raise
-                response = request_http(*args, **kwargs)
-                engine_request_status.append(response.status_code)
-                return response
-            engine.http_client.request = observed_request
-            rows = client.text(request.query,
-                backend=backend, region=region, max_results=_clean_limit(request.limit),
+            target = engine_type.search_url
+            route = httpx_options(target, adapter='ddgs')
+            class SingleEngine(engine_type):
+                def request(self, *args, **kwargs):
+                    try:
+                        check_search_send()
+                    except Exception as exc:
+                        send_failures.append(exc)
+                        raise
+                    response = self.http_client.request(*args, **kwargs)
+                    engine_request_status.append(response.status_code)
+                    if response.status_code != 200:
+                        raise ValueError('upstream_http_error')
+                    return response.text
+            engine = SingleEngine(proxy=route['proxy'], timeout=self.timeout)
+            check_search_send()
+            results = engine.search(request.query, region=region,
                 timelimit={'day':'d','week':'w','month':'m','year':'y'}.get(request.freshness))
+            if not results:
+                raise ValueError('upstream_no_usable_results')
+            rows = [x if isinstance(x,dict) else asdict(x) for x in results][:_clean_limit(request.limit)]
         except Exception as exc:
             from runtime.execution_context import ExecutionStopped
+            if isinstance(exc,PermissionError):
+                raise _request_error(self.name, exc) from exc
             if send_failures:
                 raise _request_error(self.name, send_failures[0]) from send_failures[0]
             if isinstance(exc, ExecutionStopped):

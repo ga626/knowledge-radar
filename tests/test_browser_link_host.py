@@ -354,3 +354,27 @@ def test_protocol_rejected_before_state_publication(executable,tmp_path):
         assert item.next()['code']=='protocol_mismatch';item.process.wait(timeout=3)
         assert not item.path.exists()
     finally:item.close()
+
+def test_large_corrupt_and_expired_body_never_allow_replay(peer):
+    import hashlib
+    root=peer.path.parent/'receipts'
+    index=root/'index'
+    index.mkdir(parents=True,exist_ok=True)
+    def path(key):return root/(hashlib.sha256((peer.profile+':'+key).encode()).hexdigest().upper()+'.json')
+    for key,body,reason in [('oversize',b' '*1048577,'receipt_too_large'),('broken',b'{','receipt_corrupt'),('wrong',b'{}','receipt_identity_mismatch')]:
+        path(key).write_bytes(body)
+        assert peer.http('receipt',{'request_id':key}).json()['reason']==reason
+        assert peer.command(key).json()['code']=='duplicate_request'
+    for i in range(260):
+        key=f'previous-{i}'
+        entry={'profile_id':peer.profile,'request_id':key,'status':'recorded'}
+        path(key).write_text(json.dumps({**entry,'result':{'ok':True}}))
+        (index/path(key).name).write_text(json.dumps(entry))
+    with ThreadPoolExecutor() as pool:
+        future=pool.submit(peer.command,'new')
+        peer.result(peer.next())
+        assert future.result().json()['ok']
+    removed=next(f'previous-{i}' for i in range(260) if not path(f'previous-{i}').exists())
+    assert peer.http('receipt',{'request_id':removed}).json()['reason']=='receipt_body_expired'
+    assert peer.command(removed).json()['code']=='duplicate_request'
+    assert peer.messages.empty()

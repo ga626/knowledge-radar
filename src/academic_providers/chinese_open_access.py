@@ -70,10 +70,10 @@ def _fetch_diagnostic(exc):
 
 def public_json_search(provider, request, fetch_records, make_work):
     """Run a verified public search API; missing schema is never a zero hit."""
-    from runtime.proxy_config import get_httpx_proxy
+    from runtime.proxy_config import httpx_options
     try:
         with httpx.Client(timeout=provider.timeout_s, follow_redirects=True, headers=DEFAULT_HEADERS,
-                          proxy=get_httpx_proxy(), trust_env=False) as client:
+                          **httpx_options(provider.config.homepage,adapter='academic-json')) as client:
             records = fetch_records(client)
         if not isinstance(records, list):
             return OpenAccessResults([], [{'type': 'search_response_unparsed', 'retryable': False,
@@ -156,9 +156,9 @@ class ChineseOpenAccessProvider:
         seen = set()
         diagnostics = []
         completed = 0
-        from runtime.proxy_config import get_httpx_proxy
+        from runtime.proxy_config import httpx_options
         with httpx.Client(timeout=self.timeout_s, follow_redirects=True, headers=DEFAULT_HEADERS,
-                          proxy=get_httpx_proxy(), trust_env=False) as client:
+                          **httpx_options(self.config.homepage,adapter='academic-html')) as client:
             for url in list(self.search_urls(request))[: self.max_pages]:
                 try:
                     collected = self._collect_from_url(client, url, request, seen, limit)

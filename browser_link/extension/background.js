@@ -7,7 +7,7 @@ let ownershipReady=Promise.resolve(), persistWrite=Promise.resolve();
 const HOST='com.knowledgeradar.browser_link';
 const SITES=globalThis.KRSiteRoutes;
 const OPS=new Set(['search','detail','comments','transcript','login','attention','probe','auth_verify','release','release_login']);
-const BUILD_ID='link-capabilities-20261118-1';
+const BUILD_ID='link-session-20261228-1';
 // Session-only, bounded diagnostics: no page text, query, account or credentials.
 let diagnosticEvents=[],diagnosticWrite=Promise.resolve();
 function record(p,stage,{code='',host=''}={}) {
@@ -93,26 +93,28 @@ async function persist(){
   const snapshot=[...owned].map(([site,item])=>[site,{...item}]);
   persistWrite=persistWrite.catch(()=>{}).then(async()=>{
     await chrome.storage.session.set({ownedTabs:snapshot});
-    await chrome.storage.local.set({ownedWorkTabs:snapshot});
+
   });
   await persistWrite;
 }
 async function ownedTab(item) {
   const tab=await chrome.tabs.get(item.id);
-  if(!item.marker || tab.windowId!==item.windowId || tab.groupId!==item.groupId)return null;
-  const group=await chrome.tabGroups.get(item.groupId);
-  return group.title===item.marker ? tab : null;
+  if(!item.lease || item.build!==BUILD_ID || tab.windowId!==item.windowId || tab.pinned || tab.groupId>=0)return null;
+  if(tab.pendingUrl && tab.pendingUrl!==item.url)return null;
+  return tab;
 }
 async function release(platform,force=false,reason='idle_cleanup',requestOwnsLock=false) {
   const item=owned.get(platform);
   if(!item)return {work_page_closed:true,cleanup_reason:'no_owned_page'};
   if(locks.has(platform) && !requestOwnsLock)return {work_page_closed:false,cleanup_reason:'page_in_use'};
   try {
-    const tab=await ownedTab(item);if(!tab){owned.delete(platform);await persist();
+    const tab=await ownedTab(item);
+    if(owned.get(platform)!==item || (!requestOwnsLock && locks.has(platform)))return {work_page_closed:false,cleanup_reason:'ownership_changed'};
+    if(!tab){owned.delete(platform);await persist();
       return {work_page_closed:false,ownership_relinquished:true,cleanup_reason:'ownership_not_proven'};}
     if((item.manual || item.retained || item.observed) && !force)return {work_page_closed:false,cleanup_reason:'interaction_retained'};
     // URL equality plus session ownership: never close a user-navigated tab.
-    if(tab.url===item.url || tab.url==='about:blank'){
+    if(tab.url===item.url && owned.get(platform)===item){
       record({platform,tabId:item.id},'tab_close_requested',{code:reason});
       await chrome.tabs.remove(item.id);
     }else{
@@ -198,7 +200,7 @@ async function tabFor(p,existingOnly=false) {
   if(item){
     try{
       const tab=await ownedTab(item);
-      if(tab && tab.url===item.url && target(p.platform,tab.url)){
+      if(tab && owned.get(p.platform)===item && tab.url===item.url && target(p.platform,tab.url)){
         // The subsequent content observation decides whether an old handoff is resolved.
         record({...p,tabId:tab.id},'tab_reused');return tab;
       }
@@ -214,11 +216,7 @@ async function tabFor(p,existingOnly=false) {
     ...(observed?{focused:true}:{state:'minimized'})});
   const tab=window.tabs?.[0];
   if(!tab)throw Error('work_window_empty');
-  const marker='KR · '+crypto.randomUUID();
-  let groupId;
   try {
-    groupId=await chrome.tabs.group({tabIds:tab.id,createProperties:{windowId:window.id}});
-    await chrome.tabGroups.update(groupId,{title:marker,color:'grey'});
     // 自有空白页先静音再导航，不能等站点开始播放后才补救。
     await chrome.tabs.update(tab.id,{muted:true});
   } catch(error) {
@@ -227,8 +225,8 @@ async function tabFor(p,existingOnly=false) {
     throw error;
   }
   record({...p,tabId:tab.id},'tab_created');
-  item={id:tab.id,windowId:window.id,groupId,marker,url:'about:blank',lastUsed:Date.now(),manual:false,observed,retainUntil:observed?Date.now()+300000:0};owned.set(p.platform,item);await persist();
-  if(item.observed)await chrome.windows.update(tab.windowId,{state:'normal',focused:true});
+  item={id:tab.id,windowId:window.id,lease:crypto.randomUUID(),build:BUILD_ID,url:'about:blank',lastUsed:Date.now(),manual:false,observed,retainUntil:observed?Date.now()+300000:0};owned.set(p.platform,item);await persist();
+
   if(pending.get(p.id)!==p){void release(p.platform);return null;}
   return tab;
 }
@@ -253,12 +251,16 @@ async function execute(message,port) {
   p.timer=setTimeout(()=>finish(p,false,{},'native_command_timeout'),p.timeout);
   try {
     if(['release','release_login'].includes(p.operation)){
-      const item=owned.get(platform);if(item)item.manual=false;
+      const item=owned.get(platform);if(item && p.payload.preserve_interaction!==true)item.manual=false;
       const cleanup=await release(platform,p.payload.preserve_interaction!==true,'explicit_release',true);
       finish(p,true,{...cleanup,interaction_retained:owned.has(platform)});return;
     }
-    const passive=['probe','attention','auth_verify'].includes(p.operation);
-    const tab=await tabFor(p,passive);
+    let passive=['probe','attention','auth_verify'].includes(p.operation);
+    let tab=await tabFor(p,passive);
+    if(!tab && pending.get(id)===p && p.operation==='auth_verify' && p.payload.allow_verification_page===true && platform==='maimai'){
+      passive=false;
+      tab=await tabFor(p,false);
+    }
     if(pending.get(id)!==p)return;
     if(!tab)return finish(p,false,{},'work_tab_unavailable');
     p.tabId=tab.id;
@@ -331,6 +333,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
       if(p.documentId && sender.documentId && p.documentId!==sender.documentId)return;
       p.documentId=sender.documentId || p.documentId;
       p.lastStage='content_started';record(p,p.lastStage);
+      post(p.port,{type:'started',request_id:p.id,generation:p.generation,platform:p.platform});
     }
   }
   if(message?.kind==='content-progress'){
@@ -355,11 +358,31 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
     } else done();
   }
 });
+function relinquish(id){
+  for(const [site,item] of owned)if(item.id===id){
+    owned.delete(site);void persist();
+    for(const p of [...pending.values()])if(p.tabId===id)finish(p,false,{},p.dispatched?'COMMAND_RESULT_UNKNOWN':'user_took_work_window');
+  }
+}
+chrome.tabs.onDetached?.addListener(relinquish);
+chrome.tabs.onReplaced?.addListener((added,removed)=>relinquish(removed));
 chrome.tabs.onUpdated.addListener((id,change,tab)=>{
+  for(const [site,item] of owned)if(item.id===id){
+    if(change.pinned || change.groupId>=0 || (tab.windowId!=null && tab.windowId!==item.windowId)){relinquish(id);break;}
+    if(change.url && change.url!==item.url){
+      const callback=site==='maimai' && (item.manual || item.autoAttention?.manual) &&
+        target(site,change.url) && new URL(change.url).pathname==='/community/home/recommended' && !item.returned;
+      if(callback){item.url=change.url;item.returned=true;void persist();}
+      else if(!locks.has(site) || !target(site,change.url))relinquish(id);
+    }
+  }
   for(const p of pending.values())if(p.tabId===id && change.status){
     let host='';try{host=new URL(tab.url).hostname;}catch{}
     record(p,change.status==='complete'?'navigation_complete':'navigation_loading',{host});
-    if(change.status==='loading' && p.dispatched)finish(p,false,{},'COMMAND_RESULT_UNKNOWN');
+    if(change.status==='loading' && p.dispatched){
+      if(p.operation==='login' && owned.get(p.platform)?.returned)finish(p,true,{manual_wait:true});
+      else finish(p,false,{},'COMMAND_RESULT_UNKNOWN');
+    }
   }
 });
 chrome.windows.onFocusChanged.addListener(id=>{
@@ -393,8 +416,8 @@ chrome.runtime.onInstalled.addListener(()=>void connect());
 chrome.runtime.onStartup.addListener(()=>void connect());
 ownershipReady=(async()=>{
   const session=await chrome.storage.session.get('ownedTabs');
-  const journal=await chrome.storage.local.get('ownedWorkTabs');
-  for(const [platform,item] of session.ownedTabs || journal.ownedWorkTabs || [])if(SITES[platform]){
+  await chrome.storage.local.remove?.('ownedWorkTabs');
+  for(const [platform,item] of session.ownedTabs || [])if(SITES[platform]){
     try{if(await ownedTab(item))owned.set(platform,item);}catch{}
   }
   const history=await chrome.storage.session.get('browserDiagnostics');

@@ -59,7 +59,8 @@ def route_env(monkeypatch):
     from runtime import proxy_config as pc
     for key in ('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY'):
         monkeypatch.delenv(key,raising=False);monkeypatch.delenv(key.lower(),raising=False)
-    monkeypatch.setattr(pc,'_read_windows_user_proxy',lambda:'http://127.0.0.1:7897')
+    monkeypatch.delenv('KR_PROXY_MODE',raising=False)
+    monkeypatch.setattr(pc,'_windows_settings',lambda:('http://127.0.0.1:7897','','',False))
     return pc
 
 
@@ -119,3 +120,143 @@ def test_handoff_failed_proxy_does_not_retry_direct(route_env,monkeypatch):
     with route_env.http_client() as client,pytest.raises(httpx.ConnectError):
         client.get('https://example.org')
     assert calls==['http://127.0.0.1:7897']
+
+def test_dynamic_proxy_reused_client_and_system_exclusions(monkeypatch):
+    import httpx
+    from runtime import proxy_config as pc
+    monkeypatch.setenv('KR_PROXY_MODE','system')
+    monkeypatch.setenv('HTTPS_PROXY','http://localhost:8888')
+    state=['http=127.0.0.1:8010;https=127.0.0.1:8020','*.internal;<local>',None,False]
+    monkeypatch.setattr(pc,'_windows_settings',lambda:tuple(state))
+    class Transport(httpx.BaseTransport):
+        def __init__(self,**kwargs): self.address=kwargs['proxy']
+        def handle_request(self,request):return httpx.Response(200,text=self.address or 'system')
+    monkeypatch.setattr(httpx,'HTTPTransport',Transport)
+    with pc.http_client() as c:
+        assert c.get('http://example.org').text=='http://127.0.0.1:8010'
+        assert c.get('https://example.org').text=='http://127.0.0.1:8020'
+        assert c.get('https://a.internal').text=='system'
+        state[0]='localhost:8030'
+        assert c.get('https://example.org').text=='http://localhost:8030'
+        state[0]=''
+        assert c.get('https://example.org').text=='system'
+        state[2]='https://pac.example/config'
+        monkeypatch.setattr(pc,'_auto_proxy',lambda *args:('localhost:8050',''))
+        assert c.get('https://example.org').text=='http://localhost:8050'
+        with pc.proxy_scope('off'):
+            assert c.get('https://example.org').text=='system'
+        assert c.get('https://example.org').text=='http://localhost:8050'
+
+def test_hot_switch_profiles_does_not_leak_or_fall_back(tmp_path,monkeypatch):
+    from runtime import proxy_config as pc
+    path=tmp_path/'runtime.env'
+    monkeypatch.setenv('KR_RUNTIME_ENV_PATH',str(path))
+    monkeypatch.setenv('HTTPS_PROXY','http://localhost:1111')
+    monkeypatch.setattr(pc,'_windows_settings',lambda:('localhost:2222','','',False))
+    path.write_text('KR_PROXY_MODE=system')
+    target='https://example.org'
+    assert pc.get_httpx_proxy(target)=='http://localhost:2222'
+    path.write_text('KR_PROXY_MODE=profile:work\nKR_PROXY_PROFILES={"work":"http://user:secret@localhost:3333"}')
+    assert pc.proxy_decision(target)['local_port']==3333
+    assert 'secret' not in str(pc.proxy_health_summary())
+    path.write_text('KR_PROXY_MODE=profile:missing')
+    with pytest.raises(ValueError,match='manual_proxy_invalid'):pc.get_httpx_proxy(target)
+    path.write_text('KR_PROXY_MODE=off\nKR_PROXY_REQUIRED_HOSTS=example.org')
+    with pytest.raises(ValueError,match='required_proxy_unavailable'):pc.get_httpx_proxy(target)
+    assert pc.get_httpx_proxy('http://127.0.0.1:18882') is None
+
+
+def test_network_cli_explicit_mode_preserves_legacy_and_ignores_subscriptions(tmp_path,monkeypatch):
+    from runtime import cli, proxy_config as pc
+    path=tmp_path/'runtime.env'
+    monkeypatch.setenv('KR_RUNTIME_ENV_PATH',str(path))
+    path.write_text('HTTPS_PROXY=http://localhost:8888\n# keep this\n',encoding='utf8')
+    def run(*args):return cli.execute(cli.parser().parse_args(['network',*args]),None)
+    for key in ('KR_PROXY_MODE','HTTPS_PROXY','HTTP_PROXY','ALL_PROXY'):
+        monkeypatch.setenv(key, '')
+    status = run('status')
+    assert status['mode']=='legacy' and status['local_port']==8888
+    assert run('profile','one','http://localhost:8001')['mode']=='profile:one'
+    assert pc.get_httpx_proxy('https://example.org')=='http://localhost:8001'
+    assert run('off')['mode']=='off'
+    assert pc.get_httpx_proxy('https://example.org') is None
+    assert run('profile','one')['mode']=='profile:one'
+    before=path.read_bytes()
+    with pytest.raises(ValueError):run('profile','wrong','https://example.org:443/subscription?key=value')
+    assert path.read_bytes()==before
+    path.write_text(path.read_text().replace('KR_PROXY_PROFILES=', 'KR_PROXY_PROFILES=broken'), encoding='utf8')
+    assert run('system')['mode']=='system'
+    assert run('status')['mode']=='system'
+    assert run('legacy')['mode']=='legacy'
+    assert run('status')['local_port']==8888
+    assert 'HTTPS_PROXY=http://localhost:8888' in path.read_text() and '# keep this' in path.read_text()
+
+def test_route_change_retires_only_finished_streams(monkeypatch):
+    import httpx
+    from runtime import proxy_config as pc
+    monkeypatch.setenv('KR_PROXY_MODE','manual')
+    monkeypatch.setenv('KR_PROXY_URL','http://localhost:8001')
+    closed=[]
+    class Transport(httpx.BaseTransport):
+        def __init__(self,**kw):self.address=kw['proxy']
+        def handle_request(self,request):return httpx.Response(200,stream=httpx.ByteStream(b'body'))
+        def close(self):closed.append(self.address)
+    monkeypatch.setattr(httpx,'HTTPTransport',Transport)
+    with pc.http_client() as c:
+        with c.stream('GET','https://example.org') as stream:
+            monkeypatch.setenv('KR_PROXY_URL','http://localhost:8002')
+            assert c.get('https://example.org').text=='body'
+            assert not closed
+            assert stream.read()==b'body'
+        assert closed==['http://localhost:8001']
+    assert closed==['http://localhost:8001','http://localhost:8002']
+
+
+def test_chromium_profile_switch_and_off_override_browser_default(tmp_path, monkeypatch):
+    from contextlib import ExitStack
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    from playwright.sync_api import sync_playwright
+    from generic_web.browser_runtime import launch_options
+    from onboarding.configuration import select_network
+    from runtime.proxy_config import get_runtime_proxy
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/plain')
+            self.end_headers()
+            self.wfile.write(self.server.label.encode())
+
+        def log_message(self, *args):
+            pass
+
+    monkeypatch.setenv('KR_RUNTIME_ENV_PATH', str(tmp_path / 'runtime.env'))
+    monkeypatch.setenv('NO_PROXY', '')
+    with ExitStack() as stack:
+        addresses = {}
+        for label in ('first', 'second', 'origin'):
+            listener = stack.enter_context(ThreadingHTTPServer(('127.0.0.1', 0), Handler))
+            listener.label = label
+            Thread(target=listener.serve_forever, args=(0.05,), daemon=True).start()
+            stack.callback(listener.shutdown)
+            addresses[label] = f'http://127.0.0.1:{listener.server_port}'
+        select_network('profile', name='first', address=addresses['first'])
+        options = launch_options()
+        options['args'] = [*options['args'], '--host-resolver-rules=MAP route.invalid 127.0.0.1']
+        pw = stack.enter_context(sync_playwright())
+        browser = pw.chromium.launch(**options)
+        stack.callback(browser.close)
+        url = addresses['origin'].replace('127.0.0.1', 'route.invalid')
+        for label in ('first', 'second', 'origin', 'first'):
+            if label == 'origin':
+                select_network('off')
+            else:
+                select_network('profile', name=label, address=addresses[label])
+            context = browser.new_context(proxy=get_runtime_proxy().playwright_proxy())
+            try:
+                page = context.new_page()
+                page.goto(url, timeout=5000)
+                assert page.inner_text('body') == label
+            finally:
+                context.close()

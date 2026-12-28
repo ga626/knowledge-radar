@@ -12,7 +12,7 @@ def test_common_video_download_preserves_headers_proxy_and_cache(monkeypatch,tmp
     monkeypatch.setattr(leases,'_COORDINATOR',coordinator)
     monkeypatch.setattr(resource_concurrency,'get_runtime_lease_coordinator',lambda:coordinator)
     monkeypatch.setattr('generic_web.url_policy.validate_detail_target',lambda *a:None)
-    monkeypatch.setattr(proxy_config,'get_yt_dlp_proxy',lambda:'http://127.0.0.1:7897')
+    monkeypatch.setattr(proxy_config,'get_yt_dlp_proxy',lambda url:'http://127.0.0.1:7897')
     captured={};calls=[]
     class Downloader:
         def __init__(self,options):captured.update(options)
@@ -40,7 +40,7 @@ def test_explicit_part_does_not_force_playlist_item_one(monkeypatch, tmp_path):
     monkeypatch.setattr(leases, '_COORDINATOR', coordinator)
     monkeypatch.setattr(resource_concurrency, 'get_runtime_lease_coordinator', lambda: coordinator)
     monkeypatch.setattr('generic_web.url_policy.validate_detail_target', lambda *a: None)
-    monkeypatch.setattr(proxy_config, 'get_yt_dlp_proxy', lambda: None)
+    monkeypatch.setattr(proxy_config, 'get_yt_dlp_proxy', lambda url: None)
     seen = []
     class Downloader:
         def __init__(self, options): self.options = options

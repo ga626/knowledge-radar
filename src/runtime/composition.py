@@ -2337,16 +2337,19 @@ def health_check(
     if normalized_mode.startswith(('reconcile_browser_operation:', 'resolve_browser_operation:')):
         parts = str(mode).strip().split(':')
         platform = parts[1].lower() if len(parts)>1 else ''
-        if platform not in {'zhihu','boss','liepin','maimai'}:
+        if platform not in {'zhihu','boss','liepin','maimai','xiaohongshu','xhs'}:
             return {'status':'invalid_request','failure_type':'unsupported_native_platform'}
         from collectors.platform import zhihu, boss, liepin, maimai
-        site = {'zhihu':zhihu,'boss':boss,'liepin':liepin,'maimai':maimai}[platform]._site()
+        if platform in {'xiaohongshu','xhs'}:
+            from runtime import xhs_opencli as site
+        else:
+            site = {'zhihu':zhihu,'boss':boss,'liepin':liepin,'maimai':maimai}[platform]._site()
         if normalized_mode.startswith('resolve_browser_operation:'):
             if len(parts)!=4:
                 return {'status':'invalid_request','failure_type':'resolution_and_original_operation_id_required'}
             interaction = site.reconcile_outcome(resolution=parts[2],operation_id=parts[3])
         else:
-            interaction = site.reconcile_outcome()
+            interaction = site.reconcile_outcome(operation_id=parts[2] if len(parts)==3 else "")
         return {'status':interaction.get('status','unknown'),'platform':platform,'interaction':interaction,'automatic_replay':False}
     if normalized_mode in {"probe_browser_auth:weread", "request_browser_interaction:weread:login", "release_browser_interaction:weread"}:
         from collectors.platform import weread
