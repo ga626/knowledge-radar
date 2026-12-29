@@ -215,6 +215,17 @@ def search(assets: EvidenceAssets, request: Search):
                    "match_reason":"literal_terms_and_title; excerpt_is_not_complete_source"}
             from kr_core.evidence_store import reading_windows
             spans = reading_windows(text, terms, size=320, limit=3)
+            # Scattered mentions can exhaust the budget before the actual phrase.
+            # Keep the first definition and a later qualification, then fill gaps.
+            if len(terms) > 1:
+                exact = reading_windows(text, [request.query.strip()], size=320, limit=2)
+                if exact:
+                    for left, right in spans:
+                        if len(exact) == 3:
+                            break
+                        if all(right <= a or left >= b for a, b in exact):
+                            exact.append((left, right))
+                    spans = exact
             if spans:
                 start,end = spans[0]
                 hit.update(start=start,end=end,excerpt=text[start:end],citation=f"kr:{row['version_id']}#chars={start}-{end}")

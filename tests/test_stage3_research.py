@@ -241,6 +241,19 @@ def test_or_short_chinese_and_multi_passage(tmp_path):
     assert read(Search(action='search',query='招聘 missing',match='any'),assets)['items']
 
 
+def test_complete_phrase_keeps_later_qualification_after_scattered_terms(tmp_path):
+    assets = EvidenceAssets(tmp_path/'assets')
+    text = ('logger reference. ' + 'a '*220 + 'logger options. ' + 'b '*220 +
+            'the root logger is defined here. ' + 'c '*220 + 'only the root logger needs configuration.')
+    assets.put('https://a.test/logging', text)
+    result = read(Search(action='search', query='root logger', match='any'), assets)
+    passages = result['items'][0]['passages']
+    assert any('only the root logger' in p['text'] for p in passages)
+    assert any('root logger is defined' in p['text'] for p in passages)
+    assert all(text[p['start']:p['end']] == p['text'] for p in passages)
+    assert len(passages) <= 3
+
+
 def test_stable_search_does_not_skip_after_withdrawal(tmp_path):
     assets=EvidenceAssets(tmp_path/'assets')
     refs=[assets.put(f'https://a.test/{i}','needle '+str(i)) for i in range(5)]
