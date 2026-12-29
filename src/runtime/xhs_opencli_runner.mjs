@@ -2,7 +2,7 @@
 import { pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import {repairFilterEvaluation,evaluateSearchNavigation,insertSearchQuery} from './xhs_search_filters.mjs';
+import {backgroundHarvest,repairFilterEvaluation,evaluateSearchNavigation,insertSearchQuery} from './xhs_search_filters.mjs';
 import {waitForBoundBrowser,presentOwnedPage,requireOfficialExtension,extensionSupported,attentionController,officialWindowController,ensureOwnedViewport,navigateOwnedPage} from './opencli_readiness.mjs';
 let input = '';
 for await (const chunk of process.stdin) input += chunk;
@@ -19,7 +19,7 @@ let stage = 'connect';
 const session = 'kr:xiaohongshu';
 const stop = code => { throw Object.assign(new Error(code), {code}); };
 const timings = {};
-let searchNavigation;
+let searchNavigation, searchLayout;
 const runnerStarted = performance.now();
 const measure = async (name, action) => {
   const started = performance.now();
@@ -143,6 +143,23 @@ try {
         const result = typeof expression==='string' && expression.includes('ambiguous_or_missing_search_button')
           ? await attention.withNativeInput(execute) : await execute();
         if (result?.navigation) searchNavigation = result.navigation;
+        if (result?.diag && Array.isArray(result.rows)) {
+          const checked = await backgroundHarvest(result, request.limit, searchNavigation, ids =>
+            evaluate(`(() => {
+              if (!document.hidden || location.origin !== 'https://www.xiaohongshu.com' ||
+                  !['/search_result','/search_result_ai'].includes(location.pathname)) return false;
+              const keyword = new URLSearchParams(location.search).get('keyword');
+              const query = ${JSON.stringify(request.keyword)};
+              if (keyword !== query && !(location.pathname === '/search_result_ai' && keyword === encodeURIComponent(query))) return false;
+              const links = [...document.querySelectorAll('section.note-item:not(.query-note-item) a[href]')];
+              return ${JSON.stringify(ids)}.every(id => links.some(a => a.origin === location.origin &&
+                (a.pathname === '/explore/'+id || a.pathname === '/search_result/'+id)));
+            })()`));
+          if (checked) {
+            searchLayout = checked.observation;
+            return checked.payload;
+          }
+        }
         return result;
       };
       data = await measure('search_s', () => command.func(page,{query:request.keyword,limit:request.limit,sort:'comprehensive',
@@ -328,6 +345,7 @@ try {
   }
 }
 output.metadata={...output.metadata,...(attention?{attention:attention.metadata()}:{}),work_page_closed:workClosed,work_session:session,
+  ...(searchLayout?{search_layout:searchLayout}:{}),
   ...(searchNavigation?{search_navigation:searchNavigation}:{}),
   retained_for_interaction:retainedForInteraction,
   ...(retainedForInteraction?{retention_max_s:request.idleTimeoutS ?? 120,automatic_retry:false}:{}),

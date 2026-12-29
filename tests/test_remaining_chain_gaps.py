@@ -122,7 +122,7 @@ def test_academic_empty_carries_reason(monkeypatch, body, expected):
         config = OpenAccessPlatformConfig(name='fixture', display_name='fixture', homepage='https://papers.example/')
         def search_urls(self, request):
             return ['https://papers.example/search?q=test']
-    monkeypatch.setattr('runtime.proxy_config.get_httpx_proxy', lambda: None)
+    monkeypatch.setattr('runtime.proxy_config.httpx_options', lambda *a, **kw: {'trust_env': False})
     original = httpx.Client
     transport = httpx.MockTransport(lambda request: httpx.Response(200, text=body, request=request))
     monkeypatch.setattr(httpx, 'Client', lambda **kw: original(transport=transport, **kw))
@@ -183,7 +183,7 @@ def test_academic_http200_error_pages_are_explicit(monkeypatch, body, expected):
     class Provider(ChineseOpenAccessProvider):
         name = 'fixture'
         config = OpenAccessPlatformConfig(name='fixture', display_name='fixture', homepage='https://papers.example/')
-    monkeypatch.setattr('runtime.proxy_config.get_httpx_proxy', lambda: None)
+    monkeypatch.setattr('runtime.proxy_config.httpx_options', lambda *a, **kw: {'trust_env': False})
     original = httpx.Client
     transport = httpx.MockTransport(lambda request: httpx.Response(200, text=body, request=request))
     monkeypatch.setattr(httpx, 'Client', lambda **kw: original(transport=transport, **kw))

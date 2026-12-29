@@ -163,3 +163,38 @@ await assert.rejects(()=>evaluateSearchNavigation(evaluate,async()=>{},expressio
     result = silent_subprocess_run([node, '--input-type=module'], input=script,
         capture_output=True, encoding='utf-8', timeout=10)
     assert result.returncode == 0, result.stderr
+
+
+def test_hidden_search_requires_enough_signed_results_from_current_page():
+    from runtime.process import silent_subprocess_run
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node runtime unavailable')
+    module = (Path(__file__).resolve().parents[1] / 'src/runtime/xhs_search_filters.mjs').as_uri()
+    script = r'''
+import assert from 'node:assert/strict';
+import {backgroundHarvest} from MODULE;
+const first='1'.repeat(24), second='2'.repeat(24);
+const row=id=>({url:`https://www.xiaohongshu.com/search_result/${id}?xsec_token=test`,title:'笔记'});
+const rows=[row(first),row(second)];
+const diag={securityBlock:false,cardCount:22,feedClientHeight:0,distinctCardTops:1,usable:2,stopReason:'target'};
+const nav={query_match:true,rendered:true,path:'/search_result_ai'};
+const check=async ({d={},r=rows,n={},live=true,limit=2}={})=>backgroundHarvest(
+  {rows:r,diag:{...diag,...d}},limit,{...nav,...n},async ids=>live && ids.join(',')===[first,second].join(','));
+const fixed=await check();
+assert.equal(fixed.payload.diag.feedClientHeight,null);
+assert.equal(fixed.observation.feedClientHeight,0);
+assert.equal(fixed.observation.distinctCardTops,1);
+assert.equal(fixed.payload.rows,rows);
+assert.ok(!JSON.stringify(fixed.observation).includes('xsec_token'));
+for(const input of [{d:{securityBlock:true}},{d:{securityBlock:undefined}},{d:{feedClientHeight:38}},
+ {d:{distinctCardTops:3}},{d:{stopReason:'budget'}},{n:{query_match:false}},{n:{rendered:false}},
+ {live:false},{limit:3},{r:[rows[0],rows[0]]},{r:[rows[0],{...rows[1],title:' '}]},
+ {r:[rows[0],{...rows[1],url:rows[1].url.split('?')[0]}]},
+ {r:[rows[0],{...rows[1],url:rows[1].url.replace('www.xiaohongshu.com','example.org')}]}]){
+ assert.equal(await check(input),null,JSON.stringify(input));
+}
+'''.replace('MODULE', json.dumps(module))
+    result = silent_subprocess_run([node, '--input-type=module'], input=script,
+        capture_output=True, encoding='utf-8', timeout=10)
+    assert result.returncode == 0, result.stderr

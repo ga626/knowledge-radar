@@ -103,3 +103,31 @@ export function repairSearchNavigationEvaluation(expression) {
       const searchRendered = document.querySelector('.search-layout__top > .filter, .filter.ai-chat-filter, section.note-item, section:has(a[href*="/search_result/"])');
       return { status: 'timeout', detail: location.pathname, ${diagnostic} };`);
 }
+
+// A minimized tab can have complete DOM rows without a paint. OpenCLI 2.0.2
+// accepts null when the visual height is not applicable; keep the actual
+// measurements separately. The upstream row, author and security checks still run.
+export async function backgroundHarvest(result, limit, navigation, verifyHiddenPage) {
+  const {diag,rows} = result ?? {};
+  if (diag?.securityBlock !== false || diag.feedClientHeight !== 0 || diag.distinctCardTops !== 1 ||
+      !(diag.cardCount > 1) || diag.stopReason !== 'target' || !Array.isArray(rows) ||
+      !Number.isSafeInteger(limit) || limit < 1 || !(diag.usable >= limit) ||
+      navigation?.query_match !== true || navigation.rendered !== true) return null;
+  const selected = rows.filter(row => row?.title).slice(0,limit);
+  if (selected.length !== limit) return null;
+  const ids = new Set();
+  for (const row of selected) {
+    if (typeof row.title !== 'string' || !row.title.trim() || !URL.canParse(row.url)) return null;
+    const url = new URL(row.url);
+    const id = url.pathname.match(/^\/(?:search_result|explore)\/([a-f0-9]{24})\/?$/)?.[1];
+    if (url.origin !== 'https://www.xiaohongshu.com' || url.username || url.password ||
+        !id || !url.searchParams.get('xsec_token')?.trim() || ids.has(id)) return null;
+    ids.add(id);
+  }
+  if (await verifyHiddenPage([...ids]) !== true) return null;
+  return {
+    payload:{...result,diag:{...diag,feedClientHeight:null}},
+    observation:{mode:'hidden_dom',feedClientHeight:diag.feedClientHeight,
+      distinctCardTops:diag.distinctCardTops,verified:ids.size},
+  };
+}

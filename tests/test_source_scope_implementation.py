@@ -143,7 +143,7 @@ def test_semantic_slots_and_cooldown_shared_between_instances(monkeypatch):
 
 
 def test_semantic_long_retry_after_does_not_retry_early(monkeypatch):
-    monkeypatch.setattr("runtime.proxy_config.get_httpx_proxy", lambda: None)
+    monkeypatch.setattr("academic_providers.semanticscholar.httpx_options", lambda *a, **kw: {"trust_env": False})
     calls = []
     client = httpx.Client
     def respond(req):
@@ -159,6 +159,7 @@ def test_semantic_long_retry_after_does_not_retry_early(monkeypatch):
 
 def test_semantic_short_retry_after_respects_local_slot(monkeypatch):
     import academic_providers.semanticscholar as semantic
+    monkeypatch.setattr(semantic, 'httpx_options', lambda *a, **kw: {'trust_env': False})
     clock = [1000.0]
     requests = []
     monkeypatch.setattr(semantic.time, "time", lambda: clock[0])
