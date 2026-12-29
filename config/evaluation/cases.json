@@ -2263,8 +2263,8 @@
     },
     {
       "case_id": "research.incremental_evidence",
-      "version": 9,
-      "oracle_version": 9,
+      "version": 10,
+      "oracle_version": 10,
       "capabilities": [
         "research.incremental_evidence",
         "mcp.update_research"
@@ -2310,10 +2310,11 @@
         "config/codex-product/plugin/knowledgeradar-research/skills/research/SKILL.md",
         "src/kr_core/evidence_store.py",
         "src/search_providers/providers.py",
+        "scripts/kr_evaluate.py",
         "tests/test_search_aggregation.py"
       ],
-      "success": "候选与行动回执对账、真实详情固定版本、主张评审与有效定位、范围修订和来源换版待复核、多语言视角缺口、反证和退出决定可回读；程序不裁定语义饱和，不代表账号或安装验收。 合法自定义ID、需求分部覆盖、事后关联留痕、异步意图持久化和探索处置；语义保持未审阅。 关键命题/替代/撤证及报告hash绑定、中文审阅表实际同版交付、来源换版失效及语义挑战的声明传递；不宣称程序语义判真。 调查修订、显式同版语义复用、反证影响、同源/共同偏差组撤证和上游排除、旧报告审阅过时提示及新固定稿同版交付。合成挑战只验证声明传递，不证明真实调查质量提升。 核查混合语言和单边调查反馈、跨行定位、重复来源与发布时间窗。",
-      "change_reason": "核查混合语言和单边调查反馈、跨行定位、重复来源与发布时间窗。"
+      "success": "候选与行动回执对账、真实详情固定版本、主张评审与有效定位、范围修订和来源换版待复核、多语言视角缺口、反证和退出决定可回读；程序不裁定语义饱和，不代表账号或安装验收。 合法自定义ID、需求分部覆盖、事后关联留痕、异步意图持久化和探索处置；语义保持未审阅。 关键命题/替代/撤证及报告hash绑定、中文审阅表实际同版交付、来源换版失效及语义挑战的声明传递；不宣称程序语义判真。 调查修订、显式同版语义复用、反证影响、同源/共同偏差组撤证和上游排除、旧报告审阅过时提示及新固定稿同版交付。合成挑战只验证声明传递，不证明真实调查质量提升。 核查混合语言和单边调查反馈、跨行定位、重复来源与发布时间窗，并区分审查员漏判、误杀及主研误改。",
+      "change_reason": "核查混合语言和单边调查反馈、跨行定位、重复来源与发布时间窗，并区分审查员漏判、误杀及主研误改。"
     },
     {
       "case_id": "fixture.github_objects",

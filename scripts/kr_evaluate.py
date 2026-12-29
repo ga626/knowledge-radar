@@ -15,6 +15,47 @@ from scripts.kr_eval.runner import plan, run_suite
 from runtime.evaluation_view import evaluation_store
 
 
+def score_research_judges(exam):
+    """Score frozen claims separately from role responses. No agent call or baseline write."""
+    if not isinstance(exam,dict) or exam.get('oracle') not in ('human','provisional'):
+        raise ValueError('declare_oracle_origin')
+    key = exam.get('key')
+    if not isinstance(key,dict) or not 1<=len(key)<=10000 or any(
+            not k.strip() or v not in ('Y','N') for k,v in key.items()):
+        raise ValueError('invalid_frozen_key')
+    def rate(n,d):
+        return {'count':n,'denominator':d,'rate':n/d if d else None}
+    trials=exam.get('trials')
+    if not isinstance(trials,list) or not 1<=len(trials)<=100:
+        raise ValueError('bounded_trials_required')
+    seen=set()
+    results=[]
+    for trial in trials:
+        if not isinstance(trial,dict) or not isinstance(trial.get('id'),str) or not trial['id'].strip() or trial['id'] in seen:
+            raise ValueError('unique_trial_required')
+        seen.add(trial['id'])
+        verdicts={}
+        for role in ('check','reviewer','main'):
+            answers=trial.get(role,{})
+            if not isinstance(answers,dict) or set(answers)-key.keys() or any(v not in ('Y','N') for v in answers.values()):
+                raise ValueError('invalid_role_answers')
+            verdicts[role]={
+                'correct':rate(sum(answers.get(k)==v for k,v in key.items()),len(key)),
+                'missing':sorted(key.keys()-answers.keys()),
+                'accepted_incorrect':rate(sum(answers.get(k)=='Y' and v=='N' for k,v in key.items()),sum(v=='N' for v in key.values())),
+                'rejected_correct':rate(sum(answers.get(k)=='N' and v=='Y' for k,v in key.items()),sum(v=='Y' for v in key.values()))}
+        initial,final=trial.get('draft',{}),trial.get('main',{})
+        if not isinstance(initial,dict) or set(initial)-key.keys() or any(v not in ('Y','N') for v in initial.values()):
+            raise ValueError('invalid_draft')
+        wrong = [k for k in initial if initial[k]!=key[k]]
+        right = [k for k in initial if initial[k]==key[k]]
+        results.append({'id':trial['id'],'roles':verdicts,
+                        'corrected':rate(sum(final.get(k)==key[k] for k in wrong),len(wrong)),
+                        'regressed':rate(sum(k in final and final[k]!=key[k] for k in right),len(right))})
+    return {'oracle':exam['oracle'],'unique_questions':len(key),'trials':results,
+            'scope':'observed_labels_only_not_business_acceptance'}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
@@ -31,6 +72,7 @@ def main(argv=None):
     asset_parser.add_argument('source', type=Path)
     asset_parser.add_argument('--approved-root', type=Path, required=True)
     asset_parser.add_argument('--sha256', required=True)
+    sub.add_parser('score-research-judges').add_argument('request', type=Path)
     trial_parser = sub.add_parser('quality-trial')
     trial_parser.add_argument('request', type=Path)
     feedback_parser = sub.add_parser('evaluation-feedback')
@@ -77,6 +119,15 @@ def main(argv=None):
     demo_parser = sub.add_parser("demo")
     demo_parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
+    if args.command=='score-research-judges':
+        try:
+            if args.request.stat().st_size>4194304:
+                raise ValueError('bounded_request_required')
+            result=score_research_judges(json.loads(args.request.read_text('utf-8-sig')))
+        except (OSError,ValueError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(result,ensure_ascii=False,indent=2))
+        return 0
     root = args.root.resolve()
     ledger = Ledger(args.store or evaluation_store(root))
     try:

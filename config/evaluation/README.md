@@ -85,3 +85,14 @@ MCP沿现有薄转发：工具输入/输出/错误外壳、回执、IPC及显式
 公共运行边界变更时，PR 临时 ZIP 和源码检查并行；在 checkout 外从包构造隔离运行时，公开只留诊断。正式候选走私有 workflow：构建侧核内容，消费 job 不 checkout，按生产制品 ID 取同一 ZIP，运行 `--consumer-only`。用锁定运行时冷启动 owner，经 stdio 实读固定证据，另验临时双端归档及退出。合并门禁和正式原包回执不能互相替代；生产 attempt 与消费 attempt 分别保存。
 
 激活与 rollback 共用 `_activation_files` / `_ActivationRecovery`：受管配置、plugin、Host 注册、扩展 loaded、启动项与 active。失败恢复只撤回自己的写入，保留并发修改；账号库和个人资料不入快照。磁盘恢复不等于 Chrome 已加载，也不等于 Desktop 已刷新。持续客户端 A→B→A 用真实 owner 验兼容，外部任务/注册入口仍在单测中显式隔离。
+
+
+## 分开检查查证员、审查员和主研
+
+用 `scripts/kr_evaluate.py score-research-judges exam.json` 离线计算，退出码只表示判分是否执行。先锁定题目、关键原句、目标答案和题号，隐藏答案后收取角色各自的原始判断，再录入。Y 表示该说法应接受，N 表示应驳回；无意见留空不补猜。以下示例只演示格式：
+
+```json
+{"oracle":"provisional","key":{"q1":"Y","q2":"N"},"trials":[{"id":"trial1","check":{"q1":"Y"},"reviewer":{"q2":"N"},"draft":{"q1":"Y","q2":"Y"},"main":{"q1":"Y","q2":"N"}}]}
+```
+
+只有独立人工复核过的答案才标 `human`。错误接受看坏题，错误驳回看好题；未答单列并留在正确率分母。只有实际取得初稿才算纠错和误改，零分母返回 null。复测同题不增加独立题数。保留争议、耗时和用量记录；不能将标记或答题准确率视为来源真实、质量放行或安装验收。本命令不读会话、不入库、不启动模型。

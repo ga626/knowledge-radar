@@ -435,3 +435,17 @@ def test_followup_separates_missing_side_from_failure_and_date_conflict(research
     assert any(reason=='verify_publication_on_original' for reason,target in actions)
     row=index.read(tid)['items'][0]
     assert row['publication_conflict'] and len(row['date_observations'])==2
+
+
+def test_judge_metrics_preserve_nonresponses_and_detect_wrong_corrections():
+    from scripts.kr_evaluate import score_research_judges
+    trial={'id':'case','reviewer':{'a':'N','b':'Y'},'draft':{'a':'Y','b':'Y'},'main':{'a':'N','b':'N'}}
+    exam={'oracle':'provisional','key':{'a':'Y','b':'N','c':'Y'},'trials':[trial]}
+    row=score_research_judges(exam)['trials'][0]
+    assert row['roles']['reviewer']['accepted_incorrect']['rate']==1
+    assert row['roles']['reviewer']['rejected_correct']['rate']==0.5
+    assert row['roles']['reviewer']['missing']==['c']
+    assert row['roles']['check']['correct']['rate']==0
+    assert row['corrected']['count']==row['regressed']['count']==1
+    with pytest.raises(ValueError,match='unique_trial'):
+        score_research_judges({**exam,'trials':[trial,trial]})
