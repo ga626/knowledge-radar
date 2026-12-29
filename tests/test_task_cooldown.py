@@ -239,3 +239,16 @@ def test_recovery_rechecks_artifact_before_releasing_probe(service,monkeypatch):
     service._advance_cooldown(tid)
     assert service.store.get_task(tid)['error_code']=='cooldown_review_required'
     assert len(calls)==1
+
+
+def test_adapted_probe_policy_does_not_override_negative_execution_evidence():
+    policy = {'resume_policy': 'bounded_read_only_probe', 'retryable': False}
+    error = {'type': 'anti_bot_verification', 'retryable': False, 'manual_action_required': False}
+    def plan(**fields):
+        return cooldown_plan({'error': error, **fields}, operation='platform_discovery', now=0)
+    assert plan(metadata=policy)['not_before'] == 60
+    assert plan(metadata={'fallback': policy}) is None
+    assert plan(metadata=policy, resume_policy='explicit_retry') is None
+    for veto in ({'outcome_unknown': True}, {'automatic_retry': False}, {'manual_action_required': True},
+                 {'retryable': False}, {'failure_type': 'login_required'}):
+        assert plan(metadata={**policy, 'fallback': veto}) is None

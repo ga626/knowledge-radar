@@ -20,11 +20,18 @@ def cooldown_plan(result, *, operation, attempts=0, now=None):
             for child in value:
                 yield from envelopes(child)
 
+    # A platform adapter moves the site's resume policy into the outer metadata.
+    # Its generic retryable=False forbids an immediate retry, not the delayed probe.
+    metadata = result.get('metadata') if isinstance(result.get('metadata'), dict) else {}
+    policy = result.get('resume_policy', metadata.get('resume_policy'))
+    bounded = policy == 'bounded_read_only_probe'
     seconds = 0.0
     reason = ''
     for row in envelopes(result):
+        execution_row = row is result or row is metadata or row is result.get('error')
         if (row.get('automatic_retry') is False
-                or (row.get('retryable') is False and result.get('resume_policy') != 'bounded_read_only_probe') or row.get('manual_action_required') is True
+                or (row.get('retryable') is False and not (bounded and execution_row))
+                or row.get('manual_action_required') is True
                 or row.get('resume_policy') in ('stop_no_auto_resume', 'explicit_retry')
                 or row.get('request_executed') == 'unknown' or row.get('outcome_unknown') is True):
             return None
