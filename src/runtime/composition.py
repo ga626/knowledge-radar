@@ -1346,6 +1346,10 @@ def kr_research(
             "report_artifacts": ["Evidence Register", "claim evidence chains", "roadmap", "fallback/bypass record"],
             "manual_boundaries": "Login, captcha, account risk, paid walls and high-cost media detail require explicit Agent/user decision.",
         }
+    coverage = scope_index.read(ledger['research_task_id'],view='feedback', limit=8, max_chars=24000)
+    result['inquiry_feedback'] = {k:coverage.get(k) for k in ('reading_scope','followup_suggestions',
+        'followup_suggestions_count','query_outcomes','truncated')}
+    result['inquiry_feedback']['basis']='observed_at_submission_recheck_feedback_after_completion'
     if clean_budget != 'diagnostic' and clean_mode != 'deep_route':
         # The ledger/route receipt retains the full plan; avoid reprinting the
         # capability catalog in ordinary task creation responses.

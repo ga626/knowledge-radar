@@ -805,9 +805,17 @@ def test_real_stdio_mixed_research_has_one_author_report(isolated):
             tid=item['research_task_id']
             batch=await artifact('stage_research_sources',research_task_id=tid,number=1,total=1,
                                  sources=[dict(title='回卷',reference='p1',coverage='excerpt',text='只有20人回复。')])
+            import hashlib
+            findings=[dict(role='check',agent_id='first',phase='evidence',observation='样本有限',reference='p1')]
+            for phase in ('plan','evidence','draft'):
+                findings.append(dict(role='reviewer',agent_id='second',phase=phase,observation='核分母',reference='p1',
+                    decision='narrow',rationale='未回复者未知',draft_sha256=hashlib.sha256('不能推断总体。'.encode()).hexdigest() if phase=='draft' else ''))
             result=await invoke('finalize_research_task',research_task_id=tid,ecology_outcomes=[],key_claims=[],
                                 stop_rationale='分母不足',summary_text='不能推断总体。',
-                                delivery=dict(tools=['official','plugin'],batch_ids=[batch['batch_id']],result_state='partial'))
+                                delivery=dict(tools=['official','plugin'],batch_ids=[batch['batch_id']],result_state='partial',findings=findings))
+            facts=result['closeout']['completion_facts']
+            assert facts['reviewer_continuity']=='reported' and not facts['missing_review_phases']
+            assert facts['role_identity']=='agent_declared_only' and facts['independent_check']=='reported'
             assert result['archive_intake']['receipt_id']==item['archive']['receipt_id']
             observed=await artifact('research_intake_status',producer='KnowledgeRadar',source_task_id=tid)
             assert observed['status']=='delivered' and observed['result_state']=='partial'

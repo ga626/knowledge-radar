@@ -79,6 +79,14 @@ def execute_job(input_path, *, execution_input=None, stage="collection", executi
         phase("worker_imports_begin")
         operation = job["operation"]
         payload = job["payload"]
+        if stage=='collection':
+            check_execution()
+            gate = store.get_task(task_id).get('metadata') or {}
+            if gate.get('cooldown_attempts') and (gate.get('probe_policy_version') != 2
+                    or gate.get('probe_operation') != operation or not gate.get('cooldown_probe_lease_id')
+                    or time.time()<float(gate.get('not_before',float('inf')))):
+                store.mark_failed(task_id,'probe not authorized at dispatch',error_code='cooldown_review_required',metadata=writer)
+                return
         from runtime.tool_trace import set_current_tool_trace
         previous_trace = __import__("runtime.tool_trace", fromlist=["current_tool_trace"]).current_tool_trace()
         set_current_tool_trace({"trace_id": job["attempt_id"], "origin_request_id": job.get('origin_request_id', ''),
@@ -169,6 +177,9 @@ def execute_job(input_path, *, execution_input=None, stage="collection", executi
         if pending_enhancement:
             store.queue_enhancement(task_id, job["attempt_id"], result_path=str(destination), artifact_sha256=metadata["artifact_sha256"], execution_id=writer["execution_id"])
         elif cooldown:
+            from runtime.task_cooldown import probe_scope
+            cooldown.update(probe_scope=probe_scope(previous.get('platform'),operation,result),
+                            probe_operation=operation, probe_policy_version=2)
             if cooldown['cooldown_attempts']>=cooldown['cooldown_limit']:
                 store.mark_failed(task_id,'bounded cooldown probes exhausted',result_path=str(destination),error_code='cooldown_probe_exhausted',metadata={**metadata,**cooldown,'phase':'cooldown_exhausted'})
             else:

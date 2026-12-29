@@ -213,13 +213,13 @@ def search(assets: EvidenceAssets, request: Search):
             hit = {"asset":assets._ref(row),"excerpt":text[start:end],"start":start,"end":end,
                    "citation":f"kr:{row['version_id']}#chars={start}-{end}",
                    "match_reason":"literal_terms_and_title; excerpt_is_not_complete_source"}
-            spans = []
-            for position in sorted(set(m.start() for t in terms for m in re.finditer(re.escape(t),text,re.IGNORECASE))):
-                left,right = max(0,position-80),min(len(text),position+240)
-                if spans and left<=spans[-1][1]:
-                    continue
-                spans.append((left,right))
-                if len(spans)>=3:break
+            from kr_core.evidence_store import reading_windows
+            spans = reading_windows(text, terms, size=320, limit=3)
+            if spans:
+                start,end = spans[0]
+                hit.update(start=start,end=end,excerpt=text[start:end],citation=f"kr:{row['version_id']}#chars={start}-{end}")
+            else:
+                hit['match_reason']='preview_without_body_match'
             hit["passages"] = [{"start":left,"end":right,"text":text[left:right],"citation":f"kr:{row['version_id']}#chars={left}-{right}"} for left,right in spans]
             result["items"].append(hit)
             result.update(next_cursor=cursor(consumed+1),truncated=True)

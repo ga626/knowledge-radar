@@ -179,13 +179,25 @@ class TaskService:
         if now<float(meta.get('not_before',float('inf'))):return
         from runtime.leases import get_runtime_lease_coordinator, default_owner
         coordinator=get_runtime_lease_coordinator()
-        grant=coordinator.acquire_exclusive('cooldown_probe',task.get('platform') or 'unknown',
+        def hold(reason):
+            self.store.mark_failed(task_id,reason,error_code='cooldown_review_required')
+            self.record_completion(task_id)
+        if meta.get('probe_policy_version') != 2:
+            return hold('previous cooldown requires reconciliation')
+        from runtime.task_cooldown import cooldown_plan
+        observed = self.result(task_id).get('result')
+        if not cooldown_plan(observed,operation=meta.get('probe_operation'),now=now):
+            return hold('missing or vetoed probe receipt')
+        grant=coordinator.acquire_exclusive('cooldown_probe',meta.get('probe_scope') or task.get('platform') or 'unknown',
             owner=default_owner('cooldown_probe',request_id=uuid.uuid4().hex),ttl_s=max(1,min(3600,float(meta['deadline_at'])-now)))
         if not grant.acquired:return
         try:
             folder=self.root/task_id
             job=self._load_job(folder)
             payload=job['payload']
+            if job['operation'] != meta.get('probe_operation'):
+                coordinator.release(grant.lease_id)
+                return hold('probe operation changed')
             if job['operation']=='content_detail':payload.setdefault('options',{})['resume_checkpoint']=True
             if not self.store.claim_cooldown_probe(task_id,now=now):
                 coordinator.release(grant.lease_id);return
@@ -719,7 +731,9 @@ class TaskService:
             final = response.get("result") or {"error":task.get("error_code") or task["status"]}
             from runtime.research_index import query_outcome
             state = query_outcome(final) if task["status"]=="completed" else "failed"
-            ResearchIndex().query(job["payload"]["research_task_id"],job["payload"]["family"],status=state,result=final)
+            query = job['payload']
+            if query.get('research_task_id') and (query.get('family') or {}).get('family_id'):
+                ResearchIndex().query(query['research_task_id'],query['family'],status=state,result=final)
         recording = (task.get("metadata") or {}).get("research_recording") or {}
         if (self._recording_matches(task, recording) and recording.get('handoff_version') == 1
                 and recording.get('status') == 'recording_conflict'

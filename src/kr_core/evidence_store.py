@@ -66,7 +66,12 @@ class EvidenceStore:
             compact = {key:item[key] for key in ('title','url','source_provider','published_at','retrieved_at','score') if key in item}
             compact['snippet'] = str(item.get('snippet') or item.get('description') or '')[:800]
             raw = item.get('raw') or {}
-            compact['provenance'] = {key:raw[key] for key in ('provider_provenance','upstream_engine','engines','source_independence') if key in raw}
+            compact['provenance'] = {key:raw[key] for key in ('provider_provenance','upstream_engine','engines',
+                'source_independence','publication_conflict','publication_window','suspected_reprint_group') if key in raw}
+            if isinstance(raw.get('field_observations'),list):
+                compact['provenance']['field_observations'] = [
+                    {k:str(row[k])[:120] for k in ('provider','date_type','reported_date','published_at','updated_at','retrieved_at') if k in row}
+                    for row in raw['field_observations'] if isinstance(row,dict)]
             if isinstance(item.get('content_entrypoints'), dict):
                 compact['content_entrypoints'] = item['content_entrypoints']
             body = raw.get('raw_content') or raw.get('text')
@@ -358,32 +363,110 @@ def _compact_detail(response: Dict[str, Any]) -> Dict[str, Any]:
     return data
 
 
+def reading_windows(text, terms, *, size=700, limit=2):
+    """Return bounded original offsets, including distant context after an early mention."""
+    import re
+    if not text or size <= 0:
+        return []
+    terms = tuple(dict.fromkeys(t for t in terms if t))
+    hits = set()
+    for term in terms:
+        pattern = re.compile(re.escape(term), re.IGNORECASE)
+        first = pattern.search(text)
+        if not first:
+            continue
+        hits.add(first.start())
+        # A question or a heading often precedes the answer by many paragraphs.
+        if len(text) > size:
+            later = pattern.search(text, first.start()+size//2)
+            if later:
+                hits.add(later.start())
+            tail = pattern.search(text, max(0, len(text)-size))
+            if tail:
+                hits.add(tail.start())
+    if not hits:
+        return []
+    windows = []
+    for hit in sorted(hits):
+        if any(a <= hit < b for a,b in windows):
+            continue
+        start = max(0, min(hit-size//2, len(text)-size))
+        end = min(len(text), start+size)
+        # Trim only the outer margins. Never trim a matched phrase or splice offsets.
+        if start:
+            boundary = re.search(r'[。！？\n]|[.!?]\s', text[start:start+size//5])
+            if boundary:
+                start += boundary.end()
+        if end<len(text):
+            stop = max(hit+1, end-size//5)
+            boundaries = list(re.finditer(r'[。！？\n]|[.!?]\s', text[stop:end]))
+            if boundaries:
+                end = stop+boundaries[-1].end()
+        if windows and start < windows[-1][1]:
+            start = windows[-1][1]
+        windows.append((start,end))
+        if len(windows)>=limit:
+            break
+    return windows
+
+
 def _academic_excerpts(text, locations, query):
-    """基础词面选段，保留固定原文偏移；语义取舍仍由 Codex 完成。"""
     from academic_providers.relevance import _query_terms
     from .evidence_locators import paragraph_locators, validate_locators
-    locators = validate_locators(text, locations) if locations else paragraph_locators(text)
+    locs = validate_locators(text, locations) if locations else paragraph_locators(text)
     terms = _query_terms(query)
-    scored = sorted(enumerate(locators), key=lambda row: (
-        -sum(term in text[row[1]['start']:row[1]['end']].lower() for term in terms), row[0]))
+    def score(i):
+        body = text[locs[i]['start']:locs[i]['end']].lower()
+        return sum(term in body for term in terms)
+    ranked = sorted(((score(i),i) for i in range(len(locs))), key=lambda x:-x[0])
+    anchors = [i for count,i in ranked[:3] if count]
     excerpts, remaining = [], 1400
-    for _, location in scored[:3]:
-        left, right = location['start'], location['end']
-        size = min(remaining, 700, right-left)
-        if size <= 0:
-            break
-        import re
-        # Use original Unicode offsets; lowercasing can expand a code point.
-        hits = [match.start() for term in terms if term
-                if (match := re.search(re.escape(term), text[left:right], re.IGNORECASE))]
-        center = left + (min(hits) if hits else 0)
-        start = min(right-size, max(left, center-size//2))
-        end = start + size
-        excerpts.append({'text': text[start:end], 'locator': {**location, 'start':start, 'end':end},
-                         'context_truncated': start > left or end < right,
-                         'original_span': [left,right], 'next_start':end if end < right else None})
-        remaining -= size
-    return sorted(excerpts, key=lambda row: row['locator']['start'])
+    used = set()
+
+    def add(i, reason):
+        nonlocal remaining
+        if i in used or remaining <= 0:
+            return
+        used.add(i)
+        loc = locs[i]
+        left, right = loc['start'], loc['end']
+        size = min(remaining, 700)
+        if reason == 'context' and right-left > min(350,size):
+            return
+        windows = reading_windows(text[left:right],terms,size=size) if reason=='match' else []
+        for a,b in windows or [(0,min(size,right-left))]:
+            start,end = left+a, min(left+b,left+a+remaining)
+            if end<=start:
+                break
+            excerpts.append({'text':text[start:end], 'locator':{**loc,'start':start,'end':end},
+                'selection':reason, 'context_truncated':start>left or end<right,
+                'original_span':[left,right], 'next_start':end if end<right else None})
+            remaining -= end-start
+
+    for i in anchors or list(range(min(3,len(locs)))):
+        add(i,'match' if anchors else 'preview')
+    for offset in (1,2,-1,-2,3):
+        for i in anchors:
+            j = i+offset
+            if not 0 <= j < len(locs):
+                continue
+            loc = locs[i]
+            if loc.get('table_id'):
+                continue
+            keys = ('page','section','column','table_id','path','comment_id')
+            if all(all(block.get(k)==loc.get(k) for k in keys) for block in locs[min(i,j):max(i,j)+1]):
+                add(j,'context')
+    # Table cells keep separate row/column identities, including header and row label.
+    for i in anchors:
+        loc=locs[i]
+        if loc.get('table_id') and 'row' in loc and 'column' in loc:
+            cells=[(j,c) for j,c in enumerate(locs) if c.get('table_id')==loc['table_id']
+                   and c.get('page')==loc.get('page') and 'row' in c and 'column' in c]
+            first=min(c['row'] for _,c in cells)
+            for j,c in cells:
+                if c['row']==loc['row'] or (c['row']==first and c['column']==loc['column']):
+                    add(j,'context')
+    return sorted(excerpts, key=lambda row:row['locator']['start'])
 
 
 def _current_trace() -> Dict[str, Any]:

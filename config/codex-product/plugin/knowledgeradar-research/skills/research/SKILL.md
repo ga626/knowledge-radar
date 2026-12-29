@@ -22,6 +22,12 @@ description: 用 KnowledgeRadar 获取学术全文、视频字幕与转写、登
 
 工具字段以 `get_capabilities(tool_name=...)` 为准。首次需要 KR 时，用原生 `health_check(mode="summary")` 和 `get_capabilities(summary=true)` 确认；运行状态不可用就按返回的恢复建议处理，不盲重试、不自动调查故障。`Transport closed` 是宿主会话问题，协议探针成功不等于原生恢复。
 
+## 按已读证据调整下一问
+
+- 从用户原话找能改变决定的分歧。按题考虑相反解释、数字和分母、历史变化、比较对象、时效、地区语言与失败样本。招聘按任职条件找岗位，社区找实际入职与失败，统计查总体；跨语言材料不能换掉本地口径。
+- 不同渠道用适合的问法。`queries` 可带 `question_id`、`intent`、`language`、`source_ecology`；比较题给双方各自的关联。`inquiry_feedback` 只是提交时快照，执行后查 `feedback` 的 `reading_scope`、`query_outcomes`、`followup_suggestions` 及遗漏数。跳过、失败、确实零条、未见执行分开。仅有摘要或预览要回读固定正文；同源疑似转载追首发，日期冲突核原版。
+- 首轮只找到甲就保留甲，换问法单补乙。按实际缺口用 `gap_follow`、`counterevidence` 或官方、插件续查；不得机械重发，不足就缩小结论。按宿主规定将首批材料和成稿分阶段交原审查员，质疑核原句再裁决。`missing_review_phases` 表示未记录或与本稿不符，不能当作审查员没工作。
+
 ## 对结果负责，不机械走流程
 
 - 常识用于搭建可修订的分析框架；易变事实用当前材料核验。判断是否继续，问“还缺哪条会改变建议的信息”，不看凑齐多少篇或平台。

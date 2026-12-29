@@ -275,7 +275,8 @@ def task_metrics(payload):
         'evidence_version_count': len(versions),
         'unresolved_gap_count': unresolved,
         'research_review': {key:value for key,value in (closeout.get('completion_facts') or {}).items()
-                            if key in {'author_result','independent_check','draft_review','unresolved_findings','final_decision'}},
+                            if key in {'author_result','independent_check','draft_review','unresolved_findings','final_decision','missing_review_phases','reviewer_continuity',
+                                       'role_identity','evidence_scope','required_execution','delivery'}},
         'event_count': len(events),
         'round_count': len(task_rounds(payload)),
         'pending_submission_count': len(pending),

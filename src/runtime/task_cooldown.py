@@ -1,5 +1,7 @@
 """只读平台任务的持久等待计划；登录和未知执行结果不自动重放。"""
 import math
+import re
+import hashlib
 import time
 
 
@@ -10,8 +12,10 @@ def cooldown_plan(result, *, operation, attempts=0, now=None):
     def envelopes(value):
         if isinstance(value, dict):
             yield value
-            for child in value.values():
-                yield from envelopes(child)
+            for key in ('error', 'metadata', 'diagnostic', 'risk_event', 'recovery',
+                        'fallback', 'retry_policy', 'execution', 'details', 'cause', 'receipt', 'policy'):
+                if key in value:
+                    yield from envelopes(value[key])
         elif isinstance(value, list):
             for child in value:
                 yield from envelopes(child)
@@ -19,14 +23,16 @@ def cooldown_plan(result, *, operation, attempts=0, now=None):
     seconds = 0.0
     reason = ''
     for row in envelopes(result):
-        if (row.get('automatic_retry') is False or row.get('manual_action_required') is True
+        if (row.get('automatic_retry') is False
+                or (row.get('retryable') is False and result.get('resume_policy') != 'bounded_read_only_probe') or row.get('manual_action_required') is True
                 or row.get('resume_policy') in ('stop_no_auto_resume', 'explicit_retry')
                 or row.get('request_executed') == 'unknown' or row.get('outcome_unknown') is True):
             return None
         for key in ('failure_type','type','reason_code','reason','code'):
             label = str(row.get(key) or '')
             text = label.lower()
-            if any(w in text for w in ('login','auth','qr','cookie','password','outcome_unknown','登录','扫码')):
+            if (re.search(r'(?:^|[^a-z])(?:auth(?:entication|orization)?|unauthorized|unauthenticated|login|qr(?:code)?|cookie|password)(?:$|[^a-z])',text)
+                    or any(w in text for w in ('outcome_unknown','登录','扫码'))):
                 return None
             if not reason and (row is result or row is result.get('error') or row is result.get('risk_event')):
                 if any(w in text for w in ('cooldown','rate_limit','429','too_many','frequent','captcha','verification','security_block','risk','频繁','风控','验证码')):
@@ -47,3 +53,12 @@ def cooldown_plan(result, *, operation, attempts=0, now=None):
     seconds=math.ceil(seconds) if seconds else min(300,60*2**min(attempts,3))
     return {'not_before':float(time.time() if now is None else now)+seconds,'cooldown_reason':reason,
         'cooldown_attempts':attempts,'cooldown_limit':3,'resume_policy':'bounded_read_only_probe'}
+
+
+def probe_scope(platform, operation, result):
+    """One lease per execution boundary. Do not expose account names in keys."""
+    metadata = result.get('metadata') if isinstance(result.get('metadata'),dict) else {}
+    provider = result.get('provider') or metadata.get('provider') or ''
+    account = result.get('account_id') or metadata.get('account_id') or ''
+    parts = (platform,provider,account,operation)
+    return hashlib.sha256(repr(parts).encode()).hexdigest()[:32]

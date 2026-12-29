@@ -190,6 +190,14 @@ class ResearchIndex:
                 safe = public_evidence_payload({k: item[k] for k in
                     ("url", "title", "snippet", "published_at", "source_provider", "provider_provenance", "detail_capability", "parent_id", "host_reference", "host_identity", "retrieved_at", "visible_scope", "truncated", "visible_version_ids") if k in item})
                 safe = {k: str(v)[:4000] if isinstance(v, str) else v for k, v in safe.items()}
+                raw = item.get('raw') or {}
+                for field in ('publication_conflict','publication_window','suspected_reprint_group'):
+                    if field in raw:
+                        safe[field]=public_evidence_payload({field:raw[field]})[field]
+                if isinstance(raw.get('field_observations'),list):
+                    safe['date_observations'] = public_evidence_payload([{k:str(row[k])[:120] for k in
+                        ('provider','published_at','reported_date','updated_at','date_type','retrieved_at') if k in row}
+                        for row in raw['field_observations'] if isinstance(row,dict)])
                 fulltext_ref = (item.get('raw') or {}).get('fulltext_ref') or item.get('fulltext_ref')
                 if isinstance(fulltext_ref, dict) and fulltext_ref.get('version_id'):
                     safe['academic_reference'] = public_evidence_payload(fulltext_ref)
@@ -201,6 +209,11 @@ class ResearchIndex:
                 old = json.loads(prior[0]) if prior else {}
                 if 'visible_version_ids' in safe:
                     safe['visible_version_ids']=sorted(set(old.get('visible_version_ids',[])+safe['visible_version_ids']))
+                if safe.get('date_observations') or old.get('date_observations'):
+                    dates = old.get('date_observations',[])+safe.get('date_observations',[])
+                    safe['date_observations']=list({encoded(row):row for row in dates}.values())
+                    if len({row.get('published_at') for row in dates if row.get('published_at')})>1:
+                        safe.update(publication_conflict=True, published_at='', publication_window='conflict')
                 provenance = provenance_rows(old.get('provider_provenance')) + provenance_rows(safe.get('provider_provenance'))
                 safe['provider_provenance'] = [value for _, value in sorted({encoded(value): value for value in provenance}.items())]
                 value = {**old, **safe, "candidate_id": cid,
@@ -349,7 +362,7 @@ class ResearchIndex:
                 result = self.feedback(conn, task_id, after_seq, high, base, assets)
                 from runtime.research_contracts import feedback
                 result.update(feedback(self, conn, task_id, high, assets))
-                for key in ("questions_without_valid_links", "unresolved_counterevidence", "questions_without_reviewed_support", "scope_gaps", "assessments_requiring_review", "unplanned_receipts"):
+                for key in ("followup_suggestions", "questions_without_valid_links", "unresolved_counterevidence", "questions_without_reviewed_support", "scope_gaps", "assessments_requiring_review", "unplanned_receipts"):
                     result[key + "_count"] = len(result[key])
                     if len(result[key])>limit: result["truncated"] = True
                     result[key] = result[key][:limit]
@@ -505,7 +518,13 @@ class ResearchIndex:
         new_materials = conn.execute("SELECT COUNT(*) FROM (SELECT object_id,MIN(seq) first_seq FROM changes WHERE task_id=? AND kind='candidate' AND seq<=? GROUP BY object_id HAVING first_seq>?)",(task_id,high,after)).fetchone()[0]
         stages = groups.get("stage",[])
         progress = {name:sum(x.get("stage")==name for x in stages) for name in ("discovered_candidate","selected","detail_extracted","identity_checked","cross_checked","counterevidence","deferred","degraded_or_blocked")}
-        return {**base, "next_after_seq": high, "counts": counts, "change_counts": dict(delta),
+        from runtime.research_queries import inquiry_followups
+        candidates=groups.get('candidate',[])
+        return {**base, 'followup_suggestions':inquiry_followups(questions,queries,scope_gaps,candidates),
+                'reading_scope':{'candidates':len(candidates),'with_snippet':sum(bool(c.get('snippet')) for c in candidates),
+                    'truncated':sum(bool(c.get('truncated')) for c in candidates),
+                    'body_extracted':progress['detail_extracted'], 'scope':'observed_only_not_support'},
+                "next_after_seq": high, "counts": counts, "change_counts": dict(delta),
                 "new_materials":new_materials,"material_progress":progress,
                 "scope_registration": "recorded" if questions else "missing",
                 "unregistered_coverage": "unknown",

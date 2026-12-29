@@ -210,3 +210,32 @@ def test_nested_deadlines_and_vetoes():
     assert cooldown_plan(result,operation='content_detail',now=1)['not_before']==901
     for flag in [{'automatic_retry':False},{'manual_action_required':True},{'resume_policy':'stop_no_auto_resume'}]:
         assert cooldown_plan({**result,'error':flag},operation='content_detail') is None
+
+
+def test_retry_policy_reads_control_envelopes_not_search_content():
+    result = {'code': 'rate_limit', 'retry_after_s': 60,
+              'items': [{'type': 'author', 'retry_after_s': 900, 'automatic_retry': False}]}
+    assert cooldown_plan(result, operation='research_query', now=0)['not_before'] == 60
+    result['metadata'] = {'diagnostic': {'type': 'author', 'retry_after_s': 900}}
+    assert cooldown_plan(result, operation='research_query', now=0)['not_before'] == 900
+    result['metadata']['fallback'] = {'request_executed': 'unknown'}
+    assert cooldown_plan(result, operation='research_query', now=0) is None
+
+
+def test_recovery_rechecks_artifact_before_releasing_probe(service,monkeypatch):
+    from runtime import composition
+    from pathlib import Path
+    calls=[]
+    def execute(payload):
+        calls.append(payload)
+        return {'failure_type':'rate_limited','retry_after_s':60,'error':'429'}
+    monkeypatch.setattr(composition,'execute_research_query',execute)
+    task=service.submit('research_query',{'query':'corrupt prior receipt'},timeout_s=300)
+    tid=task['task_id']
+    waited=settled(service,tid)
+    assert waited['status']=='waiting_cooldown'
+    Path(waited['result_path']).write_bytes(b'{}')
+    service.store._mark(tid,'waiting_cooldown',metadata={'not_before':time.time()-1})
+    service._advance_cooldown(tid)
+    assert service.store.get_task(tid)['error_code']=='cooldown_review_required'
+    assert len(calls)==1

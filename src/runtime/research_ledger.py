@@ -1098,8 +1098,24 @@ def close_task(*, task_id: str, ecology_outcomes: list[dict[str, Any]], stop_rat
             findings = [row.model_dump() for row in delivery.findings]
             current = facts.get('author_sha256')
             drafts = [row for row in findings if row['role']=='reviewer' and row['phase']=='draft']
-            facts.update(independent_check='reported' if any(x['role']=='check' and x['phase']=='evidence' and x['reference'] for x in findings) else 'unknown',
-                         draft_review=('reported' if current and drafts[-1]['draft_sha256']==current else 'stale_or_unbound') if drafts else 'unknown',
+            reviewers = {x['agent_id'] for x in findings if x['role']=='reviewer'}
+            phases = ('plan','evidence','draft')
+            def missing_phases(agent):
+                return [phase for phase in phases if not any(
+                    x['agent_id']==agent and x['phase']==phase and x['observation'].strip()
+                    and (phase=='plan' or x['reference'].strip())
+                    and (phase!='draft' or (current and x['draft_sha256']==current)) for x in findings)]
+            reported = [x for x in findings if x['role']=='reviewer' and x['phase']!='unavailable']
+            anchor = (drafts or reported)[-1] if reported else None
+            missing_review = missing_phases(anchor['agent_id']) if anchor else list(phases)
+            if drafts and (drafts[-1]['draft_sha256']!=current or not drafts[-1]['reference'].strip()
+                           or not drafts[-1]['observation'].strip()) and 'draft' not in missing_review:
+                missing_review.append('draft')
+            facts.update(missing_review_phases=missing_review,
+                         reviewer_continuity='reported' if not missing_review else 'incomplete' if reviewers else 'unknown',
+                         evidence_scope='gaps' if has_gaps else 'declared_only' if research_feedback.get('scope_registration')=='recorded' else 'unknown')
+            facts.update(independent_check='reported' if any(x['role']=='check' and x['phase']=='evidence' and x['reference'].strip() and x['observation'].strip() for x in findings) else 'unknown',
+                         draft_review=('reported' if 'draft' not in missing_review else 'stale_or_unbound') if drafts else 'unknown',
                          unresolved_findings=sum(x['decision']=='unresolved' for x in findings),
                          role_identity='agent_declared_only', final_decision='main_agent')
             payload['closeout']['findings'] = findings

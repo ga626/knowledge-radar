@@ -248,6 +248,7 @@ def test_one_owner_for_mixed_research_and_returned_decisions(workspace, state):
     assert receipt['archive_intake']['receipt_id']==t['archive']['receipt_id']
     assert receipt['archive_intake']['result_state']==state
     assert receipt['closeout']['completion_facts']['draft_review']=='stale_or_unbound'
+    assert receipt['closeout']['completion_facts']['missing_review_phases']==['plan','evidence','draft']
     assert finalize_research_task(**args)['archive_intake']['status']=='delivered'
     assert not finalize_research_task(**{**args,'summary_text':'changed'})['archive_intake']['durably_received']
     assert next(vault.rglob('总报告.md')).read_text('utf8')=='actual conclusion'

@@ -369,6 +369,8 @@ class ResearchIntake:
         return {
             "status": state,
             "reason": reason,
+            **({'next_action':'reconcile_original_submission_with_ledger_do_not_replay_sources'}
+               if state=='pending_ledger' else {}),
             "durably_received": True,
             "receipt_id": key,
             "research_task_id": row[0],

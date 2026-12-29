@@ -398,3 +398,40 @@ def test_first_wave_shares_exact_requests_only(research, monkeypatch):
     result=composition._research_first_wave({'query_families':families,'selected_source_ecologies':['generic_web_ecology']},2,tid)
     assert calls==['zh','en'] and result[1]['shared_with']==result[0]['family_id']
     assert result[0]['task']['task_id']==result[1]['task']['task_id']!=result[2]['task']['task_id']
+
+
+def test_context_window_preserves_original_lines_and_second_answer():
+    from kr_core.evidence_store import _academic_excerpts
+    from kr_core.evidence_locators import document_text
+    body, locs = document_text([{'page': n, 'text': text} for n, text in [
+        (2, 'learning rate warmup_steps'), (2, 'growth, then decay'), (2, '4000 steps'),
+        (3, 'unrelated page'), (4, 'learning rate'), (5, 'learning rate')]])
+    found = _academic_excerpts(body, locs, 'learning rate warmup_steps')
+    assert any('4000 steps' in row['text'] for row in found)
+    assert not any('unrelated' in row['text'] for row in found)
+    assert all(body[x['locator']['start']:x['locator']['end']] == x['text'] for x in found)
+    text = '研究问题：干预训练是否改变记忆表现？' + '背景。'*500 + '结果：干预训练对记忆表现未见显著改善，不能推广至儿童。' + '讨论。'*400
+    rows = _academic_excerpts(text, [], '干预训练 记忆表现')
+    assert any('未见显著改善，不能推广至儿童。' in r['text'] for r in rows)
+    assert sum(len(r['text']) for r in rows) <= 1400
+    assert _academic_excerpts('background', [], 'unrelated')[0]['selection'] == 'preview'
+
+
+def test_followup_separates_missing_side_from_failure_and_date_conflict(research):
+    from runtime.research_queries import query_families
+    tid,index,_=research
+    for side in ('A','B'):
+        index.annotate(ResearchWrite(action='question',task_id=tid,question_id=side,text='Compare '+side))
+    families=query_families('question',[dict(query='same title',question_id=i,intent='discovery') for i in ('A','B')])
+    index.query(tid,families[0],status='ok',result={'items':[{'title':'A'}]})
+    index.query(tid,families[1],status='failed',result={'error':'offline'})
+    for year in ('2020','2021'):
+        hit=SearchProviderResult('A','https://example.org/x',published_at=year)
+        index.candidates(tid,[aggregate_results({'a':[hit]},1)[0].to_dict()],'web',year)
+    report=index.read(tid,view='feedback')
+    actions={(item['reason'],item['target']) for item in report['followup_suggestions']}
+    assert ('seek_missing_side','B') in actions and ('seek_missing_side','A') not in actions
+    assert ('change_route','B') in actions and report['zero_result_queries']==0
+    assert any(reason=='verify_publication_on_original' for reason,target in actions)
+    row=index.read(tid)['items'][0]
+    assert row['publication_conflict'] and len(row['date_observations'])==2

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import re
+import hashlib
 from typing import Dict, Iterable, List
 from urllib.parse import urlsplit
 
@@ -48,6 +51,13 @@ def aggregate_results(provider_items: Dict[str, List[SearchProviderResult]], lim
     ordered = sorted(seen, key=lambda key: (-ranks[key], key))
     if limit is not None:
         ordered = ordered[:max(1, int(limit))]
+    # Exact syndicated snippets are a reason for review, never proof of common authorship.
+    fingerprints = {}
+    for key in ordered:
+        sample = ' '.join((seen[key].snippet or '').casefold().split())
+        if len(sample) >= 100:
+            fingerprints.setdefault(hashlib.sha256(sample.encode()).hexdigest(), []).append(key)
+    suspected = {key: group for group, keys in fingerprints.items() if len(keys)>1 for key in keys}
     merged = []
     for key in ordered:
         rows = observed[key]
@@ -60,8 +70,45 @@ def aggregate_results(provider_items: Dict[str, List[SearchProviderResult]], lim
             raw={**(item.raw or {}), 'field_observations':rows, 'publication_conflict':len(dates)>1,
                  'provider_provenance':provenance[key], 'ranking':'rrf_v1',
                  'rank_score':ranks[key], 'ranking_support':sorted(votes[key]),
-                 'source_independence':'not_verified', 'score_is_truth_confidence':False}))
+                 'suspected_reprint_group':suspected.get(key, ''), 'source_independence':'not_verified', 'score_is_truth_confidence':False}))
     return merged
+
+
+def publication_status(item, freshness, now):
+    raw = item.raw or {}
+    if raw.get('publication_conflict'):
+        return 'conflict'
+    if not item.published_at:
+        return 'missing'
+    kind = raw.get('date_type') or raw.get('date_kind') or 'published'
+    if not raw.get('field_observations') and str(kind).lower() not in ('published','publication','published_at'):
+        return 'unverified'
+    value = str(item.published_at).strip()
+    days = {'day':1,'week':7,'month':30,'year':365}.get(freshness)
+    if not days:
+        return 'unverified'
+    try:
+        if re.fullmatch(r'\d{4}-\d{2}-\d{2}',value):
+            # Date-only metadata has calendar-day precision. Never invent a time of day.
+            age = (now.date() - datetime.fromisoformat(value).date()).days
+            return 'future' if age < 0 else 'expired' if age >= days else 'eligible'
+        stamp = datetime.fromisoformat(value)
+        if stamp.utcoffset() is None:
+            return 'unverified'
+        age = now - stamp
+        return 'future' if age < timedelta() else 'expired' if age > timedelta(days=days) else 'eligible'
+    except (ValueError, OverflowError):
+        return 'unverified'
+
+
+def ranked_window(provider_items, request, *, retain_all=False):
+    rows = aggregate_results(provider_items, None)
+    if request.freshness:
+        from dataclasses import replace
+        now = datetime.now(timezone.utc)
+        rows = [replace(row, raw={**(row.raw or {}), 'publication_window':publication_status(row,request.freshness,now)}) for row in rows]
+        rows.sort(key=lambda row:row.raw['publication_window']!='eligible')
+    return rows[:max(1,request.limit)] if request.limit is not None and not retain_all else rows
 
 
 @dataclass(frozen=True)
@@ -81,9 +128,13 @@ def coverage_decision(request: WebSearchRequest, items: Iterable[SearchProviderR
         triggers.append("unique_results_below_threshold")
     if not successful_providers:
         triggers.append("no_successful_free_or_quality_provider")
+    if request.freshness:
+        now = datetime.now(timezone.utc)
+        statuses = [publication_status(row, request.freshness, now) for row in rows]
+        if statuses.count('eligible') < min_results:
+            triggers.extend('freshness_required_'+reason for reason in sorted(set(statuses or ['missing'])-{'eligible'}))
+        rows = [row for row, state in zip(rows, statuses) if state == 'eligible']
     domains = {urlsplit(item.url).netloc.lower() for item in rows if item.url}
     if request.options.get('require_diverse_sources') and min_results > 1 and len(rows) >= min_results and len(domains) <= 1:
         triggers.append("domain_diversity_low")
-    if request.freshness and not any(item.published_at for item in rows):
-        triggers.append("freshness_required_missing")
     return CoverageDecision(sufficient=not triggers, triggers=triggers)
