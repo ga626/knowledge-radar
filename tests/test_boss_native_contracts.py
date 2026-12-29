@@ -107,3 +107,18 @@ def test_detail_preparation_does_not_execute_browser_request(monkeypatch):
     monkeypatch.setattr(opencli_bridge, 'invoke_page', lambda **kw: pytest.fail('unrelated driver preparation'))
     request = DetailRequest(url='https://www.zhipin.com/job_detail/fixture.html', platform='BOSS直聘')
     assert BossAdapter.prepare_detail(request) is request
+
+
+@pytest.mark.parametrize('salary,raw,expected', [
+    ('', '', 'missing'), ('   ', '12K', 'missing'), (None, '12K', 'missing'),
+    ('12K', '', 'readable_dom'), ('12K', '\ue000', 'obfuscated_dom'),
+    ('\ue000', '12K', 'obfuscated_dom'),
+])
+def test_search_salary_requires_readable_display_text(salary, raw, expected):
+    from collectors.platform.boss import _map_response
+    record = {'salary': salary, 'salary_raw': raw, 'salary_status': 'readable_dom'}
+    result = _map_response({'ok': True, 'data': {'items': [record]}}, operation='search')
+    item = result['items'][0]
+    assert item['salary_status'] == expected
+    assert item['salary_claim_allowed'] is (expected == 'readable_dom')
+    assert ('salary' in item['missing_fields']) == (expected != 'readable_dom')

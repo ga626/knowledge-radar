@@ -669,6 +669,7 @@ class TaskService:
             except (ValueError, KeyError, TypeError):
                 return {**response, "status": "artifact_corrupt", "error": "artifact identity or schema mismatch"}
             response["partial_result"] = (task["status"] != "completed"
+                or response['result'].get('status') == 'partial'
                 or response["result"].get("enhancement_status") in {"queued", "partial"}
                 or bool(response['result'].get('evidence_storage_gaps'))
                 or (response['result'].get('content_coverage') or {}).get('request_satisfied') is False)
@@ -730,7 +731,9 @@ class TaskService:
             from runtime.research_index import ResearchIndex
             final = response.get("result") or {"error":task.get("error_code") or task["status"]}
             from runtime.research_index import query_outcome
-            state = query_outcome(final) if task["status"]=="completed" else "failed"
+            state = query_outcome(final) if task['status'] == 'completed' else 'failed'
+            if task['status'] == 'waiting_for_user':
+                state = 'waiting_for_user'
             query = job['payload']
             if query.get('research_task_id') and (query.get('family') or {}).get('family_id'):
                 ResearchIndex().query(query['research_task_id'],query['family'],status=state,result=final)

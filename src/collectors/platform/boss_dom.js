@@ -29,17 +29,18 @@
       seen.add(href.href);
       const card = a.closest('.job-card-wrapper,.job-card-box,.job-primary,li') || a;
       const take = (selectors) => txt(card, selectors);
+      const salary = take(['.salary','.job-salary']);
       items.push({
         id: (href.pathname.match(/\/job_detail\/([^/.]+)/) || [])[1] || '',
         title: take(['.job-name','.job-title']) || (a.innerText || '').trim().split('\n')[0],
         url: href.href,
         company: take(['.company-name','.company-text a','.company-title','a[href*="/gongsi/"]','a[href*="/gongsir/"]','.boss-name .company-name']),
-        salary: take(['.salary','.job-salary']),
+        salary,
         city: take(['.job-area','.company-location']),
         experience: take(['.tag-list li:nth-child(1)','.job-limit .tag-list li']),
         education: take(['.tag-list li:nth-child(2)']),
         desc: (card.innerText || '').trim(),
-        salary_status: /[\uE000-\uF8FF]/u.test((card.innerText || '')) ? 'obfuscated_dom' : 'readable_dom',
+        salary_status: /[\uE000-\uF8FF]/u.test(salary) ? 'obfuscated_dom' : (salary ? 'readable_dom' : 'missing'),
         platform: 'BOSS直聘', content_type: 'recruitment_job_candidate'
       });
     }
