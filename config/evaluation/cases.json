@@ -187,7 +187,7 @@
       }
     },
     {
-      "version": 3,
+      "version": 4,
       "oracle_version": 1,
       "capabilities": [
         "mcp.finalize_research_task"
@@ -195,12 +195,14 @@
       "dependencies": [
         "src/server.py",
         "src/runtime/composition.py",
-        "src/runtime/mcp_server.py"
+        "src/runtime/mcp_server.py",
+        "src/runtime/research_intake.py",
+        "src/runtime/research_ledger.py"
       ],
       "case_id": "surface.finalize_research_task",
       "executor": "surface",
       "entry": "finalize_research_task",
-      "signature": "arguments(posonlyargs=[], args=[arg(arg='research_task_id', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='kr_research 返回的研究任务 ID。'))])], ctx=Load()), ctx=Load())), arg(arg='ecology_outcomes', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Subscript(value=Name(id='List', ctx=Load()), slice=Name(id='EcologyOutcome', ctx=Load()), ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='每个 considered source ecology 的 outcome（used/strategic_skip/blocked/not_relevant/not_reached）、原因、receipt_ids；战略跳过/不相关还须 claim_gap_ids 和 reopen_condition。'))])], ctx=Load()), ctx=Load())), arg(arg='stop_rationale', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='模型自主停止的证据边际收益/边界理由。'))])], ctx=Load()), ctx=Load())), arg(arg='key_claims', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Subscript(value=Name(id='List', ctx=Load()), slice=Name(id='ResearchClaim', ctx=Load()), ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='关键主张及 supporting_evidence_ids、supporting_receipt_ids；高重要性主张缺少真实回执支持将返回 needs_repair。'))])], ctx=Load()), ctx=Load())), arg(arg='quality_status', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='可选报告检查观察，与Agent停止决定分开；未检查保持unknown。'))])], ctx=Load()), ctx=Load())), arg(arg='transcript_status', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='Codex transcript 可见性，如 available、partial 或 unavailable。'))])], ctx=Load()), ctx=Load())), arg(arg='report_path', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='所属项目已授权本地根中的最终 Markdown 文件，保留精确正文。'))])], ctx=Load()), ctx=Load())), arg(arg='evidence_path', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='可选证据sidecar路径。'))])], ctx=Load()), ctx=Load())), arg(arg='quality_receipt_path', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='可选哈希绑定质量回执，不作为交卷许可。'))])], ctx=Load()), ctx=Load())), arg(arg='summary_text', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='没有本地报告时提交作者的实际收尾总结，可简述取消或无结果。')), keyword(arg='max_length', value=BinOp(left=BinOp(left=Constant(value=2), op=Mult(), right=Constant(value=1024)), op=Mult(), right=Constant(value=1024)))])], ctx=Load()), ctx=Load()))], kwonlyargs=[], kw_defaults=[], defaults=[Constant(value=''), Constant(value='unavailable'), Constant(value=''), Constant(value=''), Constant(value=''), Constant(value='')])",
+      "signature": "arguments(posonlyargs=[], args=[arg(arg='research_task_id', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='kr_research 返回的研究任务 ID。'))])], ctx=Load()), ctx=Load())), arg(arg='ecology_outcomes', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Subscript(value=Name(id='List', ctx=Load()), slice=Name(id='EcologyOutcome', ctx=Load()), ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='每个 considered source ecology 的 outcome（used/strategic_skip/blocked/not_relevant/not_reached）、原因、receipt_ids；战略跳过/不相关还须 claim_gap_ids 和 reopen_condition。'))])], ctx=Load()), ctx=Load())), arg(arg='stop_rationale', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='模型自主停止的证据边际收益/边界理由。'))])], ctx=Load()), ctx=Load())), arg(arg='key_claims', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Subscript(value=Name(id='List', ctx=Load()), slice=Name(id='ResearchClaim', ctx=Load()), ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='关键主张及 supporting_evidence_ids、supporting_receipt_ids；高重要性主张缺少真实回执支持会记录 recorded_with_gaps。'))])], ctx=Load()), ctx=Load())), arg(arg='quality_status', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='可选报告检查观察，与Agent停止决定分开；未检查保持unknown。'))])], ctx=Load()), ctx=Load())), arg(arg='transcript_status', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='Codex transcript 可见性，如 available、partial 或 unavailable。'))])], ctx=Load()), ctx=Load())), arg(arg='report_path', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='所属项目已授权本地根中的最终 Markdown 文件，保留精确正文。'))])], ctx=Load()), ctx=Load())), arg(arg='evidence_path', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='可选证据sidecar路径。'))])], ctx=Load()), ctx=Load())), arg(arg='quality_receipt_path', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='可选哈希绑定质量回执，不作为交卷许可。'))])], ctx=Load()), ctx=Load())), arg(arg='summary_text', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='没有本地报告时提交作者的实际收尾总结，可简述取消或无结果。')), keyword(arg='max_length', value=BinOp(left=BinOp(left=Constant(value=2), op=Mult(), right=Constant(value=1024)), op=Mult(), right=Constant(value=1024)))])], ctx=Load()), ctx=Load())), arg(arg='delivery', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[BinOp(left=Name(id='DeliveryOptions', ctx=Load()), op=BitOr(), right=Constant(value=None)), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='同任务单次交付：作者结果、来源、审查意见与主研决定。仅提供可导出的材料。'))])], ctx=Load()), ctx=Load()))], kwonlyargs=[], kw_defaults=[], defaults=[Constant(value=''), Constant(value='unavailable'), Constant(value=''), Constant(value=''), Constant(value=''), Constant(value=''), Constant(value=None)])",
       "layer": "contract",
       "auto": true,
       "success": "注册名、签名、文档一致；不证明平台连通。"
@@ -1514,8 +1516,8 @@
     },
     {
       "case_id": "task.durable",
-      "version": 13,
-      "oracle_version": 13,
+      "version": 14,
+      "oracle_version": 14,
       "capabilities": [
         "task.lifecycle"
       ],
@@ -1639,8 +1641,8 @@
         "tests/test_recruitment_address.py",
         "src/runtime/recruitment_address.py"
       ],
-      "success": "真实隔离进程deadline/取消/重启/幂等；轻探针不被重调用堵塞；转写失败不可完成，已失效缓存可重执行，结果无自身阻塞引用。 对话研究、普通工具回执、固定原文回读和同账本完成检查连通；网页拒绝研究状态写入。 现行视频采集/增强真实边界下失败转写不进入证据，基础正文及真实子任务保留。 研究停止记录保留中文重开条件，报告检查未知不冒充通过。 风控持久冷却、释放执行槽、原deadline、取消和重启、有界单探测租约；登录和未知执行结果不重放。 招聘交接：监督者Host路径与预览隔离、明确冷却不转人工、明确人工不后台重探、终态投影不残留等待。 仅离线回归，不证明正式安装或真实平台已恢复。 网页回退地址来源不得冒充原生DOM。",
-      "change_reason": "2026-11-13: 分阶段时钟、引用交接、分页、媒体与PDF工作集、缓存保护及迟到候选的离线回归；不代表正式平台已验证。"
+      "success": "真实隔离进程deadline/取消/重启/幂等；轻探针不被重调用堵塞；转写失败不可完成，已失效缓存可重执行，结果无自身阻塞引用。 对话研究、普通工具回执、固定原文回读和同账本完成检查连通；网页拒绝研究状态写入。 现行视频采集/增强真实边界下失败转写不进入证据，基础正文及真实子任务保留。 研究停止记录保留中文重开条件，报告检查未知不冒充通过。 风控持久冷却、释放执行槽、原deadline、取消和重启、有界单探测租约；登录和未知执行结果不重放。 招聘交接：监督者Host路径与预览隔离、明确冷却不转人工、明确人工不后台重探、终态投影不残留等待。 仅离线回归，不证明正式安装或真实平台已恢复。 网页回退地址来源不得冒充原生DOM。 恢复仅消费控制字段，重发前复核旧回执与操作边界。",
+      "change_reason": "恢复仅消费控制字段，重发前复核旧回执与操作边界。"
     },
     {
       "case_id": "account.facts",
@@ -2004,8 +2006,8 @@
     },
     {
       "case_id": "knowledge.agent_delivery",
-      "version": 15,
-      "oracle_version": 15,
+      "version": 16,
+      "oracle_version": 16,
       "capabilities": [
         "mcp.get_capabilities",
         "mcp.get_task_status",
@@ -2116,8 +2118,8 @@
         "tests/test_research_intake.py",
         "tests/test_archive_project_recovery.py"
       ],
-      "success": "候选实际MCP协议固定报告登记/检索/展开/授权/交付回读，跨进程、占用、崩溃、撤销与人改保护；不代表安装、真实Vault或云同步。 稳定项目身份、精确报告路径、全文流式分卷、双端幂等、移动/删除保护、备份恢复停用副作用。 默认state/logs分离及显式任务库路径均归档和备份，缺失任务结果拒绝成功，旧快照可恢复且重绑定结果路径。 来源目录、策略树与工具合同同源校验，暂停语义及输出校验、生成物反向破坏与时间无关生成检查通过。 显式旧Vault布局迁移、固定正文与报告版本、人改保护及中断续接。 关键命题/替代/撤证及报告hash绑定、中文审阅表实际同版交付、来源换版失效及语义挑战的声明传递；不宣称程序语义判真。 2026-11-11：稳定项目身份及旧scope/目录owner兼容；Vault要求继承、local_only与双端收据；未绑定任务/有界孤儿发现、分页与只读界面缺口投影。 仅隔离源码合同验证；不代表正式安装或真实账号与桌面验收。 宿主URL/ref错配拒绝固定，合法声明重定向保留且不升级原生核验；旧批次原版本不变。 默认上下文投影不读无关浏览器历史，静态目录可展开，真实错误/固定证据/续读不丢；引用文件单独变化进入插件身份，两套部署结果一致。 三类调研按原日期交付，报告与可留存的来源正文分别回读，离线恢复及仅本机限制有效；历史归属更正受单任务授权和固定版本约束。",
-      "change_reason": "补入跨来源交付和单任务历史恢复的回归验证。"
+      "success": "候选实际MCP协议固定报告登记/检索/展开/授权/交付回读，跨进程、占用、崩溃、撤销与人改保护；不代表安装、真实Vault或云同步。 稳定项目身份、精确报告路径、全文流式分卷、双端幂等、移动/删除保护、备份恢复停用副作用。 默认state/logs分离及显式任务库路径均归档和备份，缺失任务结果拒绝成功，旧快照可恢复且重绑定结果路径。 来源目录、策略树与工具合同同源校验，暂停语义及输出校验、生成物反向破坏与时间无关生成检查通过。 显式旧Vault布局迁移、固定正文与报告版本、人改保护及中断续接。 关键命题/替代/撤证及报告hash绑定、中文审阅表实际同版交付、来源换版失效及语义挑战的声明传递；不宣称程序语义判真。 2026-11-11：稳定项目身份及旧scope/目录owner兼容；Vault要求继承、local_only与双端收据；未绑定任务/有界孤儿发现、分页与只读界面缺口投影。 仅隔离源码合同验证；不代表正式安装或真实账号与桌面验收。 宿主URL/ref错配拒绝固定，合法声明重定向保留且不升级原生核验；旧批次原版本不变。 默认上下文投影不读无关浏览器历史，静态目录可展开，真实错误/固定证据/续读不丢；引用文件单独变化进入插件身份，两套部署结果一致。 三类调研按原日期交付，报告与可留存的来源正文分别回读，离线恢复及仅本机限制有效；历史归属更正受单任务授权和固定版本约束。 同一终稿审阅阶段缺失、换人、过期及待交提示。",
+      "change_reason": "同一终稿审阅阶段缺失、换人、过期及待交提示。"
     },
     {
       "case_id": "surface.read_knowledge",
@@ -2188,8 +2190,8 @@
     },
     {
       "case_id": "runtime.product_form",
-      "version": 6,
-      "oracle_version": 6,
+      "version": 7,
+      "oracle_version": 7,
       "capabilities": [
         "runtime.product_form"
       ],
@@ -2255,14 +2257,14 @@
         "tests/test_console_access.py",
         "tests/test_console_runtime.mjs"
       ],
-      "success": "真实隔离进程验证单owner、MCP/CLI固定证据一致、客户端断连继续、取消/deadline、崩溃显式恢复、请求幂等、安装维护与不覆盖；不涉及真实账号、付费、宿主刷新或安装。 备用通道按所选制品合同核目录，兼容旧注册声明；分阶段错误脱敏且未知执行结果不重放，不冒充原生恢复。 用户数据根迁移、内部Vault身份重绑定、随包扩展稳定路径及旧资产保护。 薄MCP目录不依赖内核启动；退出句柄绑定真实venv内核，有界恢复与显式解熔断；二十次短stdio连接保持原内核代际。 内核外状态与错误交接、有限bootstrap事实分类、持久预算与单次恢复分离、未知消费不重放、运行卡同源权限和预览只读。",
-      "change_reason": "2026-11-10 runtime recovery control: read-only state, bounded recovery, persistent receipts, independent console controls.",
+      "success": "真实隔离进程验证单owner、MCP/CLI固定证据一致、客户端断连继续、取消/deadline、崩溃显式恢复、请求幂等、安装维护与不覆盖；不涉及真实账号、付费、宿主刷新或安装。 备用通道按所选制品合同核目录，兼容旧注册声明；分阶段错误脱敏且未知执行结果不重放，不冒充原生恢复。 用户数据根迁移、内部Vault身份重绑定、随包扩展稳定路径及旧资产保护。 薄MCP目录不依赖内核启动；退出句柄绑定真实venv内核，有界恢复与显式解熔断；二十次短stdio连接保持原内核代际。 内核外状态与错误交接、有限bootstrap事实分类、持久预算与单次恢复分离、未知消费不重放、运行卡同源权限和预览只读。 真实隔离进程核查同一审查员分阶段意见与交付版本。",
+      "change_reason": "真实隔离进程核查同一审查员分阶段意见与交付版本。",
       "owned_host_process": true
     },
     {
       "case_id": "research.incremental_evidence",
-      "version": 8,
-      "oracle_version": 8,
+      "version": 10,
+      "oracle_version": 10,
       "capabilities": [
         "research.incremental_evidence",
         "mcp.update_research"
@@ -2274,7 +2276,8 @@
         "tests/test_research_mechanism_verification.py",
         "tests/test_research_state_review.py",
         "tests/test_research_contract_regressions.py",
-        "tests/test_research_review_contracts.py"
+        "tests/test_research_review_contracts.py",
+        "tests/test_search_aggregation.py"
       ],
       "layer": "contract",
       "auto": true,
@@ -2304,10 +2307,14 @@
         "tests/fixtures/research_semantic_challenges.json",
         "src/runtime/research_archive.py",
         "src/kr_core/source_urls.py",
-        "config/codex-product/plugin/knowledgeradar-research/skills/research/SKILL.md"
+        "config/codex-product/plugin/knowledgeradar-research/skills/research/SKILL.md",
+        "src/kr_core/evidence_store.py",
+        "src/search_providers/providers.py",
+        "scripts/kr_evaluate.py",
+        "tests/test_search_aggregation.py"
       ],
-      "success": "候选与行动回执对账、真实详情固定版本、主张评审与有效定位、范围修订和来源换版待复核、多语言视角缺口、反证和退出决定可回读；程序不裁定语义饱和，不代表账号或安装验收。 合法自定义ID、需求分部覆盖、事后关联留痕、异步意图持久化和探索处置；语义保持未审阅。 关键命题/替代/撤证及报告hash绑定、中文审阅表实际同版交付、来源换版失效及语义挑战的声明传递；不宣称程序语义判真。 调查修订、显式同版语义复用、反证影响、同源/共同偏差组撤证和上游排除、旧报告审阅过时提示及新固定稿同版交付。合成挑战只验证声明传递，不证明真实调查质量提升。",
-      "change_reason": "2026-11-10 调查深度审计：以红绿反例补充既有研究合同，保持固定报告与用户改稿，增加六类推断错位挑战。"
+      "success": "候选与行动回执对账、真实详情固定版本、主张评审与有效定位、范围修订和来源换版待复核、多语言视角缺口、反证和退出决定可回读；程序不裁定语义饱和，不代表账号或安装验收。 合法自定义ID、需求分部覆盖、事后关联留痕、异步意图持久化和探索处置；语义保持未审阅。 关键命题/替代/撤证及报告hash绑定、中文审阅表实际同版交付、来源换版失效及语义挑战的声明传递；不宣称程序语义判真。 调查修订、显式同版语义复用、反证影响、同源/共同偏差组撤证和上游排除、旧报告审阅过时提示及新固定稿同版交付。合成挑战只验证声明传递，不证明真实调查质量提升。 核查混合语言和单边调查反馈、跨行定位、重复来源与发布时间窗，并区分审查员漏判、误杀及主研误改。",
+      "change_reason": "核查混合语言和单边调查反馈、跨行定位、重复来源与发布时间窗，并区分审查员漏判、误杀及主研误改。"
     },
     {
       "case_id": "fixture.github_objects",

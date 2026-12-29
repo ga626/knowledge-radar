@@ -227,3 +227,130 @@ def test_link_only_and_uncited_observed_text_survive_delivery(workspace):
     assert any("出处（仅链接）" in body and "https://example.com/only" in body for body in files)
     with pytest.raises(ValueError, match="source_text_required"):
         dispatch(store, "receive_research", **fields(sources=[{**sources[1], "text": ""}]))
+
+
+@pytest.mark.parametrize('state',['cancelled','no_result','partial','completed'])
+def test_one_owner_for_mixed_research_and_returned_decisions(workspace, state):
+    import hashlib
+    from runtime.composition import kr_research, finalize_research_task
+    store,local,vault,settings=workspace
+    dispatch(store,'configure_research_archive',**settings)
+    t=kr_research(task='one mixed task', project_id='p')['research_task']
+    tid=t['research_task_id']
+    with pytest.raises(ValueError,match='original_delivery_identity'):
+        dispatch(store,'receive_research',**fields(research_task_id=tid))
+    options=dict(result_state=state,tools=['official','plugin'],findings=[
+        dict(role='check',agent_id='a',phase='evidence',observation='missing baseline',reference='ref1'),
+        dict(role='reviewer',agent_id='b',phase='draft',observation='scope',decision='narrow',
+             rationale='denominator not given',reference='ref1',draft_sha256=hashlib.sha256(b'old').hexdigest())])
+    args=dict(research_task_id=tid,ecology_outcomes=[],key_claims=[],stop_rationale='bounded',summary_text='actual conclusion',delivery=options)
+    receipt=finalize_research_task(**args)
+    assert receipt['archive_intake']['receipt_id']==t['archive']['receipt_id']
+    assert receipt['archive_intake']['result_state']==state
+    assert receipt['closeout']['completion_facts']['draft_review']=='stale_or_unbound'
+    assert receipt['closeout']['completion_facts']['missing_review_phases']==['plan','evidence','draft']
+    assert finalize_research_task(**args)['archive_intake']['status']=='delivered'
+    assert not finalize_research_task(**{**args,'summary_text':'changed'})['archive_intake']['durably_received']
+    assert next(vault.rglob('总报告.md')).read_text('utf8')=='actual conclusion'
+    with store.connection() as c:
+        assert c.execute('SELECT count(*) FROM intake_items WHERE task=?',(tid,)).fetchone()[0]==1
+
+
+def test_external_first_reuses_original_time_and_identity(workspace):
+    from runtime.research_intake import native_registration, native_closeout, DeliveryOptions
+    store,local,vault,settings=workspace
+    dispatch(store,'configure_research_archive',**settings)
+    item=ledger.open_task(objective='check',budget='default',considered=[],task_id='existing',project_id='p')
+    data={**fields(research_task_id='existing'),'content':'','result_state':'awaiting_summary'}
+    before=dispatch(store,'receive_research',**data)
+    assert native_registration(item)['receipt_id']==before['receipt_id']
+    result=native_closeout(item,'',summary_text='done',delivery=DeliveryOptions(result_state='partial'))
+    assert result['status']=='delivered' and result['receipt_id']==before['receipt_id']
+
+
+def test_batch_101_missing_and_replayed(workspace):
+    from runtime.composition import kr_research, finalize_research_task
+    store,local,vault,settings=workspace
+    dispatch(store,'configure_research_archive',**settings)
+    tid=kr_research(task='batch test', project_id='p')['research_task']['research_task_id']
+    def batch(n,ids):
+        return dispatch(store,'stage_research_sources',project_id='p',research_task_id=tid,number=n,total=2,
+                        sources=[dict(title='source',reference=f'entry-{i}',url=f'https://example.com/{i}',coverage='link_only') for i in ids])['batch_id']
+    second=batch(2,[101]);assert batch(2,[101])==second
+    def finish(ids):
+        return finalize_research_task(research_task_id=tid,ecology_outcomes=[],key_claims=[],stop_rationale='done',
+                        summary_text='report',delivery={'result_state':'partial','batch_ids':ids})['archive_intake']
+    assert not finish([second])['durably_received'] and not list(vault.rglob('*.md'))
+    first=batch(1,range(1,101))
+    assert not finish([second,first])['durably_received']
+    assert finish([first,second])['status']=='delivered'
+    text=''.join(p.read_text('utf8') for p in vault.rglob('*.md'))
+    assert 'entry-101' in text and 'entry-100' in text
+
+
+def test_no_premature_delivery_if_ledger_write_fails(workspace,monkeypatch):
+    from runtime.composition import kr_research,finalize_research_task
+    store,_,vault,settings=workspace
+    dispatch(store,'configure_research_archive',**settings)
+    tid=kr_research(task='crash test',project_id='p')['research_task']['research_task_id']
+    args=dict(research_task_id=tid,ecology_outcomes=[],key_claims=[],stop_rationale='done',summary_text='original')
+    def fail(*args):
+        raise OSError('disk full')
+    with monkeypatch.context() as m:
+        m.setattr(ledger,'_write',fail)
+        with pytest.raises(OSError):
+            finalize_research_task(**args)
+    ResearchIntake(DeliveryStore()).maintain()
+    assert not list(vault.rglob('*.md'))
+    assert finalize_research_task(**args)['archive_intake']['status']=='delivered'
+    assert len(list(vault.rglob('总报告.md')))==1
+
+
+def test_competing_producers_claim_one_receipt(workspace):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    store,local,vault,settings=workspace
+    ledger.open_task(objective='race',budget='',considered=[],task_id='race',project_id='p')
+    barrier=Barrier(2)
+    def submit(writer):
+        data={**fields(research_task_id='race'),'producer':writer}
+        barrier.wait(10)
+        try:
+            return dispatch(store,'receive_research',**data)['status']
+        except ValueError as exc:
+            return str(exc)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(submit,['a','b']))==['use_original_delivery_identity','waiting_project']
+    info=ResearchIntake(store).diagnostics('p','race')
+    assert info['versions'][0]['count']==1 and info['target']=='not_configured'
+    dispatch(store,'configure_research_archive',**settings)
+    ResearchIntake(store).maintain()
+    assert len(list(vault.rglob('总报告.md')))==1
+
+
+def test_revision_only_with_fresh_target_and_previous_version(workspace):
+    from runtime.composition import kr_research,finalize_research_task
+    store,local,vault,settings=workspace
+    dispatch(store,'configure_research_archive',**settings)
+    task=kr_research(task='rev',project_id='p')['research_task']
+    tid=task['research_task_id']
+    kwargs=dict(research_task_id=tid,ecology_outcomes=[],key_claims=[],stop_rationale='ok')
+    assert finalize_research_task(**kwargs,summary_text='old')['archive_intake']['status']=='delivered'
+    path=local/'v2.md';path.write_text('new','utf8')
+    options=dict(version='v2',result_state='partial')
+    assert not finalize_research_task(**kwargs,report_path=str(path),delivery=options)['archive_intake']['durably_received']
+    options['previous_version']='final'
+    assert finalize_research_task(**kwargs,report_path=str(path),delivery=options)['archive_intake']['status']=='delivered'
+    assert {'old','new'} <= {x.read_text('utf8') for x in local.rglob('*.md')}
+
+
+def test_byte_bounds_and_invalid_role_reuse():
+    from runtime.research_intake import ReceiveResearch, DeliveryOptions
+    limit=2*1024*1024
+    data={'action':'receive_research',**fields(),'content':'汉'*(limit//3)+'ab'}
+    request=ReceiveResearch.model_validate(data)
+    assert len(request.content.encode())==limit
+    with pytest.raises(ValueError,match='report_too_large'):
+        ReceiveResearch.model_validate({**data,'content':request.content+'x'})
+    with pytest.raises(ValueError,match='distinct_agents'):
+        DeliveryOptions(result_state='partial',findings=[dict(role=r,agent_id='one',phase='plan',observation='test') for r in ['reviewer','check']])

@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import closing
 from datetime import datetime
 import hashlib
+import json
 import logging
 from pathlib import Path
 import re
@@ -67,7 +68,61 @@ class IntakeSource(Contract):
         return self
 
 
+class SourceBatch(Contract):
+    action: Literal['stage_research_sources']
+    project_id: str = Field(min_length=1, max_length=200)
+    research_task_id: str = Field(pattern='^[A-Za-z0-9_-]{1,96}$')
+    version: str = Field(default='final', min_length=1, max_length=48)
+    number: int = Field(ge=1, le=1000)
+    total: int = Field(ge=1, le=1000)
+    sources: list[IntakeSource] = Field(min_length=1, max_length=100)
+
+    @model_validator(mode='after')
+    def bounds(self):
+        if self.number > self.total or sum(len(x.text.encode()) for x in self.sources) > 2 * 1024 * 1024:
+            raise ValueError('invalid_source_batch_size_or_number')
+        return self
+
+
+class ResearchFinding(Contract):
+    role: Literal['check', 'reviewer']
+    agent_id: str = Field(min_length=1, max_length=128)
+    phase: Literal['plan', 'evidence', 'draft', 'unavailable']
+    observation: str = Field(min_length=1, max_length=2000)
+    reference: str = Field(default='', max_length=500)
+    decision: Literal['adopt', 'reject', 'narrow', 'withdrawn', 'unresolved', 'not_applicable'] = 'unresolved'
+    rationale: str = Field(default='', max_length=1000)
+    draft_sha256: str = Field(default='', pattern='^(?:[a-f0-9]{64})?$')
+
+    @model_validator(mode='after')
+    def resolution(self):
+        if self.decision in ('adopt', 'reject', 'narrow') and not (self.reference.strip() and self.rationale.strip()):
+            raise ValueError('decision_requires_reference_and_reason')
+        return self
+
+
+class DeliveryOptions(Contract):
+    result_state: Literal['completed', 'partial', 'cancelled', 'no_result']
+    tools: list[str] = Field(default_factory=list, max_length=40)
+    sources: list[IntakeSource] = Field(default_factory=list, max_length=100)
+    batch_ids: list[str] = Field(default_factory=list, max_length=1000)
+    version: str = Field(default='final', min_length=1, max_length=48)
+    previous_version: str = Field(default='', max_length=48)
+    expected_revision: int | None = Field(default=None, ge=0)
+    findings: list[ResearchFinding] = Field(default_factory=list, max_length=60)
+
+    @model_validator(mode='after')
+    def roles(self):
+        agents = {}
+        for finding in self.findings:
+            if agents.setdefault(finding.agent_id, finding.role) != finding.role:
+                raise ValueError('independent_roles_require_distinct_agents')
+        return self
+
+
 class ReceiveResearch(IntakeStatus):
+    batch_ids: list[str] = Field(default_factory=list, max_length=1000)
+    previous_version: str = Field(default='', max_length=48)
     action: Literal["receive_research"]
     source_class: Literal["kr_native", "codex_official", "external_plugin"]
     title: str = Field(min_length=1, max_length=80)
@@ -107,7 +162,7 @@ class ReceiveResearch(IntakeStatus):
             raise ValueError(
                 "pending_record_must_be_empty_and_final_record_requires_summary"
             )
-        if self.sources and self.result_state == "awaiting_summary":
+        if (self.sources or self.batch_ids) and self.result_state == "awaiting_summary":
             raise ValueError("submit_sources_with_completed_result")
         if sum(len(item.text.encode("utf-8")) for item in self.sources) > 2 * 1024 * 1024:
             raise ValueError("combined_source_text_too_large")
@@ -153,6 +208,10 @@ class ResearchIntake:
                 CREATE TABLE IF NOT EXISTS intake_items(
                   id TEXT PRIMARY KEY, project TEXT NOT NULL, task TEXT NOT NULL, fingerprint TEXT NOT NULL,
                   envelope TEXT NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL, due REAL NOT NULL);
+                CREATE INDEX IF NOT EXISTS intake_identity ON intake_items(project,task);
+                CREATE TABLE IF NOT EXISTS intake_batches(
+                  project TEXT, task TEXT, version TEXT, number INTEGER, total INTEGER,
+                  id TEXT UNIQUE, body TEXT, PRIMARY KEY(project,task,version,number));
                 CREATE INDEX IF NOT EXISTS intake_due ON intake_items(due, state);
                 CREATE TABLE IF NOT EXISTS intake_targets(id TEXT PRIMARY KEY, settings TEXT NOT NULL);
             """)
@@ -168,6 +227,20 @@ class ResearchIntake:
                     "SELECT 1 FROM sqlite_master WHERE name='intake_items' AND type='table'"
                 ).fetchone()
             )
+
+    def diagnostics(self, project, task):
+        if not project:
+            return {'target':'project_required'}
+        bound = self.archive._context(task)
+        target = ('task_binding' if bound and canonical_project_id(bound['project_id']) == project
+                  else 'project_default' if self.config(project) else 'not_configured')
+        if not self.enabled():
+            return {'target':target, 'versions':[]}
+        with closing(sqlite3.connect(self.store.db.resolve().as_uri() + '?mode=ro',uri=True)) as conn:
+            rows = conn.execute("""SELECT coalesce(json_extract(envelope,'$.version'),'final'),count(*),min(id),min(state)
+                FROM intake_items WHERE project=? AND task=? GROUP BY 1 ORDER BY max(rowid) DESC LIMIT 20""",(project,task)).fetchall()
+        return {'target':target,'versions':[{'version':v,'count':n,'state':state if n==1 else 'needs_review',
+                'receipt_id':rid if n==1 else None} for v,n,rid,state in rows]}
 
     def config(self, project):
         if not self.enabled():
@@ -224,6 +297,51 @@ class ResearchIntake:
             "inbox": str(folder) if request.enable_inbox else None,
         }
 
+    @staticmethod
+    def _owners(conn, project, task, version):
+        return conn.execute("""SELECT id,envelope FROM intake_items WHERE project=? AND task=?
+            AND coalesce(json_extract(envelope,'$.version'),'final')=?""", (project, task, version)).fetchall()
+
+    def owner(self, project, task, version):
+        if not self.enabled():
+            return None
+        with closing(sqlite3.connect(self.store.db.resolve().as_uri() + '?mode=ro', uri=True)) as conn:
+            rows = self._owners(conn, project, task, version)
+        if len(rows) > 1:
+            raise ValueError('multiple_historical_intakes_review_required')
+        return ReceiveResearch.model_validate_json(rows[0][1]) if rows else None
+
+    def stage(self, batch):
+        item = ledger._read(batch.research_task_id)
+        if not item or canonical_project_id(item.get('project_id')) != batch.project_id:
+            raise ValueError('batch_task_or_project_mismatch')
+        self._ensure()
+        scope = (batch.project_id, batch.research_task_id, batch.version)
+        key = digest(batch.model_dump())
+        with self.store.connection() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            rows = conn.execute('SELECT number,total,id FROM intake_batches WHERE project=? AND task=? AND version=?', scope).fetchall()
+            if any(total != batch.total or (num == batch.number and old != key) for num,total,old in rows):
+                raise ValueError('source_batch_already_fixed')
+            if not any(old == key for _,_,old in rows):
+                if any(json.loads(raw)['result_state'] != 'awaiting_summary' for _,raw in self._owners(conn,*scope)):
+                    raise ValueError('version_already_closed_use_new_version')
+                conn.execute('INSERT INTO intake_batches VALUES(?,?,?,?,?,?,?)', (*scope,batch.number,batch.total,key,batch.model_dump_json()))
+        return {'status':'staged', 'batch_id':key, 'number':batch.number, 'total':batch.total}
+
+    def _sources(self, request):
+        yield from request.sources
+        for key in request.batch_ids:
+            with self.store.connection() as conn:
+                row = conn.execute('SELECT body FROM intake_batches WHERE id=? AND project=? AND task=? AND version=?',
+                                   (key,request.project_id,request.research_task_id,request.version)).fetchone()
+            if not row:
+                raise ValueError('source_batch_missing')
+            batch = SourceBatch.model_validate_json(row[0])
+            if digest(batch.model_dump()) != key:
+                raise ValueError('source_batch_mismatch')
+            yield from batch.sources
+
     def status(self, key):
         if not self.enabled():
             return {"status": "not_found", "receipt_id": key}
@@ -231,11 +349,12 @@ class ResearchIntake:
             sqlite3.connect(self.store.db.resolve().as_uri() + "?mode=ro", uri=True)
         ) as conn:
             row = conn.execute(
-                "SELECT task,state,reason,project FROM intake_items WHERE id=?", (key,)
+                "SELECT task,state,reason,project,envelope FROM intake_items WHERE id=?", (key,)
             ).fetchone()
         if not row:
             return {"status": "not_found", "receipt_id": key}
-        task, state, reason, project = row
+        task, state, reason, project, raw = row
+        envelope = json.loads(raw)
         bound = self.archive._context(task)
         if bound and canonical_project_id(bound["project_id"]) != project:
             details = {"status": "project_mismatch"}
@@ -250,16 +369,24 @@ class ResearchIntake:
         return {
             "status": state,
             "reason": reason,
+            **({'next_action':'reconcile_original_submission_with_ledger_do_not_replay_sources'}
+               if state=='pending_ledger' else {}),
             "durably_received": True,
             "receipt_id": key,
             "research_task_id": row[0],
+            "result_state": envelope["result_state"],
+            "version": envelope.get("version", "final"),
+            "previous_version": envelope.get("previous_version", ""),
+            "batch_count": len(envelope.get("batch_ids", [])),
+            "author_sha256": hashlib.sha256(envelope["content"].encode()).hexdigest(),
             "archive": details,
         }
 
-    def receive(self, request):
+    def receive(self, request, *, defer=False):
         key = receipt_id(request)
         body = request.model_dump_json()
-        fingerprint = digest(request.model_dump(exclude={"sources"} if not request.sources else set()))
+        # Keep the pre-batch receipt fingerprint byte-compatible.
+        fingerprint = digest(request.model_dump(exclude={name for name in ('sources','batch_ids','previous_version') if not getattr(request,name)}))
         task = (
             request.research_task_id
             or "kr-research-"
@@ -269,6 +396,26 @@ class ResearchIntake:
         )
         self._ensure()
         with self.store.connection() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            scope = (request.project_id, task, request.version)
+            owners = self._owners(conn, *scope)
+            if len(owners) > 1:
+                raise ValueError('multiple_historical_intakes_review_required')
+            if owners and owners[0][0] != key:
+                raise ValueError('use_original_delivery_identity')
+            if request.result_state != 'awaiting_summary':
+                batches = conn.execute('SELECT id,total FROM intake_batches WHERE project=? AND task=? AND version=? ORDER BY number', scope).fetchall()
+                if [row[0] for row in batches] != request.batch_ids or any(row[1] != len(batches) for row in batches):
+                    raise ValueError('source_batches_incomplete_or_out_of_order')
+            if not owners and request.result_state != 'awaiting_summary':
+                pending = conn.execute("""SELECT id FROM intake_items WHERE project=? AND task=?
+                    AND state IN ('pending_ledger','awaiting_summary','waiting_delivery','waiting_project','queued') LIMIT 1""", scope[:2]).fetchone()
+                if pending:
+                    raise ValueError('original_version_still_pending')
+            if request.previous_version:
+                previous = self._owners(conn, request.project_id, task, request.previous_version)
+                if request.version == request.previous_version or len(previous) != 1 or json.loads(previous[0][1])['result_state'] == 'awaiting_summary':
+                    raise ValueError('previous_version_not_found_or_ambiguous')
             conn.execute(
                 "INSERT OR IGNORE INTO intake_items VALUES (?,?,?,?,?,'queued','',0)",
                 (key, request.project_id, task, fingerprint, body),
@@ -290,6 +437,7 @@ class ResearchIntake:
                 )
                 if (
                     original.result_state != "awaiting_summary"
+                    or (original.local_report_path and original.local_report_path != request.local_report_path)
                     or request.result_state == "awaiting_summary"
                     or any(
                         getattr(original, k) != getattr(request, k) for k in identity
@@ -297,29 +445,41 @@ class ResearchIntake:
                 ):
                     raise ValueError("intake_version_already_fixed")
                 conn.execute(
-                    "UPDATE intake_items SET fingerprint=?,envelope=?,state='queued',due=0 WHERE id=?",
+                    "UPDATE intake_items SET fingerprint=?,envelope=?,state='queued',reason='',due=0 WHERE id=?",
                     (fingerprint, body, key),
                 )
-        if request.result_state == "awaiting_summary":
-            with self.store.connection() as conn:
+            if defer:
+                conn.execute("UPDATE intake_items SET state='pending_ledger' WHERE id=? AND state='queued'", (key,))
+                return {'receipt_id':key,'durably_received':True,'status':'pending_ledger', 'fingerprint':fingerprint,
+                        'author_sha256':hashlib.sha256(request.content.encode()).hexdigest(), 'result_state':request.result_state,
+                        'version':request.version}
+            if request.result_state == "awaiting_summary":
                 conn.execute(
                     "UPDATE intake_items SET state='awaiting_summary',reason='author_summary_pending' WHERE id=? AND fingerprint=?",
                     (key, fingerprint),
                 )
-        else:
+        if request.result_state != "awaiting_summary":
             self.advance(key)
         return self.status(key)
 
     def advance(self, key):
         with file_write_lock(self.store.root / ("intake-" + key)):
             with self.store.connection() as conn:
-                task, body, state = conn.execute(
-                    "SELECT task,envelope,state FROM intake_items WHERE id=?", (key,)
+                task, body, state, fixed = conn.execute(
+                    "SELECT task,envelope,state,fingerprint FROM intake_items WHERE id=?", (key,)
                 ).fetchone()
             if state in {"delivered", "local_only"}:
                 return
+            if state == 'pending_ledger':
+                recorded = ledger._read(task) or {}
+                receipt = recorded.get('intake_intents',{}).get(key) or (recorded.get('closeout') or {}).get('intake_intent', {})
+                if receipt.get('receipt_id') != key or receipt.get('fingerprint') != fixed:
+                    with self.store.connection() as conn:
+                        conn.execute("UPDATE intake_items SET due=? WHERE id=? AND state='pending_ledger'",(time.time()+60,key))
+                    return
             request = ReceiveResearch.model_validate_json(body)
             try:
+                self.owner(request.project_id, task, request.version)
                 with self.store.connection() as conn:
                     target = conn.execute(
                         "SELECT settings FROM intake_targets WHERE id=?", (key,)
@@ -407,7 +567,7 @@ class ResearchIntake:
             )
         source_versions = []
         source_lines = []
-        for source in request.sources:
+        for source in self._sources(request):
             label = {"link_only": "仅链接", "excerpt": "摘录", "document_text": "交回的文档文字"}[source.coverage]
             source_lines.append(f"- {source.title}（{label}） · {source.reference}" + (f" · {source.url}" if source.url else ""))
             if source.text:
@@ -487,7 +647,7 @@ class ResearchIntake:
             return 0
         with self.store.connection() as conn:
             due = conn.execute(
-                "SELECT id FROM intake_items WHERE state IN ('queued','waiting_project','waiting_delivery') AND due<=? ORDER BY due,rowid LIMIT ?",
+                "SELECT id FROM intake_items WHERE state IN ('queued','waiting_project','waiting_delivery','pending_ledger') AND due<=? ORDER BY due,rowid LIMIT ?",
                 (time.time(), limit),
             ).fetchall()
             configured = conn.execute(
@@ -561,13 +721,17 @@ def native_registration(item):
         local_only=bool(item.get("archive_local_only")),
         result_state="awaiting_summary",
     )
-    existing = intake.status(receipt_id(request))
+    try:
+        owner = intake.owner(project, task, request.version)
+    except ValueError as exc:
+        return {'status':'needs_review', 'reason':str(exc)}
+    existing = intake.status(receipt_id(owner or request))
     if existing["status"] != "not_found":
         return existing
     return intake.receive(request)
 
 
-def native_closeout(item, report_path, *, store=None, summary_text=""):
+def native_closeout(item, report_path, *, store=None, summary_text="", delivery=None, defer=False):
     """Read the completed report only within its pre-authorized local destination."""
     from contextlib import ExitStack
     from runtime.knowledge_delivery import DeliveryStore, pin_directory
@@ -583,11 +747,21 @@ def native_closeout(item, report_path, *, store=None, summary_text=""):
         }
     intake = ResearchIntake(store or DeliveryStore())
     try:
+        version = delivery.version if delivery else 'final'
+        owner = intake.owner(project, task, version)
         bound = intake.archive._context(task)
+        if bound and canonical_project_id(bound['project_id']) != project:
+            raise ValueError('research_project_mismatch_use_explicit_adoption')
+        if delivery and not owner and bound and bound.get('report'):
+            if (delivery.previous_version != bound['report'].get('report_id') or not report_path
+                    or Path(report_path) == Path(bound['local_report_path'])):
+                raise ValueError('revision_requires_previous_version_and_new_path')
+        if owner and owner.local_report_path and Path(owner.local_report_path) != Path(report_path):
+            raise ValueError('intake_target_already_fixed')
         if report_path:
             settings = intake.config(project)
             if settings:
-                key = digest([project, "KnowledgeRadar", task, "final"])
+                key = receipt_id(owner) if owner else digest([project, "KnowledgeRadar", task, version])
                 with intake.store.connection() as conn:
                     fixed = conn.execute(
                         "SELECT settings FROM intake_targets WHERE id=?", (key,)
@@ -620,22 +794,27 @@ def native_closeout(item, report_path, *, store=None, summary_text=""):
         request = ReceiveResearch(
             action="receive_research",
             project_id=project,
-            producer="KnowledgeRadar",
-            source_task_id=task,
-            research_task_id=task,
-            source_class="kr_native",
+            producer=owner.producer if owner else "KnowledgeRadar",
+            source_task_id=owner.source_task_id if owner else task,
+            research_task_id=owner.research_task_id if owner else task,
+            version=version,
+            previous_version=delivery.previous_version if delivery else '',
+            source_class=owner.source_class if owner else "kr_native",
+            tools=delivery.tools if delivery else [],
+            sources=delivery.sources if delivery else [],
+            batch_ids=delivery.batch_ids if delivery else [],
             title=item.get("display_title") or str(item.get("objective") or task)[:80],
-            occurred_at=item["created_at"],
+            occurred_at=owner.occurred_at if owner else item["created_at"],
             content=summary_text,
             local_report_path=report_path,
             local_only=bool(
-                item.get("archive_local_only")
+                (owner and owner.local_only) or item.get("archive_local_only")
                 or (bound and not bound.get("vault_grant_id"))
             ),
-            result_state=(
+            result_state=delivery.result_state if delivery else (
                 "partial" if item.get("status") == "recorded_with_gaps" else "completed"
             ),
         )
-        return intake.receive(request)
+        return intake.receive(request, defer=defer)
     except (ValueError, OSError, sqlite3.Error) as exc:
         return {"status": "needs_review", "reason": str(exc), "durably_received": False}

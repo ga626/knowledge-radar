@@ -66,10 +66,50 @@ def query_families(objective, supplied=None):
         if row.get('intent') not in {'discovery', 'counterevidence', 'implementation', 'experience', 'citation_follow', 'gap_follow', 'pagination'}:
             raise ValueError('query_intent_required')
         ecology, resolution = normalize_ecology(row.get('source_ecology'))
-        result.append({'family_id': str(row.get('family_id') or 'query-' + hashlib.sha256((query+'|'+ecology+'|'+str(row.get('intent'))).encode()).hexdigest()[:16]), 'query': query, 'intent': row['intent'], 'language': str(row.get('language') or 'unknown')[:24], 'source_ecology': ecology, 'ecology_resolution': resolution, 'parent_event_id': str(row.get('parent_event_id') or ''), 'gap_id': str(row.get('gap_id') or ''), 'origin': 'executor_supplied', 'translation_verified': False})
+        result.append({'family_id': str(row.get('family_id') or 'query-' + hashlib.sha256(repr((query,ecology,row['intent'],row.get('language') or 'unknown',row.get('question_id') or '',row.get('gap_id') or '',row.get('action_id') or '')).encode()).hexdigest()[:16]), 'query': query, 'intent': row['intent'], 'language': str(row.get('language') or 'unknown')[:24], 'source_ecology': ecology, 'ecology_resolution': resolution, 'parent_event_id': str(row.get('parent_event_id') or ''), 'gap_id': str(row.get('gap_id') or ''), 'origin': 'executor_supplied', 'translation_verified': False})
         result[-1].update(question_id=str(row.get('question_id') or ''), action_id=str(row.get('action_id') or ''))
     return result
 
 
 def query_for_ecology(families, ecology):
     return next((row for row in families if row['source_ecology'] == ecology), next((row for row in families if row['source_ecology'] == '*'), None))
+
+
+def inquiry_followups(questions, queries, gaps, candidates):
+    """Observed coverage, never a requirement to search or a verdict on truth."""
+    actions = []
+    def add(reason, target='', **details):
+        actions.append(dict(reason=reason, target=target, **details))
+    by_id = {q['family_id']:q for q in queries}
+    hits, routes = set(), {}
+    for query in queries:
+        actual = by_id.get(query.get('shared_with'),query)
+        status = actual.get('status')
+        target = query.get('question_id') or query.get('gap_id')
+        if status in ('failed','skipped') or (status=='ok' and actual.get('returned_count')==0):
+            add('change_route' if status!='ok' else 'change_terms', target or '',
+                family_id=query['family_id'], outcome=status if status!='ok' else 'zero')
+        elif status in ('ok','partial') and actual.get('returned_count'):
+            hits.add(target)
+        routes.setdefault(str(query.get('query') or '').strip().casefold(),set()).add(query.get('source_ecology'))
+    unresolved = {gap['question_id'] for gap in gaps}
+    for q in questions:
+        qid=q['record_id']
+        if q.get('required',True) and not q.get('closed') and qid not in hits and qid in unresolved:
+            add('seek_missing_side' if len(questions)>1 and any(hits) else 'check_unobserved_question',qid,
+                question=q.get('text','')[:180])
+    for gap in gaps:
+        for key in ('populations','languages','regions','time_scope','content_scope','information_roles'):
+            missing=gap.get('missing_'+key)
+            if missing:
+                add('follow_'+key,gap['question_id'], missing=missing)
+    if any(len(v)>1 for k,v in routes.items() if k):
+        add('adapt_terms_to_channel')
+    if queries and not any(q.get('intent')=='counterevidence' and q.get('status') in ('ok','partial') for q in queries):
+        add('consider_counterexample_if_relevant')
+    for c in candidates:
+        if c.get('publication_conflict') or c.get('publication_window') not in ('eligible',None,''):
+            add('verify_publication_on_original',c['candidate_id'])
+        if c.get('suspected_reprint_group'):
+            add('trace_shared_origin',c['candidate_id'])
+    return actions

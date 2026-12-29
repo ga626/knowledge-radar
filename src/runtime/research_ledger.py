@@ -894,7 +894,7 @@ def _quality_receipt_ok(*, report_path: str, evidence_path: str, quality_receipt
     )
 
 
-def close_task(*, task_id: str, ecology_outcomes: list[dict[str, Any]], stop_rationale: str, key_claims: list[dict[str, Any]], quality_status: str = "", transcript_status: str = "unavailable", report_path: str = "", evidence_path: str = "", quality_receipt_path: str = "") -> dict[str, Any]:
+def close_task(*, task_id: str, ecology_outcomes: list[dict[str, Any]], stop_rationale: str, key_claims: list[dict[str, Any]], quality_status: str = "", transcript_status: str = "unavailable", report_path: str = "", evidence_path: str = "", quality_receipt_path: str = "", delivery=None, stage_intent=None) -> dict[str, Any]:
     """记录执行、证据与报告检查事实；缺口不阻断Agent自主停止。"""
     # 固定时点观察，不在ledger锁内取得归档锁，也不触发交付/恢复。
     from runtime.research_archive import ResearchArchive
@@ -939,6 +939,8 @@ def close_task(*, task_id: str, ecology_outcomes: list[dict[str, Any]], stop_rat
         payload = _read(task_id)
         if not payload:
             return {"schema": SCHEMA, "status": "unknown_task", "research_task_id": task_id}
+        if delivery and delivery.expected_revision is not None and delivery.expected_revision != payload.get('revision', 0):
+            raise ValueError('research_ledger_revision_conflict')
         accepted = {"used", "strategic_skip", "blocked", "not_relevant", "not_reached"}
         by_ecology = {
             str(item.get("source_ecology") or ""): item
@@ -1079,6 +1081,50 @@ def close_task(*, task_id: str, ecology_outcomes: list[dict[str, Any]], stop_rat
             "research_feedback": research_feedback,
             "host_boundary": "Standard MCP does not receive Codex host call IDs; transcript association remains post-hoc and may be ambiguous under concurrency.",
         }
+        facts = payload['closeout']['completion_facts']
+        if stage_intent:
+            intent = stage_intent(payload)
+            if not intent.get('durably_received'):
+                if not payload.get('project_id'):
+                    payload['closeout']['completion_facts']['delivery'] = 'waiting_project'
+                    _write(payload)
+                    return {**payload,'failed_intake':intent}
+                return {**(_read(task_id) or {}), 'status':'delivery_not_received', 'failed_intake':intent}
+            payload.setdefault('intake_intents', {})[intent['receipt_id']] = intent
+            payload['closeout']['intake_intent'] = intent
+            facts.update(author_result=intent['result_state'], author_result_origin='explicit' if delivery else 'legacy_inferred',
+                         report_version=intent['version'], author_sha256=intent['author_sha256'])
+        if delivery:
+            findings = [row.model_dump() for row in delivery.findings]
+            current = facts.get('author_sha256')
+            drafts = [row for row in findings if row['role']=='reviewer' and row['phase']=='draft']
+            reviewers = {x['agent_id'] for x in findings if x['role']=='reviewer'}
+            phases = ('plan','evidence','draft')
+            def missing_phases(agent):
+                return [phase for phase in phases if not any(
+                    x['agent_id']==agent and x['phase']==phase and x['observation'].strip()
+                    and (phase=='plan' or x['reference'].strip())
+                    and (phase!='draft' or (current and x['draft_sha256']==current)) for x in findings)]
+            reported = [x for x in findings if x['role']=='reviewer' and x['phase']!='unavailable']
+            anchor = (drafts or reported)[-1] if reported else None
+            missing_review = missing_phases(anchor['agent_id']) if anchor else list(phases)
+            if drafts and (drafts[-1]['draft_sha256']!=current or not drafts[-1]['reference'].strip()
+                           or not drafts[-1]['observation'].strip()) and 'draft' not in missing_review:
+                missing_review.append('draft')
+            facts.update(missing_review_phases=missing_review,
+                         reviewer_continuity='reported' if not missing_review else 'incomplete' if reviewers else 'unknown',
+                         evidence_scope='gaps' if has_gaps else 'declared_only' if research_feedback.get('scope_registration')=='recorded' else 'unknown')
+            facts.update(independent_check='reported' if any(x['role']=='check' and x['phase']=='evidence' and x['reference'].strip() and x['observation'].strip() for x in findings) else 'unknown',
+                         draft_review=('reported' if 'draft' not in missing_review else 'stale_or_unbound') if drafts else 'unknown',
+                         unresolved_findings=sum(x['decision']=='unresolved' for x in findings),
+                         role_identity='agent_declared_only', final_decision='main_agent')
+            payload['closeout']['findings'] = findings
+            for row in findings:
+                if any(e.get('kind')=='research_finding' and e.get('version')==delivery.version
+                       and e.get('metadata')==row for e in payload.get('events', [])):
+                    continue
+                payload.setdefault('events', []).append({'at':_now(), 'kind':'research_finding', 'version':delivery.version,
+                                                         'author_sha256':current, 'detail':row['observation'], 'metadata':row})
         payload.setdefault("events", []).append({"at": _now(), "kind": "closeout", "detail": status})
         _write(payload)
         return payload

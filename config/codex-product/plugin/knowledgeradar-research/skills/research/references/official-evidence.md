@@ -7,3 +7,11 @@
 已打开页面的实际可见文字可附 `visible_text`、`visible_scope`（`excerpt`/`page_text`）、`truncated` 与带时区 `retrieved_at`，保存为可回读快照；摘要和截断内容不称全文。
 
 保留实际 `observed_url`、`observed_reference`；请求特定页时另附 `requested_url`。`url` 对应实际页面，重定向仅附实际观察到的 `redirect_chain`。URL/ref 错配停止挂接，身份缺失标未核验，不把错页正文挂到目标来源。KR 不能替宿主证明引用真实性；精确字段组合看工具合同。
+
+混用不同工具时按任务汇总。已建 KR 任务由主研一次 finalize_research_task；超过 100 条或来源正文总计超过 2 MiB，先用 manage_research_artifacts 的 stage_research_sources，传 project_id、research_task_id、version、从 1 开始的 number、total 和 sources。每批最多 100 条和 2 MiB，按序把返回的 batch_id 放入 delivery.batch_ids。缺批补原批，不改批号，单条超限分段标明原文位置和范围。单份报告超过 2 MiB 保留本地原稿，明确标记另交的是摘要。
+
+## 外部成果交接
+
+尚未建立 KR 任务且由官方搜索或第三方插件主导时，用 `manage_research_artifacts(action=receive_research)`。传所属项目、实际来源类别 `codex_official` 或 `external_plugin`、工具名 `producer`、来源侧稳定的单项研究编号 `source_task_id`、带原时区的开始时间 `occurred_at`、标题和最终文本 `content`。混合研究只交一份总报告，在 `tools` 列出参与工具；若已有 KR 任务，改走 `finalize_research_task` 的 `delivery`，不要再以其他身份建单。同一聊天中的不同研究各用独立任务编号。结果可以是部分、取消或无结果，按实情写简短说明。异步任务先用 `result_state=awaiting_summary` 留空正文，收到最终稿后用同一身份和版本补交。把可留存的来源逐项放入 `sources`，包括未引用材料。保留标题、来源引用和可公开的 URL，按实际取得内容选择 `link_only`、`excerpt` 或 `document_text`，后两项附交回的原文字节所对应的文本。已有固定版本可用 `attach_evidence` 关联同一任务。状态查询用 `research_intake_status`。`durably_received` 表示本机收妥，只有投递回执确认目标文件和来源完成时才报告入库。
+
+不能直调 KR 的来源可向已启用的项目交付目录发布相同 JSON，先写临时文件，再原子改名为唯一的 `*.ready.json`。启动及运行中会核对积压。普通聊天回合或只有链接的任务不自动产生全文；未接入此交接的宿主或工具需要显式提交。缺目标或冲突须告知，不覆盖用户修改或重建用户删除。

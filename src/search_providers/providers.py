@@ -251,7 +251,7 @@ class BraveSearchProvider(BaseSearchProvider):
                     source_provider=self.name,
                     published_at=str(item.get("age") or ""),
                     retrieved_at=now,
-                    raw=dict(item),
+                    raw={**item, "date_type":"relative_age"},
                 )
             )
         return results

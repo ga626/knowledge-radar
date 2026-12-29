@@ -241,6 +241,19 @@ def test_or_short_chinese_and_multi_passage(tmp_path):
     assert read(Search(action='search',query='招聘 missing',match='any'),assets)['items']
 
 
+def test_complete_phrase_keeps_later_qualification_after_scattered_terms(tmp_path):
+    assets = EvidenceAssets(tmp_path/'assets')
+    text = ('logger reference. ' + 'a '*220 + 'logger options. ' + 'b '*220 +
+            'the root logger is defined here. ' + 'c '*220 + 'only the root logger needs configuration.')
+    assets.put('https://a.test/logging', text)
+    result = read(Search(action='search', query='root logger', match='any'), assets)
+    passages = result['items'][0]['passages']
+    assert any('only the root logger' in p['text'] for p in passages)
+    assert any('root logger is defined' in p['text'] for p in passages)
+    assert all(text[p['start']:p['end']] == p['text'] for p in passages)
+    assert len(passages) <= 3
+
+
 def test_stable_search_does_not_skip_after_withdrawal(tmp_path):
     assets=EvidenceAssets(tmp_path/'assets')
     refs=[assets.put(f'https://a.test/{i}','needle '+str(i)) for i in range(5)]
@@ -373,3 +386,79 @@ def test_legacy_candidate_id_stays_addressable(research):
     catalog=index.read(tid)['items']
     assert len(catalog)==1 and catalog[0]['candidate_id']=='candidate-legacy'
     assert catalog[0]['progress']['stage']=='selected'
+
+
+def test_long_paragraph_excerpt_contains_negation_and_reproducible_offset():
+    from kr_core.evidence_store import _academic_excerpts
+    text='filler '*250+'The trial did not support quercetin in adults. '+'more '*300
+    row=_academic_excerpts(text, [], 'quercetin')[0]
+    assert 'did not support quercetin' in row['text'] and row['context_truncated']
+    assert row['text']==text[row['locator']['start']:row['locator']['end']]
+    assert len(row['text'])<=700
+
+
+def test_first_wave_shares_exact_requests_only(research, monkeypatch):
+    from runtime import composition
+    from runtime.task_service import TaskService
+    tid,index,_=research
+    calls=[]
+    def submit(self, name, payload, **kwargs):
+        calls.append(payload['family']['language'])
+        return {'task_id':'id-'+str(len(calls)),'status':'queued'}
+    monkeypatch.setattr(TaskService,'submit',submit)
+    families=[{'family_id':str(i),'source_ecology':'generic_web_ecology','query':'q','language':lang}
+              for i,lang in enumerate(['zh','zh','en'])]
+    result=composition._research_first_wave({'query_families':families,'selected_source_ecologies':['generic_web_ecology']},2,tid)
+    assert calls==['zh','en'] and result[1]['shared_with']==result[0]['family_id']
+    assert result[0]['task']['task_id']==result[1]['task']['task_id']!=result[2]['task']['task_id']
+
+
+def test_context_window_preserves_original_lines_and_second_answer():
+    from kr_core.evidence_store import _academic_excerpts
+    from kr_core.evidence_locators import document_text
+    body, locs = document_text([{'page': n, 'text': text} for n, text in [
+        (2, 'learning rate warmup_steps'), (2, 'growth, then decay'), (2, '4000 steps'),
+        (3, 'unrelated page'), (4, 'learning rate'), (5, 'learning rate')]])
+    found = _academic_excerpts(body, locs, 'learning rate warmup_steps')
+    assert any('4000 steps' in row['text'] for row in found)
+    assert not any('unrelated' in row['text'] for row in found)
+    assert all(body[x['locator']['start']:x['locator']['end']] == x['text'] for x in found)
+    text = '研究问题：干预训练是否改变记忆表现？' + '背景。'*500 + '结果：干预训练对记忆表现未见显著改善，不能推广至儿童。' + '讨论。'*400
+    rows = _academic_excerpts(text, [], '干预训练 记忆表现')
+    assert any('未见显著改善，不能推广至儿童。' in r['text'] for r in rows)
+    assert sum(len(r['text']) for r in rows) <= 1400
+    assert _academic_excerpts('background', [], 'unrelated')[0]['selection'] == 'preview'
+
+
+def test_followup_separates_missing_side_from_failure_and_date_conflict(research):
+    from runtime.research_queries import query_families
+    tid,index,_=research
+    for side in ('A','B'):
+        index.annotate(ResearchWrite(action='question',task_id=tid,question_id=side,text='Compare '+side))
+    families=query_families('question',[dict(query='same title',question_id=i,intent='discovery') for i in ('A','B')])
+    index.query(tid,families[0],status='ok',result={'items':[{'title':'A'}]})
+    index.query(tid,families[1],status='failed',result={'error':'offline'})
+    for year in ('2020','2021'):
+        hit=SearchProviderResult('A','https://example.org/x',published_at=year)
+        index.candidates(tid,[aggregate_results({'a':[hit]},1)[0].to_dict()],'web',year)
+    report=index.read(tid,view='feedback')
+    actions={(item['reason'],item['target']) for item in report['followup_suggestions']}
+    assert ('seek_missing_side','B') in actions and ('seek_missing_side','A') not in actions
+    assert ('change_route','B') in actions and report['zero_result_queries']==0
+    assert any(reason=='verify_publication_on_original' for reason,target in actions)
+    row=index.read(tid)['items'][0]
+    assert row['publication_conflict'] and len(row['date_observations'])==2
+
+
+def test_judge_metrics_preserve_nonresponses_and_detect_wrong_corrections():
+    from scripts.kr_evaluate import score_research_judges
+    trial={'id':'case','reviewer':{'a':'N','b':'Y'},'draft':{'a':'Y','b':'Y'},'main':{'a':'N','b':'N'}}
+    exam={'oracle':'provisional','key':{'a':'Y','b':'N','c':'Y'},'trials':[trial]}
+    row=score_research_judges(exam)['trials'][0]
+    assert row['roles']['reviewer']['accepted_incorrect']['rate']==1
+    assert row['roles']['reviewer']['rejected_correct']['rate']==0.5
+    assert row['roles']['reviewer']['missing']==['c']
+    assert row['roles']['check']['correct']['rate']==0
+    assert row['corrected']['count']==row['regressed']['count']==1
+    with pytest.raises(ValueError,match='unique_trial'):
+        score_research_judges({**exam,'trials':[trial,trial]})

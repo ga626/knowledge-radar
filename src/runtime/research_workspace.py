@@ -60,7 +60,7 @@ class ResearchRecords:
                     key: row.get(key)
                     for key in ('research_task_id', 'objective', 'budget', 'status', 'project_name', 'project_id', 'project_context', 'created_at', 'updated_at')
                 } | {'readable_summary': summarize_task(row), 'metrics': task_metrics(row),
-                     'archive':{key:archive.get(key) for key in ('summary','completion','delivery_gap','error_code','source_delivery','next_action','delivery_receipt')}})
+                     'archive':{key:archive.get(key) for key in ('summary','completion','delivery_gap','error_code','source_delivery','next_action','delivery_receipt','new_evidence_after_report','review_projection_stale')}})
             except (ValueError, OSError):
                 unreadable += 1
         return {
@@ -104,7 +104,7 @@ _EVENT_ROUNDS = {
     'candidate_page_received': 'discovery', 'candidates_clustered': 'discovery',
     'candidate_selected': 'verification', 'detail_upgraded': 'verification', 'claim_supported': 'verification',
     'counterevidence': 'counterevidence', 'detail_degraded': 'counterevidence', 'gap_blocked': 'counterevidence',
-    'gap_closed': 'closeout', 'stop_reviewed': 'closeout', 'closeout': 'closeout',
+    'research_finding': 'closeout', 'gap_closed': 'closeout', 'stop_reviewed': 'closeout', 'closeout': 'closeout',
 }
 _TOOL_ROUNDS = {
     'kr_research': 'discovery', 'kr_web_search': 'discovery', 'search_': 'discovery',
@@ -274,6 +274,9 @@ def task_metrics(payload):
         'planned_source_ecologies': sorted(planned_ecologies),
         'evidence_version_count': len(versions),
         'unresolved_gap_count': unresolved,
+        'research_review': {key:value for key,value in (closeout.get('completion_facts') or {}).items()
+                            if key in {'author_result','independent_check','draft_review','unresolved_findings','final_decision','missing_review_phases','reviewer_continuity',
+                                       'role_identity','evidence_scope','required_execution','delivery'}},
         'event_count': len(events),
         'round_count': len(task_rounds(payload)),
         'pending_submission_count': len(pending),

@@ -22,7 +22,7 @@ from runtime.knowledge import Contract, encoded, guarded_path, register_report
 from runtime.project_identity import canonical_project_id
 from runtime.research_archive import BindContext, SubmitReport, ArchiveTask, ArchiveStatus, RetryArchive, ResearchArchive, RebindReportOutput, PlanArchiveLayout, ApplyArchiveLayout, OrphanReportScan, ArchiveAudit, stable_target, DISPLAY_LAYOUT, task_display_title, calendar_layout
 from runtime.research_backup import SnapshotResearch, RestoreResearch
-from runtime.research_intake import ConfigureArchive, ReceiveResearch, IntakeStatus, ResearchIntake, receipt_id
+from runtime.research_intake import ConfigureArchive, ReceiveResearch, SourceBatch, IntakeStatus, ResearchIntake, receipt_id
 from runtime.archive_project_recovery import ProjectRecovery, recover_project
 
 
@@ -94,7 +94,7 @@ class Reindex(Contract):
     action: Literal["upgrade_index"]
 
 
-ArtifactRequest = Annotated[ProjectRecovery | ConfigureArchive | ReceiveResearch | IntakeStatus | RegisterReport | AdoptArchive | ImportHistoricalEvidence | AttachEvidence | Authorize | Revoke | Deliver | DeliveryStatus | Reindex | BindContext | SubmitReport | ArchiveTask | ArchiveStatus | RetryArchive | RebindReportOutput | PlanArchiveLayout | ApplyArchiveLayout | OrphanReportScan | ArchiveAudit | SnapshotResearch | RestoreResearch, Field(discriminator="action")]
+ArtifactRequest = Annotated[ProjectRecovery | ConfigureArchive | SourceBatch | ReceiveResearch | IntakeStatus | RegisterReport | AdoptArchive | ImportHistoricalEvidence | AttachEvidence | Authorize | Revoke | Deliver | DeliveryStatus | Reindex | BindContext | SubmitReport | ArchiveTask | ArchiveStatus | RetryArchive | RebindReportOutput | PlanArchiveLayout | ApplyArchiveLayout | OrphanReportScan | ArchiveAudit | SnapshotResearch | RestoreResearch, Field(discriminator="action")]
 
 
 def identity(path):
@@ -385,6 +385,8 @@ def execute(request, store=None):
     store=store or DeliveryStore()
     if isinstance(request, ConfigureArchive):
         return ResearchIntake(store).configure(request)
+    if isinstance(request, SourceBatch):
+        return ResearchIntake(store).stage(request)
     if isinstance(request, ReceiveResearch):
         return ResearchIntake(store).receive(request)
     if isinstance(request, IntakeStatus):

@@ -3,7 +3,7 @@
 来源：入口中立的类型化应用合同。禁止手改；MCP可能包result，表中是解包后的业务合同。
 错误信封独立列出；CLI按需暴露同源能力。
 
-合同指纹：`b4eee4a8bcd84e036631e0710ec403947f17f714c743163ec2fb0ca2fdddb159`
+合同指纹：`9bfdb982dbde9a701d29ad1ac1db20bf67e224a8717b6121533dc77c6fc624f8`
 
 ## advance_research_candidate
 
@@ -1497,6 +1497,84 @@
   },
   "input": {
     "$defs": {
+      "DeliveryOptions": {
+        "additionalProperties": false,
+        "properties": {
+          "batch_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "title": "Batch Ids",
+            "type": "array"
+          },
+          "expected_revision": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Revision"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/$defs/ResearchFinding"
+            },
+            "maxItems": 60,
+            "title": "Findings",
+            "type": "array"
+          },
+          "previous_version": {
+            "default": "",
+            "maxLength": 48,
+            "title": "Previous Version",
+            "type": "string"
+          },
+          "result_state": {
+            "enum": [
+              "completed",
+              "partial",
+              "cancelled",
+              "no_result"
+            ],
+            "title": "Result State",
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/$defs/IntakeSource"
+            },
+            "maxItems": 100,
+            "title": "Sources",
+            "type": "array"
+          },
+          "tools": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 40,
+            "title": "Tools",
+            "type": "array"
+          },
+          "version": {
+            "default": "final",
+            "maxLength": 48,
+            "minLength": 1,
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result_state"
+        ],
+        "title": "DeliveryOptions",
+        "type": "object"
+      },
       "EcologyOutcome": {
         "additionalProperties": false,
         "properties": {
@@ -1547,6 +1625,52 @@
         "title": "EcologyOutcome",
         "type": "object"
       },
+      "IntakeSource": {
+        "additionalProperties": false,
+        "description": "One exportable source as observed by the producer; intake never refetches it.",
+        "properties": {
+          "coverage": {
+            "enum": [
+              "link_only",
+              "excerpt",
+              "document_text"
+            ],
+            "title": "Coverage",
+            "type": "string"
+          },
+          "reference": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reference",
+            "type": "string"
+          },
+          "text": {
+            "default": "",
+            "maxLength": 2097152,
+            "title": "Text",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "reference",
+          "coverage"
+        ],
+        "title": "IntakeSource",
+        "type": "object"
+      },
       "ResearchClaim": {
         "additionalProperties": false,
         "properties": {
@@ -1590,10 +1714,96 @@
         ],
         "title": "ResearchClaim",
         "type": "object"
+      },
+      "ResearchFinding": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "decision": {
+            "default": "unresolved",
+            "enum": [
+              "adopt",
+              "reject",
+              "narrow",
+              "withdrawn",
+              "unresolved",
+              "not_applicable"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "draft_sha256": {
+            "default": "",
+            "pattern": "^(?:[a-f0-9]{64})?$",
+            "title": "Draft Sha256",
+            "type": "string"
+          },
+          "observation": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Observation",
+            "type": "string"
+          },
+          "phase": {
+            "enum": [
+              "plan",
+              "evidence",
+              "draft",
+              "unavailable"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "rationale": {
+            "default": "",
+            "maxLength": 1000,
+            "title": "Rationale",
+            "type": "string"
+          },
+          "reference": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Reference",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "check",
+              "reviewer"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "agent_id",
+          "phase",
+          "observation"
+        ],
+        "title": "ResearchFinding",
+        "type": "object"
       }
     },
     "additionalProperties": false,
     "properties": {
+      "delivery": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/DeliveryOptions"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "同任务单次交付：作者结果、来源、审查意见与主研决定。仅提供可导出的材料。"
+      },
       "ecology_outcomes": {
         "description": "每个 considered source ecology 的 outcome（used/strategic_skip/blocked/not_relevant/not_reached）、原因、receipt_ids；战略跳过/不相关还须 claim_gap_ids 和 reopen_condition。",
         "items": {
@@ -1609,7 +1819,7 @@
         "type": "string"
       },
       "key_claims": {
-        "description": "关键主张及 supporting_evidence_ids、supporting_receipt_ids；高重要性主张缺少真实回执支持将返回 needs_repair。",
+        "description": "关键主张及 supporting_evidence_ids、supporting_receipt_ids；高重要性主张缺少真实回执支持会记录 recorded_with_gaps。",
         "items": {
           "$ref": "#/$defs/ResearchClaim"
         },
@@ -5508,6 +5718,14 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
             "title": "Action",
             "type": "string"
           },
+          "batch_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "title": "Batch Ids",
+            "type": "array"
+          },
           "content": {
             "default": "",
             "maxLength": 2097152,
@@ -5528,6 +5746,12 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
           "occurred_at": {
             "description": "Original task time, ISO 8601 with timezone; never use import time.",
             "title": "Occurred At",
+            "type": "string"
+          },
+          "previous_version": {
+            "default": "",
+            "maxLength": 48,
+            "title": "Previous Version",
             "type": "string"
           },
           "producer": {
@@ -5819,6 +6043,65 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
         "title": "SnapshotResearch",
         "type": "object"
       },
+      "SourceBatch": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "stage_research_sources",
+            "title": "Action",
+            "type": "string"
+          },
+          "number": {
+            "maximum": 1000,
+            "minimum": 1,
+            "title": "Number",
+            "type": "integer"
+          },
+          "project_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Project Id",
+            "type": "string"
+          },
+          "research_task_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,96}$",
+            "title": "Research Task Id",
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/$defs/IntakeSource"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Sources",
+            "type": "array"
+          },
+          "total": {
+            "maximum": 1000,
+            "minimum": 1,
+            "title": "Total",
+            "type": "integer"
+          },
+          "version": {
+            "default": "final",
+            "maxLength": 48,
+            "minLength": 1,
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "project_id",
+          "research_task_id",
+          "number",
+          "total",
+          "sources"
+        ],
+        "title": "SourceBatch",
+        "type": "object"
+      },
       "SubmitReport": {
         "additionalProperties": false,
         "properties": {
@@ -5950,6 +6233,7 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
             "revoke_destination": "#/$defs/Revoke",
             "scan_orphan_reports": "#/$defs/OrphanReportScan",
             "snapshot_research": "#/$defs/SnapshotResearch",
+            "stage_research_sources": "#/$defs/SourceBatch",
             "submit_report": "#/$defs/SubmitReport",
             "upgrade_index": "#/$defs/Reindex"
           },
@@ -5961,6 +6245,9 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
           },
           {
             "$ref": "#/$defs/ConfigureArchive"
+          },
+          {
+            "$ref": "#/$defs/SourceBatch"
           },
           {
             "$ref": "#/$defs/ReceiveResearch"

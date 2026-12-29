@@ -14,7 +14,7 @@ from typing import Dict, List
 from runtime.degradation import get_degradation_policy
 from runtime.tool_trace import record_trace_child
 
-from .aggregation import aggregate_results, coverage_decision
+from .aggregation import aggregate_results, coverage_decision, ranked_window
 from .concurrency import compute_wave_concurrency
 from .host import host_search_card_summary, host_search_providers
 from .models import SearchProviderResult, WebSearchRequest, WebSearchResponse
@@ -72,7 +72,15 @@ def _load_provider_status() -> Dict[str, Dict[str, object]]:
 
 def provider_status(*, force_refresh: bool = False) -> Dict[str, Dict[str, object]]:
     from runtime.search_configuration import current_configuration
-    generation = current_configuration().generation
+    from runtime.proxy_config import get_runtime_proxy
+    import hashlib
+    try:
+        proxy = get_runtime_proxy()
+        route = hashlib.sha256(repr((proxy.source,proxy.url,proxy.no_proxy)).encode()).hexdigest()
+    except (ValueError,OSError):
+        route = 'unavailable'
+    # Refresh transport capability hints only; account/captcha holds remain authoritative.
+    generation = (current_configuration().generation,route)
     with _STATUS_LOCK:
         if getattr(provider_status_cache, '_generation', None) != generation:
             force_refresh = True
@@ -441,13 +449,17 @@ def _search_explicit(request: WebSearchRequest, providers: Dict[str, BaseSearchP
         errors=errors,
     )
     if items:
+        observed = ranked_window({name:items},request,retain_all=True) if request.freshness else items
+        items = observed[:request.limit] if request.freshness else observed
+        coverage = coverage_decision(request, items, [name])
         return WebSearchResponse(
             query=request.query,
             provider=name,
+            acquired_items=observed,
             items=items,
             fallback_used=False,
             attempted_providers=attempted,
-            metadata={"plan": plan.to_dict(), "errors": errors, "selected_node": name, "selected_strategy": name},
+            metadata={"plan": plan.to_dict(), "errors": errors, "coverage":{**coverage.to_dict(),"scope":"provider_wave_not_research_saturation"}, "selected_node": name, "selected_strategy": name},
         )
     return _empty_response(request, attempted, errors, {"plan": plan.to_dict(), "errors": errors})
 
@@ -519,14 +531,17 @@ def _search_web(request: WebSearchRequest) -> WebSearchResponse:
             results=wave_items,
             errors=wave_errors,
         )
-        if coverage_decision(request, aggregate_results(provider_items, request.limit), list(provider_items)).sufficient:
+        if coverage_decision(request, ranked_window(provider_items, request), list(provider_items)).sufficient:
             break
 
-    items = aggregate_results(provider_items, request.limit) if provider_items else []
+    items = ranked_window(provider_items, request) if provider_items else []
     successful = [name for name, rows in provider_items.items() if rows]
     coverage = coverage_decision(request, items, successful)
     supplement_used = False
-    if (not coverage.sufficient and tavily_supplement_available(statuses) and "tavily" not in attempted
+    # An old or ambiguous date alone must not trigger an additional metered provider.
+    allow_supplement = any(t in {'unique_results_below_threshold', 'no_successful_free_or_quality_provider',
+                                 'domain_diversity_low', 'freshness_required_missing'} for t in coverage.triggers)
+    if (allow_supplement and tavily_supplement_available(statuses) and "tavily" not in attempted
             and time.monotonic() < request.options['_deadline']):
         wave_items, wave_errors, wave_attempted, concurrency = _run_wave(
             request,
@@ -545,7 +560,7 @@ def _search_web(request: WebSearchRequest) -> WebSearchResponse:
             results=wave_items,
             errors=wave_errors,
         )
-        items = aggregate_results(provider_items, request.limit) if provider_items else []
+        items = ranked_window(provider_items, request) if provider_items else []
         successful = [name for name, rows in provider_items.items() if rows]
         coverage = coverage_decision(request, items, successful)
         supplement_used = bool(wave_items)
@@ -571,7 +586,7 @@ def _search_web(request: WebSearchRequest) -> WebSearchResponse:
             query=request.query,
             provider="multi",
             items=items,
-            acquired_items=aggregate_results(provider_items, None),
+            acquired_items=ranked_window(provider_items,request,retain_all=True),
             fallback_used=(supplement_used or len(set(successful)) > 1 or len(wave_concurrency) > 1
                            or any(error.get('type') == 'challenge_cooldown' for error in errors)),
             attempted_providers=attempted,
