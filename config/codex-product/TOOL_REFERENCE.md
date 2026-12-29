@@ -3,7 +3,7 @@
 来源：入口中立的类型化应用合同。禁止手改；MCP可能包result，表中是解包后的业务合同。
 错误信封独立列出；CLI按需暴露同源能力。
 
-合同指纹：`9bfdb982dbde9a701d29ad1ac1db20bf67e224a8717b6121533dc77c6fc624f8`
+合同指纹：`d3acfc485befe1f3505bf15a56c129e44a707d3b12b3ddede6bab4daced33df8`
 
 ## advance_research_candidate
 
@@ -4759,7 +4759,7 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
 
 ## manage_research_artifacts
 
-授权目标、交付固定报告及全部有效来源正文。新任务按动态项目/年/月/日/时间任务归档，最终报告命名总报告.md；未引用和反证同样保留，报告与来源完成分别回读。晚绑定补交历史固定版本；旧布局用plan_archive_layout检查归属/身份/哈希，再以同plan_id调用apply_archive_layout。历史固定证据用plan_evidence_import/apply_evidence_import保留原ID接入；已有报告用plan_adopt_archive/apply_adopt_archive核对后原地登记。选取只生成链接并复用正文；人改、移动或删除受保护，命名不调用模型。
+用 list_targets 和宿主稳定 project_id 只读检查项目默认归档目标；不授予权限、不列出其他项目。授权目标、交付固定报告及全部有效来源正文。新任务按动态项目/年/月/日/时间任务归档，最终报告命名总报告.md；未引用和反证同样保留，报告与来源完成分别回读。晚绑定补交历史固定版本；旧布局用plan_archive_layout检查归属/身份/哈希，再以同plan_id调用apply_archive_layout。历史固定证据用plan_evidence_import/apply_evidence_import保留原ID接入；已有报告用plan_adopt_archive/apply_adopt_archive核对后原地登记。选取只生成链接并复用正文；人改、移动或删除受保护，命名不调用模型。
 
 ```json
 {
@@ -5529,6 +5529,28 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
         "title": "IntakeStatus",
         "type": "object"
       },
+      "ListTargets": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "list_targets",
+            "title": "Action",
+            "type": "string"
+          },
+          "project_id": {
+            "default": "",
+            "description": "宿主明确提供的稳定项目 ID。省略只返回提示，不列出其他项目。",
+            "maxLength": 200,
+            "title": "Project Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "ListTargets",
+        "type": "object"
+      },
       "OrphanReportScan": {
         "additionalProperties": false,
         "properties": {
@@ -6220,6 +6242,7 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
             "configure_research_archive": "#/$defs/ConfigureArchive",
             "deliver": "#/$defs/Deliver",
             "delivery_status": "#/$defs/DeliveryStatus",
+            "list_targets": "#/$defs/ListTargets",
             "plan_adopt_archive": "#/$defs/AdoptArchive",
             "plan_archive_layout": "#/$defs/PlanArchiveLayout",
             "plan_evidence_import": "#/$defs/ImportHistoricalEvidence",
@@ -6242,6 +6265,9 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
         "oneOf": [
           {
             "$ref": "#/$defs/ProjectRecovery"
+          },
+          {
+            "$ref": "#/$defs/ListTargets"
           },
           {
             "$ref": "#/$defs/ConfigureArchive"

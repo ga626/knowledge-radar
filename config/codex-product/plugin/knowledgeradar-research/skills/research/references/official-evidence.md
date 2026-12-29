@@ -2,6 +2,8 @@
 
 仅在需要将宿主搜索/打开结果保存进 KR 时读；官方搜索可以直接开始。
 
+当前调研用宿主实际开始时间和本地时区偏移，笔记日期与之对齐，避免跨午夜时把 UTC 日期当本地日期；历史材料保留原日期及时区。项目未确定先保留本地笔记，不猜项目。`waiting_project` 表示本机收妥、投递未完成：按 `next_action` 区分待授权与已配置等待投递；用原 `project_id`、`producer`、`source_task_id` 和 `version` 查 `research_intake_status`，不要另建任务。
+
 用 `record_research_candidates_tool` 一次性交回真实 `host_reference`、实际 `query` 和工具名；无可用载荷用 `unavailable`，确认零命中才用 `no_results`。宿主声明不是 KR 原生取证，不编造引用或工具返回。
 
 已打开页面的实际可见文字可附 `visible_text`、`visible_scope`（`excerpt`/`page_text`）、`truncated` 与带时区 `retrieved_at`，保存为可回读快照；摘要和截断内容不称全文。

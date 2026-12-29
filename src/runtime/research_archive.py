@@ -429,6 +429,8 @@ def readable_asset(assets, row):
 
 
 def _presentation_kind(row, meta):
+    if meta.get('extractor') == 'research-intake/v1:excerpt':
+        return 'excerpt'
     kind=meta.get('original_kind') or row['kind']
     return meta.get('source_role') if kind=='content' and meta.get('source_role') in {'transcript','ocr_text','abstract','index','description'} else kind
 
@@ -463,7 +465,7 @@ def asset_header(row, *, include_title=False):
     if isinstance(original,(int,float)):
         original=datetime.fromtimestamp(original,timezone.utc).isoformat()
     kind=_presentation_kind(row,meta)
-    labels={'host_snapshot':'宿主可见文字','content':'正文','video_description':'视频简介','description':'简介','abstract':'摘要','index':'目录','transcript':'转写或字幕','ocr_text':'识图文字','comments':'评论','tables':'表格','pdf_text':'文档正文','document_text':'文档正文','academic_fulltext':'论文正文','readable_text':'整理正文'}
+    labels={'excerpt':'摘录（非全文）','host_snapshot':'宿主可见文字','content':'正文','video_description':'视频简介','description':'简介','abstract':'摘要','index':'目录','transcript':'转写或字幕','ocr_text':'识图文字','comments':'评论','tables':'表格','pdf_text':'文档正文','document_text':'文档正文','academic_fulltext':'论文正文','readable_text':'整理正文'}
     coverage={'host_visible_excerpt':'宿主可见摘录（非全文）','host_visible_page_text':'宿主可见页面文字（不保证全文）','complete':'完整','partial':'部分','unknown':'未核验','complete_selectable_text':'完整可选文字'}
     observed_coverage=meta.get('coverage')
     if isinstance(observed_coverage,dict):
@@ -1230,7 +1232,7 @@ class ResearchArchive:
                     volume+=1
                     subject=display_subject(readable)
                     presentation=_presentation_kind(readable,json.loads(readable['metadata']))
-                    type_label={'transcript':'转写','comments':'评论','description':'简介','video_description':'视频简介','index':'目录','abstract':'摘要','content':'正文','document_text':'文档正文','pdf_text':'PDF正文','academic_fulltext':'论文正文','readable_text':'整理正文','ocr_text':'画面文字','tables':'表格'}.get(presentation,'资料')
+                    type_label={'excerpt':'摘录','transcript':'转写','comments':'评论','description':'简介','video_description':'视频简介','index':'目录','abstract':'摘要','content':'正文','document_text':'文档正文','pdf_text':'PDF正文','academic_fulltext':'论文正文','readable_text':'整理正文','ocr_text':'画面文字','tables':'表格'}.get(presentation,'资料')
                     detailed=len(row['title'])>48 or presentation not in {'content','report'}
                     name_subject=(type_label+' '+subject[:22]+' · '+version[:6]) if detailed else subject
                     title=(label+' - 资料汇编') if batch else ('总报告' if row['kind']=='report' else label+' - '+name_subject)

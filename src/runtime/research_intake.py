@@ -22,6 +22,11 @@ from runtime import research_ledger as ledger
 from runtime.project_identity import canonical_project_id
 
 
+class ListTargets(Contract):
+    action: Literal["list_targets"]
+    project_id: str = Field(default="", max_length=200, description="宿主明确提供的稳定项目 ID。省略只返回提示，不列出其他项目。")
+
+
 class ConfigureArchive(Contract):
     action: Literal["configure_research_archive"]
     project_id: str = Field(min_length=1, max_length=200)
@@ -253,6 +258,37 @@ class ResearchIntake:
             ).fetchone()
         return ConfigureArchive.model_validate_json(row[0]) if row else None
 
+    @staticmethod
+    def _check_vault_folder(root, leaf):
+        target = guarded_path(root, root / leaf)
+        if target.exists() and not target.is_dir():
+            raise ValueError("vault_project_directory_occupied")
+
+    def list_targets(self, project):
+        """Check only the selected project's defaults; never issue grants or drain the queue."""
+        if not project:
+            return {"status": "project_required", "next_action": "use_host_project_id_not_display_name"}
+        result = {"project_id": project, "scope": "project_default"}
+        settings = self.config(project)
+        if not settings:
+            return {**result, "status": "not_configured",
+                    "next_action": "configure_research_archive_with_authorized_targets"}
+        unavailable = []
+        for side in ("local", "vault"):
+            try:
+                grant = getattr(settings, side + "_grant_id")
+                root = self.store._grant(
+                    SimpleNamespace(grant_id=grant, project_id=project), read_only=True
+                )
+                if side == "vault":
+                    self._check_vault_folder(root, settings.vault_project_dir)
+            except (ValueError, OSError):
+                unavailable.append(side)
+        if unavailable:
+            return {**result, "status": "unavailable", "unavailable": unavailable,
+                    "next_action": "verify_original_roots_and_grants"}
+        return {**result, "status": "configured", "next_action": "check_delivery_receipt_after_submission"}
+
     def configure(self, request):
         roots = [
             self.store._grant(
@@ -270,7 +306,7 @@ class ResearchIntake:
             or "\\" in leaf
         ):
             raise ValueError("vault_project_directory_must_be_a_single_name")
-        guarded_path(roots[1], roots[1] / leaf)
+        self._check_vault_folder(roots[1], leaf)
         self._ensure()
         folder = self.inbox_root / inbox_leaf(request.project_id)
         if request.enable_inbox:
@@ -349,17 +385,31 @@ class ResearchIntake:
             sqlite3.connect(self.store.db.resolve().as_uri() + "?mode=ro", uri=True)
         ) as conn:
             row = conn.execute(
-                "SELECT task,state,reason,project,envelope FROM intake_items WHERE id=?", (key,)
+                """SELECT task,state,reason,project,envelope,
+                          EXISTS(SELECT 1 FROM intake_targets WHERE id=intake_items.id)
+                   FROM intake_items WHERE id=?""", (key,)
             ).fetchone()
         if not row:
             return {"status": "not_found", "receipt_id": key}
-        task, state, reason, project, raw = row
+        task, state, reason, project, raw, target_pinned = row
         envelope = json.loads(raw)
         bound = self.archive._context(task)
         if bound and canonical_project_id(bound["project_id"]) != project:
             details = {"status": "project_mismatch"}
         else:
             details = self.archive.status(task)
+        action = {}
+        if state == "pending_ledger":
+            action["next_action"] = "reconcile_original_submission_with_ledger_do_not_replay_sources"
+        if state == "waiting_project" and not bound:
+            # A project can be configured while its original receipt is still queued.
+            if target_pinned:
+                reason = "project_configured_delivery_pending"
+                action["next_action"] = "await_original_delivery"
+            else:
+                action["next_action"] = "configure_research_archive_with_authorized_targets"
+            details = {**details, **action, "project_id": project,
+                       "missing_fields": [] if target_pinned else ["local_grant_id", "vault_grant_id", "vault_project_dir"]}
         if (
             state in {"delivered", "local_only"}
             and details.get("completion") != "complete"
@@ -369,8 +419,7 @@ class ResearchIntake:
         return {
             "status": state,
             "reason": reason,
-            **({'next_action':'reconcile_original_submission_with_ledger_do_not_replay_sources'}
-               if state=='pending_ledger' else {}),
+            **action,
             "durably_received": True,
             "receipt_id": key,
             "research_task_id": row[0],
