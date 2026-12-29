@@ -54,7 +54,7 @@ def user_projection(result):
     projected = {key:value for key,value in result.items() if key in keep}
     if 'archive' in result:
         projected['archive'] = {key:value for key,value in result['archive'].items()
-                                if key in {'summary','completion','delivery_gap','error_code','source_delivery','next_action','delivery_receipt'}}
+                                if key in {'summary','completion','delivery_gap','error_code','source_delivery','next_action','delivery_receipt','new_evidence_after_report','review_projection_stale'}}
     if 'tasks' in projected: projected['tasks'] = [user_projection(row) for row in projected['tasks']]
     if 'metrics' in projected: projected['metrics'] = {key:value for key,value in projected['metrics'].items() if key not in {'tools','event_count','planned_source_ecologies'}}
     if 'files' in projected: projected['files'] = [{key:value for key,value in row.items() if key not in {'path','raw_sha256'}} for row in projected['files'] if row.get('type') in {'report','fixed_evidence'}]

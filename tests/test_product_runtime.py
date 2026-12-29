@@ -774,3 +774,44 @@ def test_known_refusals_preserve_instructions_after_runtime_attachment(monkeypat
     assert result['error']['code']==reason.split(';')[0]
     assert result['error']['execution_state']=='not_started'
     assert result['error']['next_action']==action
+
+
+def test_real_stdio_mixed_research_has_one_author_report(isolated):
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+    path, client, launch = isolated
+    launch(fixture=False)
+    until(client.status, lambda x: x.get('status') == 'ready', timeout=30)
+    local, vault = path/'mixed-local', path/'mixed-vault'
+    async def scenario():
+        params = StdioServerParameters(command=sys.executable, args=['-X','utf8',str(ROOT/'src/server.py')],
+                                       cwd=str(ROOT),env=dict(os.environ,KR_MCP_TRANSPORT='stdio'))
+        async with stdio_client(params) as (reader, writer), ClientSession(reader,writer) as session:
+            await session.initialize()
+            async def invoke(name, **kw):
+                reply = await session.call_tool(name, kw)
+                assert not reply.isError, str(reply.content)[:500]
+                assert reply.meta['kr_execution_receipt']['request_id']
+                return reply.structuredContent.get('result',reply.structuredContent)
+            async def artifact(action, **kw):
+                return await invoke('manage_research_artifacts', request={'action':action,'project_id':'mixed',**kw})
+            grants=[]
+            for root in (local,vault):
+                root.mkdir()
+                grants.append((await artifact('authorize_destination',approved_root=str(root)))['grant_id'])
+            await artifact('configure_research_archive',project_name='Mixed',local_grant_id=grants[0],
+                           vault_grant_id=grants[1],vault_project_dir='Mixed')
+            item=(await invoke('kr_research',task='核对问卷分母',project_id='mixed'))['research_task']
+            tid=item['research_task_id']
+            batch=await artifact('stage_research_sources',research_task_id=tid,number=1,total=1,
+                                 sources=[dict(title='回卷',reference='p1',coverage='excerpt',text='只有20人回复。')])
+            result=await invoke('finalize_research_task',research_task_id=tid,ecology_outcomes=[],key_claims=[],
+                                stop_rationale='分母不足',summary_text='不能推断总体。',
+                                delivery=dict(tools=['official','plugin'],batch_ids=[batch['batch_id']],result_state='partial'))
+            assert result['archive_intake']['receipt_id']==item['archive']['receipt_id']
+            observed=await artifact('research_intake_status',producer='KnowledgeRadar',source_task_id=tid)
+            assert observed['status']=='delivered' and observed['result_state']=='partial'
+            assert len(list(vault.rglob('总报告.md')))==1
+            assert next(vault.rglob('总报告.md')).read_bytes()==next(local.rglob('*.md')).read_bytes()=='不能推断总体。'.encode()
+            assert any('只有20人回复。' in f.read_text('utf8') for f in vault.rglob('*.md'))
+    asyncio.run(scenario())

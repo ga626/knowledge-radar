@@ -60,6 +60,7 @@ os.environ.setdefault("KR_LOG_DIR", str(runtime_log_dir()))
 from runtime.agent_contracts import ResearchReadPayload, EcologyOutcome, ResearchClaim
 from runtime.knowledge import ReadRequest, ReadResult
 from runtime.knowledge_delivery import ArtifactRequest
+from runtime.research_intake import DeliveryOptions
 
 from capabilities import ACTUAL_MCP_TOOLS, build_capabilities, build_tool_surface, manual_interaction_manifest, media_policy_manifest, platform_capabilities_dict
 from capabilities import capability_atlas_manifest
@@ -1144,6 +1145,7 @@ def _research_first_wave(plan: Dict, limit: int, research_task_id: str = "") -> 
     families = plan.get("query_families") or query_families(plan.get("query") or "")
     index, service = ResearchIndex(), TaskService()
     results = []
+    submitted = {}
     selected = plan.get('selected_source_ecologies') or []
     for family in families:
         if family.get('ecology_resolution') == 'unsupported' or family['source_ecology'] not in ['*', *selected]:
@@ -1156,13 +1158,22 @@ def _research_first_wave(plan: Dict, limit: int, research_task_id: str = "") -> 
                 continue
             family = {**family, "source_ecology": ecology, 'parent_family_id':family['family_id'], "family_id": family["family_id"] + ":" + ecology}
             if ecology not in _FIRST_WAVE_SAFE_ECOLOGIES:
-                index.query(research_task_id, family, status="skipped")
+                index.query(research_task_id, {**family, "reason":"explicit_platform_action_required"}, status="skipped")
                 results.append({"source_ecology":ecology,"status":"skipped","reason":"explicit_platform_action_required","family_id":family["family_id"]})
+                continue
+            # Scope is this wave only; never share an execution between projects or later requests.
+            request_key = (ecology, family['query'], family.get('language'), limit)
+            if request_key in submitted:
+                first = submitted[request_key]
+                index.query(research_task_id, {**family,'shared_with':first['family_id']}, status='shared')
+                results.append({**first,'family_id':family['family_id'],'shared_with':first['family_id']})
                 continue
             index.query(research_task_id,family)
             try:
                 task = service.submit("research_query", {"family":family,"limit":max(1,min(limit,8)),"research_task_id":research_task_id}, scope={"research_task_id":research_task_id})
-                results.append({"source_ecology":ecology,"status":task["status"],"family_id":family["family_id"],"task":compact_task_ref(task)})
+                entry = {"source_ecology":ecology,"status":task["status"],"family_id":family["family_id"],"task":compact_task_ref(task)}
+                results.append(entry)
+                submitted[request_key] = entry
             except Exception as exc:
                 index.query(research_task_id,family,status="failed",result={"error":type(exc).__name__})
                 results.append({"source_ecology":ecology,"status":"failed","family_id":family["family_id"],"error":type(exc).__name__})
@@ -1281,9 +1292,11 @@ def kr_research(
             parent_event_id=family["parent_event_id"],
             metadata={"mode": clean_mode, "budget": clean_budget, "gap_id": family["gap_id"]},
         )
-    from runtime.research_intake import native_registration
+    from runtime.research_intake import native_registration, ResearchIntake
+    from runtime.knowledge_delivery import DeliveryStore
+    from runtime.research_ledger import _read as read_task
     archive_receipt = native_registration(ledger)
-    completion_rule = "可用 finalize_research_task 记录已用来源和已知缺口，未登记保持未知；不是停止或交付许可。成果须另经绑定、submit_report 和投递回读。"
+    completion_rule = "可用 finalize_research_task 记录已用来源和已知缺口，未登记保持未知；不是停止或交付许可。已建任务只提交一次终稿，附正文或授权报告路径；核对 archive_intake 和 archive_status，不重复投递。"
     result: Dict = {
         "schema": "knowledgeradar-research-perception/v1",
         "status": "ok",
@@ -1302,7 +1315,11 @@ def kr_research(
             "project_id": ledger.get("project_id", ""),
             "project_context": research_project_context(ledger),
             "scope_registration": scope_registration,
+            "created_at": ledger['created_at'],
+            "revision": (read_task(ledger['research_task_id']) or ledger).get('revision'),
+            "query_origin": "agent_supplied" if queries else "original_draft",
             "archive": archive_receipt,
+            "delivery_context": ResearchIntake(DeliveryStore()).diagnostics(ledger.get("project_id"),ledger["research_task_id"]),
             "status": ledger["status"],
             "ledger_schema": ledger["schema"],
             "route_receipt_id": route_receipt_id,
@@ -1411,18 +1428,28 @@ def finalize_research_task(
     research_task_id: Annotated[str, Field(description="kr_research 返回的研究任务 ID。")],
     ecology_outcomes: Annotated[List[EcologyOutcome], Field(description="每个 considered source ecology 的 outcome（used/strategic_skip/blocked/not_relevant/not_reached）、原因、receipt_ids；战略跳过/不相关还须 claim_gap_ids 和 reopen_condition。")],
     stop_rationale: Annotated[str, Field(description="模型自主停止的证据边际收益/边界理由。")],
-    key_claims: Annotated[List[ResearchClaim], Field(description="关键主张及 supporting_evidence_ids、supporting_receipt_ids；高重要性主张缺少真实回执支持将返回 needs_repair。")],
+    key_claims: Annotated[List[ResearchClaim], Field(description="关键主张及 supporting_evidence_ids、supporting_receipt_ids；高重要性主张缺少真实回执支持会记录 recorded_with_gaps。")],
     quality_status: Annotated[str, Field(description="可选报告检查观察，与Agent停止决定分开；未检查保持unknown。")]= "",
     transcript_status: Annotated[str, Field(description="Codex transcript 可见性，如 available、partial 或 unavailable。")]= "unavailable",
     report_path: Annotated[str, Field(description="所属项目已授权本地根中的最终 Markdown 文件，保留精确正文。")]= "",
     evidence_path: Annotated[str, Field(description="可选证据sidecar路径。")]= "",
     quality_receipt_path: Annotated[str, Field(description="可选哈希绑定质量回执，不作为交卷许可。")]= "",
     summary_text: Annotated[str, Field(description="没有本地报告时提交作者的实际收尾总结，可简述取消或无结果。", max_length=2*1024*1024)]= "",
+    delivery: Annotated[DeliveryOptions | None, Field(description="同任务单次交付：作者结果、来源、审查意见与主研决定。仅提供可导出的材料。")]= None,
 ) -> Dict:
     """记录深研完成状态；不规定模型应该用哪些工具或来源。"""
     if report_path and summary_text:
         raise ValueError("choose_final_report_file_or_summary_text")
+    from runtime.research_intake import native_closeout, ResearchIntake
+    from runtime.knowledge_delivery import DeliveryStore
+    if delivery is not None:
+        delivery = DeliveryOptions.model_validate(delivery)
+        if not (report_path or summary_text.strip()):
+            raise ValueError('explicit_result_requires_author_summary')
+    def stage(item):
+        return native_closeout(item, report_path, summary_text=summary_text, delivery=delivery, defer=True)
     result = close_research_task(
+        delivery=delivery, stage_intent=stage if report_path or summary_text else None,
         task_id=research_task_id,
         ecology_outcomes=[x.model_dump() if isinstance(x,EcologyOutcome) else x for x in ecology_outcomes],
         stop_rationale=stop_rationale,
@@ -1433,8 +1460,12 @@ def finalize_research_task(
         evidence_path=evidence_path,
         quality_receipt_path=quality_receipt_path,
     )
-    from runtime.research_intake import native_closeout
-    archive_receipt = native_closeout(result, report_path, summary_text=summary_text) if report_path or summary_text else None
+    archive_receipt = result.get('failed_intake')
+    intent = result.get('closeout', {}).get('intake_intent')
+    if intent and not archive_receipt:
+        intake = ResearchIntake(DeliveryStore())
+        intake.advance(intent['receipt_id'])
+        archive_receipt = intake.status(intent['receipt_id'])
     return {
         **({"archive_intake": archive_receipt} if archive_receipt else {}),
         "schema": "knowledgeradar-research-delivery-closeout/v1",

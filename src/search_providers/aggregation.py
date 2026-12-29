@@ -17,16 +17,22 @@ def canonical_url(url: str) -> str:
 def aggregate_results(provider_items: Dict[str, List[SearchProviderResult]], limit: int | None) -> List[SearchProviderResult]:
     """RRF仅融合排名；稳定tie-break不依赖网络完成顺序，保留全部来源。"""
     from dataclasses import replace
-    seen, votes, provenance = {}, {}, {}
+    seen, votes, provenance, observed = {}, {}, {}, {}
     for provider in sorted(provider_items):
         provider_seen = set()
         for rank, item in enumerate(provider_items[provider], 1):
             key = canonical_url(item.url) or f"{item.title.casefold()}::{provider}"
+            raw = item.raw or {}
+            label = str(raw.get('date_type') or raw.get('date_kind') or 'published').lower()
+            observed.setdefault(key, []).append({
+                'provider':provider, 'title':item.title, 'snippet':item.snippet,
+                'published_at':item.published_at if label in ('published','publication','published_at') else '',
+                'reported_date':item.published_at, 'date_type':label,
+                'updated_at':raw.get('updated_at',''), 'retrieved_at':item.retrieved_at})
             if key in provider_seen:
                 continue
             provider_seen.add(key)
             seen.setdefault(key, item)
-            raw = item.raw or {}
             upstream = raw.get('upstream_engine')
             engines = raw.get('engines') or ([raw['engine']] if raw.get('engine') else [])
             family = provider.split(':')[0]
@@ -42,10 +48,20 @@ def aggregate_results(provider_items: Dict[str, List[SearchProviderResult]], lim
     ordered = sorted(seen, key=lambda key: (-ranks[key], key))
     if limit is not None:
         ordered = ordered[:max(1, int(limit))]
-    return [replace(seen[key], raw={**(seen[key].raw or {}),
-                    "provider_provenance": provenance[key], "ranking": "rrf_v1",
-                    "rank_score": ranks[key], "ranking_support": sorted(votes[key]),
-                    "source_independence": "not_verified", "score_is_truth_confidence": False}) for key in ordered]
+    merged = []
+    for key in ordered:
+        rows = observed[key]
+        dates = {row['published_at'] for row in rows if row['published_at']}
+        item = seen[key]
+        merged.append(replace(item,
+            title=item.title or next((r['title'] for r in rows if r['title']), ''),
+            snippet=item.snippet or next((r['snippet'] for r in rows if r['snippet']), ''),
+            published_at=next(iter(dates)) if len(dates)==1 else '',
+            raw={**(item.raw or {}), 'field_observations':rows, 'publication_conflict':len(dates)>1,
+                 'provider_provenance':provenance[key], 'ranking':'rrf_v1',
+                 'rank_score':ranks[key], 'ranking_support':sorted(votes[key]),
+                 'source_independence':'not_verified', 'score_is_truth_confidence':False}))
+    return merged
 
 
 @dataclass(frozen=True)

@@ -25,3 +25,12 @@ def test_coverage_decision_triggers_when_unique_results_are_low():
 
     assert decision.sufficient is False
     assert "unique_results_below_threshold" in decision.triggers
+
+
+def test_complementary_and_conflicting_publication_dates():
+    def item(date,kind='published'):
+        return SearchProviderResult('title','https://example.org/',published_at=date,raw={'date_type':kind})
+    for first,second in [('', '2025'),('2025','')]:
+        assert aggregate_results({'a':[item(first)],'b':[item(second)],'c':[item('2026','updated')]},1)[0].published_at=='2025'
+    conflict=aggregate_results({'a':[item('2024')],'b':[item('2025')]},1)[0]
+    assert not conflict.published_at and conflict.raw['publication_conflict'] and len(conflict.raw['field_observations'])==2

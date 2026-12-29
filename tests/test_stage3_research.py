@@ -373,3 +373,28 @@ def test_legacy_candidate_id_stays_addressable(research):
     catalog=index.read(tid)['items']
     assert len(catalog)==1 and catalog[0]['candidate_id']=='candidate-legacy'
     assert catalog[0]['progress']['stage']=='selected'
+
+
+def test_long_paragraph_excerpt_contains_negation_and_reproducible_offset():
+    from kr_core.evidence_store import _academic_excerpts
+    text='filler '*250+'The trial did not support quercetin in adults. '+'more '*300
+    row=_academic_excerpts(text, [], 'quercetin')[0]
+    assert 'did not support quercetin' in row['text'] and row['context_truncated']
+    assert row['text']==text[row['locator']['start']:row['locator']['end']]
+    assert len(row['text'])<=700
+
+
+def test_first_wave_shares_exact_requests_only(research, monkeypatch):
+    from runtime import composition
+    from runtime.task_service import TaskService
+    tid,index,_=research
+    calls=[]
+    def submit(self, name, payload, **kwargs):
+        calls.append(payload['family']['language'])
+        return {'task_id':'id-'+str(len(calls)),'status':'queued'}
+    monkeypatch.setattr(TaskService,'submit',submit)
+    families=[{'family_id':str(i),'source_ecology':'generic_web_ecology','query':'q','language':lang}
+              for i,lang in enumerate(['zh','zh','en'])]
+    result=composition._research_first_wave({'query_families':families,'selected_source_ecologies':['generic_web_ecology']},2,tid)
+    assert calls==['zh','en'] and result[1]['shared_with']==result[0]['family_id']
+    assert result[0]['task']['task_id']==result[1]['task']['task_id']!=result[2]['task']['task_id']

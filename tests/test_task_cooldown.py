@@ -203,3 +203,10 @@ def test_discovery_wait_persists_initial_risk_without_immediate_replay(service,m
     service._advance_cooldown(task['task_id'])
     assert settled(service,task['task_id'])['status']=='completed'
     assert len(calls)==1
+
+
+def test_nested_deadlines_and_vetoes():
+    result={'failure_type':'http_429','retry_after_s':60,'risk_event':{'retry_after_s':900}}
+    assert cooldown_plan(result,operation='content_detail',now=1)['not_before']==901
+    for flag in [{'automatic_retry':False},{'manual_action_required':True},{'resume_policy':'stop_no_auto_resume'}]:
+        assert cooldown_plan({**result,'error':flag},operation='content_detail') is None

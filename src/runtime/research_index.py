@@ -524,7 +524,7 @@ class ResearchIndex:
                     if x.get('tool') != 'kr_research' and not (x.get('research_action') or {}).get('action_id') and not (x.get('research_action') or {}).get('exploration_id') and not any(a.get('receipt_id') == x['receipt_id'] for a in groups.get('action', []))
                     and not any(q.get('receipt_id') == x['receipt_id'] for q in queries)],
                 "unresolved_counterevidence": [l["record_id"] for l in [*links, *assessments] if l.get("relation") == "contradicts" or l.get('counterevidence_refs')],
-                "query_outcomes": {s: sum(q.get("status") == s for q in queries) for s in ("planned", "running", "ok", "partial", "failed", "skipped")},
+                "query_outcomes": {s: sum(q.get("status") == s for q in queries) for s in ("planned", "running", "ok", "partial", "failed", "skipped", "shared")},
                 "zero_result_queries": sum(q.get("status") == "ok" and q.get("returned_count") == 0 for q in queries),
                 "origin_relations": relation_counts, "origin_independence": "not_inferred_from_domain_or_receipt_count",
                 "stop_decision": "agent_owned", "semantic_saturation": "not_computed"}

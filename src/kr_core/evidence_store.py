@@ -368,11 +368,21 @@ def _academic_excerpts(text, locations, query):
         -sum(term in text[row[1]['start']:row[1]['end']].lower() for term in terms), row[0]))
     excerpts, remaining = [], 1400
     for _, location in scored[:3]:
-        end = min(location['end'], location['start'] + min(remaining, 700))
-        if end <= location['start']:
+        left, right = location['start'], location['end']
+        size = min(remaining, 700, right-left)
+        if size <= 0:
             break
-        excerpts.append({'text': text[location['start']:end], 'locator': {**location, 'end': end}})
-        remaining -= end - location['start']
+        import re
+        # Use original Unicode offsets; lowercasing can expand a code point.
+        hits = [match.start() for term in terms if term
+                if (match := re.search(re.escape(term), text[left:right], re.IGNORECASE))]
+        center = left + (min(hits) if hits else 0)
+        start = min(right-size, max(left, center-size//2))
+        end = start + size
+        excerpts.append({'text': text[start:end], 'locator': {**location, 'start':start, 'end':end},
+                         'context_truncated': start > left or end < right,
+                         'original_span': [left,right], 'next_start':end if end < right else None})
+        remaining -= size
     return sorted(excerpts, key=lambda row: row['locator']['start'])
 
 
