@@ -63,6 +63,8 @@ class BossOpenCLI:
             wait_selector=('.nav-figure img,.user-name,.sign-dialog,.sign-form,.geetest_panel,.verify-wrap' if operation == 'auth_verify' else
                            '.job-card-wrapper,.job-sec-text,.sign-dialog,.sign-form,.geetest_panel,.verify-wrap,.job-empty-wrapper'),
             passive_manual_login=True, isolated_work=True,
+            capture_pattern='/wapi/zpgeek/search/joblist.json' if operation == 'search' else '',
+            network_expression=('(rows, state)=>(' + source + ').enrich(rows,state)' if operation == 'search' else ''),
             capture_region_field='salary_capture' if operation == 'detail' else '')
 
     def health(self):
@@ -146,8 +148,13 @@ def _map_response(response: dict, *, operation: str):
         if not items and not data.get('empty'):
             return _failure('page_structure_or_not_ready', request_id=str(response.get('request_id') or ''))
         normalized = []
+        ids = set()
         for item in items:
             item = dict(item)
+            job_id = item.get('id') or urlsplit(str(item.get('url') or '')).path
+            if job_id and job_id in ids:
+                continue
+            ids.add(job_id)
             salary = str(item.get('salary') or '').strip()
             raw = str(item.get('salary_raw') or salary)
             if item.get('salary_status') == 'obfuscated_dom' or any('\ue000' <= c <= '\uf8ff' for c in raw + salary):
@@ -161,15 +168,17 @@ def _map_response(response: dict, *, operation: str):
             "platform": "BOSS直聘", "status": "ok" if items else ("empty" if data.get("empty") else "failed"),
             "items": normalized, "total": len(normalized),
             "empty_reason": "no_matching_jobs" if not items and data.get("empty") else "",
-            "metadata": {"transport": "opencli", "source": "dom", "query": data.get("query", ""), "observed_url": data.get("url", "")},
+            "metadata": {"transport": "opencli", "source": "dom_and_list_response" if data.get('matched_jobs') else 'dom',
+                         "list_observation": data.get('list_observation','dom_only'),
+                         "matched_jobs": data.get('matched_jobs',0), "query": data.get("query", ""), "observed_url": data.get("url", "")},
         }
     content = str(data.get("content") or "")
     if not content:
         return _failure("empty_detail", request_id=str(response.get("request_id") or ""), observed_url=data.get("url", ""))
     from collectors.platform.job_domain import job_detail_quality as _job_detail_quality
-    quality = _job_detail_quality(content, extraction_source=str(data.get('content_source') or 'content_script_dom'), title=data.get("title", ""))
+    quality = _job_detail_quality(content, extraction_source=str(data.get('content_source') or 'content_script_dom'), title=data.get("title") or "", company=data.get("company") or "")
     if not quality['ok']:
-        result = _failure('empty_detail', request_id=str(response.get('request_id') or ''))
+        result = _failure('unconfirmed_job_body', request_id=str(response.get('request_id') or ''))
         result.update(content=content, detail_quality=quality, url=data.get('url', ''))
         return result
     if any('\ue000' <= c <= '\uf8ff' for c in str(data.get('salary') or '')):
@@ -178,7 +187,7 @@ def _map_response(response: dict, *, operation: str):
     return {
         **data,
         "status": "ok", "platform": "BOSS直聘", "content_type": "recruitment_job_detail",
-        "detail_quality": quality,
+        "detail_quality": quality, "body_verified": True, "requirements_complete": False,
         'salary_claim_allowed': bool(data.get('salary')) and data.get('salary_status') != 'obfuscated_dom',
         'missing_fields': [key for key in ('title', 'company', 'salary') if not data.get(key)],
         "metadata": {"transport": "opencli", "source": "dom", "observed_url": data.get("url", "")},

@@ -88,6 +88,9 @@ def _normalize_recruitment_detail(platform: str, url: str, result: Dict) -> Dict
 
 def _usable_recruitment_detail(data: Dict) -> bool:
     content = str(data.get("content") or "").strip()
+    if (content and data.get('body_verified') is True and data.get('content_source')=='job_intro_primary'
+            and (data.get('detail_quality') or {}).get('ok') is True):
+        return not _looks_like_login_shell(data)
     if len(content) < 80:
         return False
     return not _looks_like_login_shell(data)

@@ -3,7 +3,7 @@
 来源：入口中立的类型化应用合同。禁止手改；MCP可能包result，表中是解包后的业务合同。
 错误信封独立列出；CLI按需暴露同源能力。
 
-合同指纹：`04241dc6bd2f63da8d8d7ac4d54d053deef61019238a8dd0b7cf7810b7436d75`
+合同指纹：`10f5505bb344886897c584b9cd89f0aef44359599061643ef4e7afc61b792e70`
 
 ## advance_research_candidate
 
@@ -2252,12 +2252,44 @@
             "title": "Order",
             "type": "string"
           },
+          "page_ids": {
+            "items": {
+              "pattern": "^[0-9]{1,24}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Page Ids",
+            "type": "array"
+          },
+          "page_size": {
+            "anyOf": [
+              {
+                "maximum": 20,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Page Size"
+          },
           "pending": {
             "items": {
               "$ref": "#/$defs/BiliReplyPosition"
             },
             "maxItems": 100,
             "title": "Pending",
+            "type": "array"
+          },
+          "pinned_ids": {
+            "items": {
+              "pattern": "^[0-9]{1,24}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Pinned Ids",
             "type": "array"
           },
           "prior_count": {

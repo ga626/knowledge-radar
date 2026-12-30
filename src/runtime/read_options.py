@@ -1,6 +1,6 @@
 """MCP与CLI共用的文档/评论请求窗口；合法参数由schema生成说明。"""
 
-from typing import Literal
+from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
@@ -62,6 +62,10 @@ class BiliPosition(BaseModel):
     prior_count: int = Field(ge=0)
     next_root: int | None = Field(ge=0, le=2**63-1)
     pending: list[BiliReplyPosition] = Field(max_length=100)
+    # A separate pinned thread may fill the last slot before any regular root.
+    pinned_ids: list[Annotated[str, Field(pattern=r'^[0-9]{1,24}$')]] = Field(default_factory=list, max_length=100)
+    page_ids: list[Annotated[str, Field(pattern=r'^[0-9]{1,24}$')]] = Field(default_factory=list, max_length=100)
+    page_size: int | None = Field(default=None, ge=1, le=20)
 
 
 class CommentReadOptions(BaseModel):

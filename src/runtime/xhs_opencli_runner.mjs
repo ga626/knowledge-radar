@@ -2,7 +2,7 @@
 import { pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import {visibleSearchCards,repairFilterEvaluation,evaluateSearchNavigation,insertSearchQuery} from './xhs_search_filters.mjs';
+import {runSearch} from './xhs_search_filters.mjs';
 import {waitForBoundBrowser,presentOwnedPage,requireOfficialExtension,extensionSupported,attentionController,officialWindowController,ensureOwnedViewport,navigateOwnedPage} from './opencli_readiness.mjs';
 let input = '';
 for await (const chunk of process.stdin) input += chunk;
@@ -135,39 +135,10 @@ try {
       data = {tabs:await client.sendCommand('tabs',{op:'list',session,surface:'adapter',contextId:request.contextId})};
       data.tabs = data.tabs.map(tab => ({id:tab.id,page:tab.page,title:tab.title,url:String(tab.url || '').split('?')[0]}));
     } else if (request.operation === 'search') {
-      const {command} = await load('clis/xiaohongshu/search.js');
-      const evaluate = page.evaluate.bind(page);
-      page.evaluate = async expression => {
-        const execute=()=>evaluateSearchNavigation(evaluate,text=>insertSearchQuery(page,text),
-          repairFilterEvaluation(expression),request.keyword);
-        const result = typeof expression==='string' && expression.includes('ambiguous_or_missing_search_button')
-          ? await attention.withNativeInput(execute) : await execute();
-        if (result?.navigation) searchNavigation = result.navigation;
-        return result;
-      };
-      try {
-        data = await measure('search_s', () => command.func(page,{query:request.keyword,limit:request.limit,sort:'comprehensive',
-          'note-type':['image','video'].includes(request.search_type)?request.search_type:'all',
-          'publish-time':'anytime',scope:'all',location:'all'}));
-      } catch(error) {
-        const message=String(error.message);
-        const layout=/masonry remained collapsed/.test(message);
-        const filter=/search filter (chip did not become active|layout did not match)/.test(message);
-        if(!layout && !filter)throw error;
-        // Same owned target only. Never submit again or change the user's filter.
-        if((await signals()).login)stop('AUTH_REQUIRED');
-        await ensureViewport(true);
-        const args=[request.keyword,request.search_type,request.limit];
-        const expression=`(${visibleSearchCards.toString()})(document,location,...${JSON.stringify(args)},${request.searchCardState || "[]"})`;
-        for(let n=0;n<4;n++){
-          const rows=await evaluate(expression);
-          if(Array.isArray(rows) && rows.length){data=rows;break;}
-          if(n<3)await page.wait({time:0.35,timeout:1});
-        }
-        if(!Array.isArray(data) || !data.length)throw error;
-        cardRecovery={source:'visible_signed_cards',reason:layout?'collapsed_layout':'filter_not_confirmed',
-                      filter_panel_verified:false,returned:data.length};
-      }
+      const search = await measure('search_s',()=>runSearch(page,attention,request));
+      data=search.rows;
+      searchNavigation=search.navigation;
+      cardRecovery=search.recovery;
       const state = await signals();
       if (state.login) stop('AUTH_REQUIRED');
       await page.evaluate(`(() => {
