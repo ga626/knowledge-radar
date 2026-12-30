@@ -25,7 +25,7 @@ CAPABILITY_PACKS = (
     {
         "id": "core_web",
         "label": "网页发现",
-        "description": "先接通一个网页发现来源，即可开始开放网页、公众号发现与公开网页研究。",
+        "description": "自带 DDGS，免填密钥即可尝试搜索。可按需添加其他服务。",
         "fields": ("TAVILY_API_KEY", "ANYSEARCH_API_KEY", "BRAVE_SEARCH_API_KEY", "EXA_API_KEY"),
         "needs": "至少一条已配置并启用的网页发现路线；无需全部配置或部署 Docker",
         "boundary": "第三方额度、网络与来源可访问性仍会影响结果。",
@@ -46,7 +46,7 @@ CAPABILITY_PACKS = (
             "SERPAPI_API_KEY",
             "KR_CORE_API_KEY",
         ),
-        "needs": "YouTube 需要 Key；学术默认可走公开元数据；GitHub 推荐本机 gh 登录",
+        "needs": "YouTube 搜索、简介和评论需要 Key；已知链接可独立尝试字幕。学术公开元数据、GitHub 公开仓库可先匿名查。",
         "boundary": "学术授权、GitHub 限流和公开视频地域限制分别显示，不混成“已配置”。",
         "status_kind": "optional",
         "tool_count": 4,
@@ -58,7 +58,7 @@ CAPABILITY_PACKS = (
         "label": "平台账号",
         "description": "管理小红书、知乎、BOSS、猎聘等需要人工验证的平台会话。",
         "fields": (),
-        "needs": "受管本地浏览器 Profile；仅在页面明确要求时，由你扫码、登录或完成验证",
+        "needs": "使用已绑定的日常 Chrome，仅在页面明确要求时扫码或登录",
         "boundary": "不保存密码、不绕过验证码或风控；空结果不是要求重新登录的理由。",
         "status_kind": "manual",
         "tool_count": 5,
@@ -194,6 +194,8 @@ def optional_capabilities() -> list[dict[str, Any]]:
         'daemon_identity_mismatch': 'OpenCLI 服务版本不兼容',
         'extension_identity_mismatch': 'OpenCLI 扩展版本不兼容',
         'bound_profile_disconnected': '已绑定的浏览器未连接',
+        'binding_missing': disconnected if preview else '请绑定日常 Chrome' if xhs_connection.get('dependency_present') else '请先准备固定版本的 OpenCLI 运行组件',
+        'daemon_not_running_or_unreachable': '后台服务待启动，调用时自动检查',
     }.get(xhs_connection.get('connection_reason'), disconnected)
     from runtime.browser_link import BrowserLink
     browser_link_health = BrowserLink().health()
@@ -247,7 +249,7 @@ def optional_capabilities() -> list[dict[str, Any]]:
             "bundle_component":"opencli",
             "guide": {"steps": ("点击准备随包扩展并复制路径；在Chrome扩展管理页开启开发者模式，加载已解压的扩展。",
                     "由KR核对固定OpenCLI版本及daemon连接，绑定这个日常Chrome的context；不选Testing浏览器。",
-                    "在该Chrome登录小红书；Cookie留在浏览器，KR不复制。",
+                    "仅在需要时登录目标平台；登录信息保留在本人浏览器。",
                     "返回刷新连接检测；扩展在线与账号登录分别检查。")},
         },
         {
@@ -307,6 +309,20 @@ def local_component_catalog() -> dict[str, Any]:
 
     ffmpeg_available = bool(_ffmpeg_path())
     selectable = {row["id"]: row for row in optional_capabilities()}
+    from runtime.browser_channel import PLATFORM_CHANNELS
+    routes = []
+    for channel, key in [('opencli', 'xhs_bridge'), ('browser_link', 'browser_link')]:
+        bridge = selectable[key]
+        names = [name for name, (_, driver) in PLATFORM_CHANNELS.items() if driver == channel]
+        if not chrome:
+            step, target = '先安装或检测 Chrome', 'chrome'
+        elif channel == 'opencli' and not node_available:
+            step, target = '先准备 Node.js', 'node'
+        elif bridge['status'] != 'ready':
+            step, target = bridge.get('status_label') or '检查扩展连接', key
+        else:
+            step, target = '已连接，按需核对账号', 'accounts'
+        routes.append({'platforms': names, 'channel': channel, 'step': step, 'target': target})
     return {
         "summary": "基础研究随KR安装。浏览器连接、资料归档和媒体处理按需启用；已有配置在升级后继续保留。",
         "groups": [
@@ -318,8 +334,9 @@ def local_component_catalog() -> dict[str, Any]:
             },
             {
                 "id": "platform_sessions",
-                "label": "平台账号与浏览器协作",
-                "description": "用于需要人工登录、扫码或平台诊断的流程。每项前置都在对应功能内说明。",
+                "label": "浏览器连接中心",
+                "routes": routes,
+                "description": "只查公开线索无需连接。站内搜索或深读时，按平台完成下方提示。",
                 "items": [
                     {
                         "id": "chrome",
@@ -788,12 +805,49 @@ def dashboard_snapshot(*, window_days: int = 7) -> dict[str, Any]:
     }
 
 
+def _reading_steps(snapshot: dict[str, Any]) -> dict[str, list[tuple[str, str]]]:
+    """Local prerequisites only; do not open a browser or contact a provider."""
+    from runtime.model_roles import ASR_COMPONENT
+    from runtime.optional_media import component_plan
+
+    configured = _configured_keys(snapshot)
+    captions = importlib.util.find_spec('youtube_transcript_api') is not None
+    downloader = importlib.util.find_spec('yt_dlp') is not None
+    asr = component_plan(ASR_COMPONENT)
+    return {
+        'research_sources': [
+            ('YouTube 搜索、简介和评论', '已配置，实际权限和额度待核验' if 'YOUTUBE_API_KEY' in configured else '需配置 YouTube Data API'),
+            ('已知链接的字幕', '已检测到字幕组件，能否读取取决于视频' if captions else '未检测到字幕组件，浏览器补读受任务设置限制'),
+            ('B 站视频', '搜索、简介、评论和字幕分别核验，不预先下载视频'),
+            ('学术资料', '先查题录和摘要；按访问权限读全文，只对指定扫描页做 OCR'),
+            ('GitHub 和 V2EX', '公开内容先匿名访问；限流或权限不足时再提示'),
+        ],
+        'accounts_browser': [
+            ('小红书和招聘线索', '可先查公开索引，候选链接不代表已读正文或评论'),
+            ('站内搜索和深读', '在浏览器连接中心按平台检查连接，账号登录单独核验'),
+            ('微信公众号', '先读公开正文；结构缺失且已绑定时才补读，遇到验证即停'),
+        ],
+        'content_intelligence': [
+            ('视频下载', '已检测到下载器，按需取媒体' if downloader else '需要下载时到组件管理准备下载器'),
+            ('没有可用字幕时转写', '本地模型已就绪，仍需可用音频' if asr.get('ready') else '请到组件管理检查本地转写模型'),
+            ('画面分析', '百炼已配置，按需调用' if 'DASHSCOPE_API_KEY' in configured else '需配置百炼'),
+            ('图片和扫描页 OCR', '硅基流动已配置，额度待核验' if 'SILICONFLOW_API_KEY' in configured else '需配置硅基流动'),
+        ],
+    }
+
+
 def console_configuration_snapshot() -> dict[str, Any]:
     """Provide one versioned public configuration/guide contract for the console."""
     snapshot = public_snapshot()
+    steps = _reading_steps(snapshot)
+    packs = capability_packs(snapshot)
+    for pack in packs:
+        pack['reading_steps'] = steps.get(pack['id'], [])
     return {
         "schema": "knowledgeradar-console-configuration/v2",
-        "packs": capability_packs(snapshot),
+        "packs": packs,
+        "web_search_mode": snapshot.get('web_search_mode', 'auto'),
+        "configuration_generation": snapshot.get('configuration_generation'),
         "providers": public_provider_guides(),
         "status_legend": {
             "ready": "本机已接入",

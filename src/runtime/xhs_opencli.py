@@ -141,7 +141,8 @@ def connection_status():
     from runtime.opencli_bridge import bound_readiness
     context = setting("KR_XHS_OPENCLI_CONTEXT_ID")
     root = Path(setting("KR_XHS_OPENCLI_ROOT") or ".")
-    configured = bool(context and (root / "package.json").is_file())
+    installed = bool(setting("KR_XHS_OPENCLI_ROOT") and (root / "package.json").is_file())
+    configured = bool(context and installed)
     status = {}
     if configured:
         try:
@@ -162,6 +163,7 @@ def connection_status():
         'extension_reconnecting' if not status.get('extensionConnected') else 'extension_identity_mismatch')
     return {"status": "ok" if connected else "not_connected", "configured": configured,
         "connected": connected, "backend": "opencli", "ownership": "borrowed",
+        "dependency_present": installed, "profile_bound": bool(context),
         "connection_reason": reason, "observed_version": readiness.get("observed_version") if isinstance(readiness, dict) else None, "execution_prepares_daemon": True,
         "auth_state": "not_probed", "risk_stopped": bool(_stop_gate()),
         "login": _json(state_dir() / "login.json"), "single_account": True,

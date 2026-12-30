@@ -11,7 +11,7 @@ STRUCTURED_DETAIL_ASSET_KINDS = ('comments', 'images', 'tables', 'media_manifest
 def salary_observation(response):
     if response.get('content_type') != 'recruitment_job_detail' or response.get('salary_claim_allowed') is not True:
         return None
-    source = {'readable_dom':'page_dom', 'ocr_observed':'rendered_region_ocr'}.get(response.get('salary_status'))
+    source = {'structured_jobposting':'primary_jsonld', 'readable_dom':'page_dom', 'ocr_observed':'rendered_region_ocr'}.get(response.get('salary_status'))
     text = str(response.get('salary') or '').strip()
     if not source or not text or len(text) > 80 or any(ord(c) < 32 or 0xe000 <= ord(c) <= 0xf8ff for c in text):
         return None

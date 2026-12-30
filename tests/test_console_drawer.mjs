@@ -104,3 +104,17 @@ test('concurrent-edit errors remain visible',async()=>{
   const other=providerHarness({id:'ddgs',configuration_generation:'old'},{failure:'配置已被其他窗口修改'});
   await other.context.saveProvider();assert.equal(other.node('#drawer-status').textContent,'配置已被其他窗口修改');
 });
+
+
+test('search preference commits only ordering and restores prior selection on conflict',async()=>{
+  for(const failure of ['', '配置已被其他窗口修改']){
+    const {context,calls,node}=providerHarness({}, {failure});
+    runInNewContext(source.slice(source.indexOf('function searchOrder('),source.indexOf('function renderCapabilityCatalog(')),context);
+    context.searchOrder('auto','v1');
+    const input=node('#search-order');input.value='keyless_first';await input.onchange();
+    assert.equal(calls.length,1);
+    assert.equal(JSON.stringify(calls[0].payload),JSON.stringify({values:{KR_WEB_SEARCH_MODE:'keyless_first'},expected_generation:'v1'}));
+    assert.equal(input.value,failure?'auto':'keyless_first');
+    assert.equal(input.disabled,false);
+  }
+});

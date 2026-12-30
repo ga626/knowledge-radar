@@ -99,6 +99,9 @@ def request_content_detail(
                  **({'wechat': wechat} if wechat is not None else {}),
                  **({'resume_checkpoint': True} if (wechat or {}).get('refresh') else {})},
     )
+    from runtime.capability_routing import detail_plan
+    plan = detail_plan(platform, request.options, visual=enable_deep_analysis or auto_multimodal)
+    request.options['capability_route'] = plan
     if document.get('page_numbers') or document.get('include_ocr') or platform == 'GitHub' or (wechat or {}).get('include_attachments') or enable_deep_analysis or auto_multimodal or enable_comment_filtering or any(
         request.options.get(k) for k in ("include_transcript", "include_comments", "include_ocr")
     ):
@@ -110,11 +113,11 @@ def request_content_detail(
             return {**response["result"], "task_id": task["task_id"],
                     "durable_task": {"status": "completed", "artifact_sha256": (task.get("metadata") or {}).get("artifact_sha256"),
                                      "reused": True}}
-        return {"status": response["status"], "accepted": True, "task_id": task["task_id"], "task": compact_task_ref(task),
+        return {"capability_route": plan, "status": response["status"], "accepted": True, "task_id": task["task_id"], "task": compact_task_ref(task),
                 **({"result": response["result"], "partial_result": True} if "result" in response else {}),
                 "result_tool": "get_task_status", "cancel": {"tool":"control_task","arguments":{"task_id":task["task_id"],"action":"cancel"}}, "retry": {"tool":"control_task","arguments":{"task_id":task["task_id"],"action":"resume"}},
                 "source": "durable_process", "scope_binding": scope.compact()}
-    return execute_sync(request)
+    return {**execute_sync(request), "capability_route": plan}
 
 
 def extract_detail_response(request: DetailRequest, *, strategy, collected=None):
@@ -127,6 +130,8 @@ def extract_detail_response(request: DetailRequest, *, strategy, collected=None)
     response = (registry.enhance_detail(request, collected) if collected is not None
                 else strategy.extract(request))
     data = dict(response.data)
+    if request.options.get("capability_route"):
+        data["capability_route"] = dict(request.options["capability_route"])
     if request.options.get('include_comments', request.enable_comment_filtering):
         from runtime.comments_contract import normalize_comments
         from runtime.comments_view import comment_view
@@ -165,9 +170,15 @@ def execute_detail_request(request: DetailRequest, *, failure_cache, handle, bin
     import json
     identity = json.dumps(registry.runtime_identity(request.platform), sort_keys=True)
     failure_cache_key += "|adapter=" + identity
+    # Browser and anonymous failures must not suppress each other's route.
+    transport = (request.options.get('wechat') or {}).get('transport', 'auto')
+    if request.platform == '微信':
+        failure_cache_key += '|transport=' + transport
     cached_failure = failure_cache.get(failure_cache_key)
     if cached_failure is not None and not request.options.get("resume_checkpoint"):
-        cached_failure = bind_tasks(cached_failure, session_id, scope_data)
+        cached_failure = bind_tasks(dict(cached_failure), session_id, scope_data)
+        if "capability_route" in request.options:
+            cached_failure["capability_route"] = request.options["capability_route"]
         from kr_core.evidence_coverage import content_coverage
         cached_failure["content_coverage"] = content_coverage(cached_failure, request.options)
         record_evidence(str(cached_failure.get("platform") or request.platform), request.url, cached_failure)

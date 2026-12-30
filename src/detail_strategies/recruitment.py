@@ -30,7 +30,8 @@ class RecruitmentDetailStrategy:
             request.url,
             normalized,
             evidence=self._evidence_builder(request.url, platform, normalized),
-            metadata={"strategy": "recruitment_browser_detail", "platform": platform},
+            metadata={"strategy": "recruitment_http_detail" if (result.get('metadata') or {}).get('transport') == 'http'
+                      else "recruitment_browser_detail", "platform": platform},
         )
 
 

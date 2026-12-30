@@ -10,6 +10,13 @@ import threading
 import subprocess
 from typing import Any, Dict, Iterable, List, Optional
 
+# Shared by diagnostics, capability routing and the console. No connection on import.
+PLATFORM_CHANNELS = {
+    '小红书': ('xiaohongshu', 'opencli'), 'BOSS直聘': ('boss', 'opencli'),
+    '微信': ('wechat', 'opencli'), '知乎': ('zhihu', 'browser_link'),
+    '猎聘': ('liepin', 'browser_link'), '脉脉': ('maimai', 'browser_link'),
+}
+
 _HELD_SITES=ContextVar("kr_browser_held_sites",default=frozenset())
 
 def browser_site_key(session):

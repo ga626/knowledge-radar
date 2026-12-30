@@ -65,7 +65,7 @@ def legacy_search_bilibili(keyword: str, page_size: int = 10, page: int = 1) -> 
         raise ValueError('invalid_bilibili_page')
     page_size = max(1, min(int(page_size), 30))
     log.info("search_bilibili: request received; page_size=%s", page_size)
-    trace = CollectionTrace("B站", ["http_api", "wbi_signature"])
+    trace = CollectionTrace("B站", ["http_api"])
     try:
         resp = _routed_get(
             "https://api.bilibili.com/x/web-interface/search/all/v2",

@@ -7,7 +7,8 @@ class LiepinAdapter(BorrowedSearchAdapter):
     platform='猎聘'
     collector_module='liepin'
     capabilities=PlatformCapability(platform=platform,search=True,detail=True,comments=False,
-        media_extract=False,login_required=False,strategies=['public_http_detail', 'borrowed_daily_browser', 'browser_link_native'],
+        media_extract=False,login_required=False,depths=['discovery', 'detail', 'body'],
+        strategies=['public_http_detail', 'borrowed_daily_browser', 'browser_link_native'],
         notes='公开HTTP详情优先；动态搜索和详情借用日常Chrome。')
 
     def __init__(self,search_func=None):

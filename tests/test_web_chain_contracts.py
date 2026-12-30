@@ -121,6 +121,12 @@ def test_web_pdf_uses_common_processor_and_keeps_actual_ocr_method(monkeypatch):
     assert result.metadata['processing_method']=='pypdf+page_ocr'
 
 
+def test_web_search_mode_is_public_and_configurable():
+    from onboarding.configuration import public_snapshot
+    assert public_snapshot()["web_search_mode"] == "auto"
+    apply_updates({"KR_WEB_SEARCH_MODE": "keyless_first"})
+    assert public_snapshot()["web_search_mode"] == "keyless_first"
+
 def test_public_configuration_matches_effective_process_and_file_tombstone(monkeypatch):
     from onboarding.configuration import public_snapshot
     monkeypatch.setenv('BRAVE_SEARCH_API_KEY','process-secret')
@@ -135,9 +141,9 @@ def test_readiness_requires_enabled_route_and_supports_keyless_library():
     from onboarding.configuration import public_snapshot
     from onboarding.product_status import capability_packs
     apply_updates({'BRAVE_SEARCH_API_KEY':'test-key'})
-    assert next(x for x in capability_packs(public_snapshot()) if x['id']=='core_web')['status']=='needs_setup'
-    apply_updates({},provider_updates={'ddgs':{'enabled':True,'authorized':True}})
     assert next(x for x in capability_packs(public_snapshot()) if x['id']=='core_web')['status']=='ready'
+    apply_updates({},provider_updates={'ddgs':{'enabled':False,'authorized':False}})
+    assert next(x for x in capability_packs(public_snapshot()) if x['id']=='core_web')['status']=='needs_setup'
     assert public_snapshot()['search_health']=='not_probed'
 
 
@@ -603,6 +609,8 @@ def test_ddgs_auto_continues_only_with_authorized_supplements(monkeypatch, mode)
         'status': 'quota_exhausted' if mode == 'exhausted' else 'available'}))
     explicit = service.search_web(WebSearchRequest('first', provider='ddgs'))
     assert explicit.error['details'][0]['type'] == 'upstream_challenge' and calls == ['ddgs']
+    assert explicit.error['blocked_source']['sent'] and explicit.error['blocked_source']['retry_after']
+    assert '人工验证' in explicit.error['message']
     result = service.search_web(WebSearchRequest('second', limit=1))
     assert result.metadata['errors'][0]['type'] == 'challenge_cooldown'
     assert result.metadata['errors'][0]['execution_state'] == 'not_sent'
@@ -614,6 +622,7 @@ def test_ddgs_auto_continues_only_with_authorized_supplements(monkeypatch, mode)
         assert result.items and result.fallback_used
     else:
         assert calls == ['ddgs'] and not result.items
+        assert not result.error['blocked_source']['sent'] and result.error['next_action']
         assert query_outcome(result.to_mcp_dict()) == 'failed'
 
 

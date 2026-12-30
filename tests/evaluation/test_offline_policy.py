@@ -102,3 +102,19 @@ def test_sandbox_preserves_windows_appdata_layout(tmp_path):
     assert Path(env['LOCALAPPDATA'])==profile/'AppData'/'Local'
     assert Path(env['APPDATA'])==profile/'AppData'/'Roaming'
     assert Path(env['LOCALAPPDATA']).is_dir() and Path(env['APPDATA']).is_dir()
+
+
+def test_isolated_environment_does_not_read_host_windows_proxy(tmp_path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+    from scripts.kr_eval.runner import isolated_env
+    from runtime import proxy_config
+
+    monkeypatch.setenv('HTTPS_PROXY', 'http://user.invalid:8000')
+    monkeypatch.setenv('KR_DISABLE_WINDOWS_PROXY_FALLBACK', '0')
+    env = isolated_env(tmp_path, tmp_path)
+    assert 'HTTPS_PROXY' not in env
+    assert os.getenv('KR_DISABLE_WINDOWS_PROXY_FALLBACK') == '0'
+    monkeypatch.setattr(proxy_config, 'os', SimpleNamespace(name='nt', getenv=env.get))
+    monkeypatch.setattr(proxy_config, 'current_connection', lambda: ('proxy.invalid:8080', '', '', True))
+    assert proxy_config._windows_settings() == ('', '', '', False)

@@ -28,7 +28,7 @@ FIELDS = (
 )
 from search_providers.catalog import SEARCH_CATALOG, SEARCH_GUIDES, search_fields
 FIELDS = search_fields() + tuple(field for field in FIELDS if field['provider_id'] not in SEARCH_CATALOG)
-ALLOWED_KEYS = {field["key"] for field in FIELDS}
+ALLOWED_KEYS = {field["key"] for field in FIELDS} | {"KR_WEB_SEARCH_MODE"}
 
 # This is product metadata, never configuration.  UI and future packaged guide
 # assets read the same registry so a field cannot silently lose its explanation.
@@ -81,6 +81,7 @@ def public_snapshot(path: Path | None = None) -> dict[str, Any]:
     retired = bool(values.get('SEARXNG_BASE_URL') or config.policy.get('connections') or
                    'searxng' in config.policy.get('providers', {}))
     return {"env_exists": path.is_file(), "fields": fields, 'search_ready_sources': routes,
+            'web_search_mode': config.web_search_mode,
             'retired_sources': [{'id':'searxng','state':'ignored','message':'SearXNG 来源已退役；旧配置保留但不会发送请求。'}] if retired else [],
             'configuration_generation':config.generation, 'search_health':'not_probed'}
 
@@ -118,13 +119,15 @@ def public_provider_guides(path: Path | None = None) -> list[dict[str, Any]]:
         descriptor = SEARCH_CATALOG.get(guide['id'])
         if descriptor:
             guide.update(purpose=descriptor['purpose'], tier={'preferred': '默认优先',
-                         'paid_fallback': '授权兜底', 'optional': '按需选择'}[descriptor['role']],
+                         'paid_fallback': '授权兜底', 'optional': '按需选择', 'baseline': '默认无 Key'}[descriptor['role']],
                          enabled=config.allowed(guide['id']), configuration_generation=config.generation,
                          runtime_state='configured_unverified' if guide['configured'] else 'not_configured',
                          cost=descriptor['cost'], capabilities=descriptor['capabilities'])
+    from importlib.util import find_spec
+    bundled = find_spec('ddgs') is not None
     guides.append({'id': 'ddgs', **SEARCH_CATALOG['ddgs'], 'group': '网页发现',
-        'configured': True, 'enabled': config.allowed('ddgs'), 'tier': '轻量可选',
-        'configuration_generation': config.generation, 'runtime_state': 'library_not_probed',
+        'configured': bundled, 'enabled': config.allowed('ddgs'), 'tier': '默认无 Key',
+        'configuration_generation': config.generation, 'runtime_state': 'library_not_probed' if bundled else 'library_missing',
         'official_url': 'https://github.com/deedy5/ddgs', 'official_label': 'DDGS 官方项目',
         'prerequisite': '随 KR 管理的搜索库', 'steps': ['启用后按任务需要调用；无需 Key、Docker 或独立服务。',
         '上游可能限制自动请求；失败会说明原因，不自动轮换绕过限制。'],
@@ -143,6 +146,8 @@ def _validated_updates(payload: Any) -> dict[str, str]:
         if not isinstance(value, str):
             raise ValueError("配置值必须是文本。")
         value = value.strip()
+        if key == 'KR_WEB_SEARCH_MODE' and value not in {'auto', 'keyless_first', 'configured_first'}:
+            raise ValueError('请选择有效的网页搜索顺序。')
         if not value:
             continue
         if len(value) > 4096 or any(character in value for character in "\r\n\x00"):

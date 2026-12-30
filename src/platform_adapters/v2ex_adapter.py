@@ -8,7 +8,8 @@ from .common import LegacySearchAdapterMixin
 class V2exAdapter(LegacySearchAdapterMixin):
     platform = 'V2EX'
     capabilities = PlatformCapability(platform=platform, search=True, detail=True, comments=True,
-        media_extract=False, login_required=False, strategies=['public_http', 'optional_official_v2'],
+        media_extract=False, login_required=False, depths=['discovery', 'detail', 'body', 'comments'],
+        strategies=['public_http', 'optional_official_v2'],
         notes='jobs节点分页和帖子回复；官方没有全站关键词API，历史发现由开放索引补充。')
 
     def __init__(self): self._search_func = search_from_request

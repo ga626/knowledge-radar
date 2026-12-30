@@ -28,7 +28,7 @@ def isolated_env(root, folder):
                 "KR_PROJECT_ROOT": str(root), "KR_STATE_DIR": str(data / "state"), "KR_LOG_DIR": str(data / "logs"),
                 "KR_DATA_ROOT": str(data), "KR_USER_DATA_DIR": str(data), "KR_BROWSER_DATA_DIR": str(data / "browser"),
                 "KR_PROFILE_REGISTRY_PATH": str(data / "profiles.json"), "KR_PROFILE_STATE_PATH": str(data / "profiles-state.json"),
-                "CODEX_HOME": str(data / "codex"), "KR_EVALUATION_OFFLINE": "1"})
+                "CODEX_HOME": str(data / "codex"), "KR_EVALUATION_OFFLINE": "1", "KR_DISABLE_WINDOWS_PROXY_FALLBACK": "1"})
     return env
 
 

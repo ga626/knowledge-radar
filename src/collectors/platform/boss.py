@@ -7,7 +7,7 @@ from __future__ import annotations
 import time
 import hashlib
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import json
 from runtime.native_site import NativeSite
@@ -304,6 +304,49 @@ def search(keyword: str, city: str = '', limit: int = 10):
     return execute_operation('boss', 'search', lambda: _search(keyword, city, limit), keyword=keyword, city=city)
 
 
+def _public_job(url):
+    """Use only an anonymous primary JobPosting. Never send a browser query token."""
+    import re
+    import httpx
+    from collectors.platform.jobposting import parse_jobposting
+    from generic_web.url_policy import guarded_fetch, URLPolicyError
+    parsed = urlsplit(url)
+    if (parsed.scheme != 'https' or parsed.netloc not in {'www.zhipin.com', 'zhipin.com'}
+            or any(not key.lower().startswith('utm_') for key, _ in parse_qsl(parsed.query, keep_blank_values=True))
+            or not re.fullmatch(r'/job_detail/[a-zA-Z0-9_-]+[.]html', parsed.path)):
+        return None
+    public = parsed._replace(query='', fragment='').geturl()
+    try:
+        response = guarded_fetch(public, timeout=6, follow_redirects=False, headers={'Accept':'text/html'})
+    except (httpx.HTTPError, OSError, URLPolicyError):
+        return None
+    if response.status_code == 429:
+        gate = _site().record_rate_limit(response.headers.get('retry-after'))
+        return {**_site().failure('rate_limited', retry_after_s=gate['retry_after_s']),
+                'metadata': {'transport': 'http'}}
+    if re.search(r'/web/common/security-check|请完成安全验证|访问过于频繁',
+                                                response.headers.get('location', '') + response.text):
+        return {**_failure('anti_bot_verification'), 'metadata': {'transport': 'http'}}
+    if response.status_code in (401, 403):
+        code = 'login_required' if response.status_code == 401 else 'access_forbidden'
+        return {**_failure(code), 'metadata': {'transport': 'http'}}
+    if response.status_code != 200 or str(response.url) != public:
+        return None
+    job = parse_jobposting(response.text, url=public)
+    if not job or not job['title'] or not job['company'] or not job['salary'] or job['identity_basis'] != 'declared_job_url':
+        return None
+    return {**job, 'status': 'ok', 'platform': 'BOSS直聘', 'url': public,
+            'content_type': 'recruitment_job_detail', 'salary_status': 'structured_jobposting',
+            'metadata': {'transport': 'http', 'extraction_source': 'jobposting_jsonld'}}
+
+
 def detail(url: str):
-    from runtime.recruitment_governance import execute_operation
-    return execute_operation('boss', 'detail', lambda: _detail(url))
+    from runtime.recruitment_governance import execute_operation, execute_browser_operation
+
+    def collect():
+        static = _public_job(url)
+        if static is not None:
+            return static
+        return execute_browser_operation('boss', lambda: _detail(url))
+
+    return execute_operation('boss', 'detail', collect, resource='http')

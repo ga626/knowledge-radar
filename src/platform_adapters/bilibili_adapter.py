@@ -18,7 +18,8 @@ class BilibiliAdapter(LegacySearchAdapterMixin):
         comments=True,
         media_extract=True,
         login_required=False,
-        strategies=["http_api", "wbi_signature"],
+        depths=["discovery", "detail", "transcript", "comments", "media", "ocr"],
+        strategies=["http_api"],
         notes="Video search and detail extraction are optimized for tutorials and demos.",
     )
 

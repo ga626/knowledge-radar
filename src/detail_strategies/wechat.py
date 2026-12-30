@@ -16,7 +16,7 @@ def _checkpoint(request):
             "url": request.url,
             "scope": request.task_scope_id,
             "run": request.options.get("wechat_checkpoint_id", ""),
-            "transport": request.options.get("wechat", {}).get("transport", "http"),
+            "transport": request.options.get("wechat", {}).get("transport", "auto"),
             "include_comments":request.options.get("include_comments",False),
             "comments":request.options.get("comments",{}),
             "document":request.options.get("document",{}),
@@ -35,7 +35,7 @@ def collect(request):
         data = {**saved, "collection_reused": True}
     else:
         check_execution()
-        data = wechat.collect_article(request.url, transport=options.get("transport", "http"))
+        data = wechat.collect_article(request.url, transport=options.get("transport", "auto"))
         if data.get("error"):
             return data
         checkpoint.write(data)

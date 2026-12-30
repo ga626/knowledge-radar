@@ -7,7 +7,8 @@ from kr_core.models import PlatformCapability, SearchResponse
 class GitHubAdapter:
     platform = 'GitHub'
     capabilities = PlatformCapability(platform=platform, search=True, detail=True, comments=True,
-        login_required=False, strategies=['readonly_api', 'optional_gh_transport', 'commit_pinned_sources'],
+        login_required=False, depths=['discovery', 'detail', 'body', 'comments'],
+        strategies=['readonly_api', 'optional_gh_transport', 'commit_pinned_sources'],
         notes='公开仓库；源码按提交与行号；Issue/PR评论按显式分页范围。')
 
     @staticmethod

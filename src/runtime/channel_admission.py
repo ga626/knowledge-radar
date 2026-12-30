@@ -12,16 +12,16 @@ from typing import Any, Dict, Iterable, List
 
 def current_browser_diagnostics(registry, *, opencli, native):
     """诊断只展示现行通道；历史账号池不再获得主链准入声明。"""
-    borrowed = {'xiaohongshu': 'opencli', 'xhs': 'opencli', 'boss': 'opencli',
-                'zhihu': 'browser_link', 'liepin': 'browser_link', 'maimai': 'browser_link'}
+    from .browser_channel import PLATFORM_CHANNELS
+    borrowed = dict(PLATFORM_CHANNELS.values())
+    borrowed['xhs'] = borrowed['xiaohongshu']
     active = [dict(row) for row in registry.get('profiles', []) if row.get('platform') not in borrowed]
     result = {**registry, 'profiles': active, 'retired_profile_count': len(registry.get('profiles', [])) - len(active),
               'policy': {'routing': 'platform_adapter_owned', 'borrowed_account_switching': 'disabled'}}
     result['counts'] = {'total': len(active), 'available': sum(row.get('profile_exists') is True for row in active),
                         'missing': sum(row.get('profile_exists') is not True for row in active)}
     channels = []
-    for platform in ('xiaohongshu', 'boss', 'zhihu', 'liepin', 'maimai'):
-        driver = borrowed[platform]
+    for platform, driver in PLATFORM_CHANNELS.values():
         connected = opencli.get('connected') is True if driver == 'opencli' else native.get('ok') is True
         channels.append({'platform': platform, 'driver': driver, 'ownership': 'borrowed', 'connected': connected,
                          'auth_state': 'not_probed', 'main_chain_allowed': False,

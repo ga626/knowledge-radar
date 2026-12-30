@@ -369,6 +369,18 @@ def _consume_future(future, request, results, errors):
 
 def _empty_response(request: WebSearchRequest, attempted: List[str], errors: List[dict], metadata: Dict[str, object]) -> WebSearchResponse:
     expected_degraded = bool(errors) and all(bool(error.get("expected_degraded")) for error in errors)
+    challenge = next((row for row in errors if row.get('provider') == 'ddgs'
+                      and row.get('type') in ('upstream_challenge', 'challenge_cooldown')), None)
+    guidance = {}
+    if challenge:
+        paused = challenge['type'] == 'challenge_cooldown'
+        guidance = {
+            'message': ('DuckDuckGo 仍在验证冷却期，本次未向它发送搜索。' if paused else
+                        'DuckDuckGo 要求人工验证，已暂停该来源。') + '没有取得候选，不能据此判断没有相关内容。',
+            'blocked_source': {'provider': 'ddgs', 'reason': challenge['type'],
+                               'retry_after': challenge.get('retry_after'), 'sent': not paused},
+            'next_action': '可改用宿主搜索或其他已授权来源；不要立即重试该来源。',
+        }
     get_degradation_policy().record_dead_letter(
         "search_provider",
         request.provider or "auto",
@@ -387,6 +399,7 @@ def _empty_response(request: WebSearchRequest, attempted: List[str], errors: Lis
             "message": "No configured search provider returned results",
             "details": errors,
             "expected_degraded": expected_degraded,
+            **guidance,
         },
         metadata={**metadata, "expected_degraded": expected_degraded},
     )

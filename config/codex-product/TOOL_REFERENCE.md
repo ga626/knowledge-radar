@@ -3,7 +3,7 @@
 来源：入口中立的类型化应用合同。禁止手改；MCP可能包result，表中是解包后的业务合同。
 错误信封独立列出；CLI按需暴露同源能力。
 
-合同指纹：`9bfdb982dbde9a701d29ad1ac1db20bf67e224a8717b6121533dc77c6fc624f8`
+合同指纹：`690836b9648b3061691c947640b38086230616e525a27599d8f91bb55f21d9b5`
 
 ## advance_research_candidate
 
@@ -2589,9 +2589,10 @@
             "type": "boolean"
           },
           "transport": {
-            "default": "opencli",
-            "description": "默认借用日常Chrome读取公开文章；http为显式无浏览器路径。验证、登录与付费墙不自动换身份重试。",
+            "default": "auto",
+            "description": "默认先读公开正文，仅结构缺失且已有绑定时补读；http禁用浏览器，opencli明确借用。验证、登录与付费墙不自动换身份重试。",
             "enum": [
+              "auto",
               "http",
               "opencli"
             ],
@@ -2869,7 +2870,7 @@
           }
         ],
         "default": null,
-        "description": "微信读取窗口：默认HTTP；明确transport=opencli借用获准日常浏览器，不自动绕过验证。image_indexes为零基图片范围，include_attachments取公开PDF；增强在持久任务中执行。"
+        "description": "微信读取窗口：默认先HTTP，仅正文结构缺失且已绑定时用浏览器补读；http禁用浏览器，opencli明确借用，不绕过验证。image_indexes为零基图片范围，include_attachments取公开PDF；增强在持久任务中执行。"
       },
       "work_scope_id": {
         "default": "",
@@ -4680,7 +4681,7 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
       },
       "provider": {
         "default": "auto",
-        "description": "搜索后端。auto 优先 AnySearch，按缺口使用已授权补源；DDGS 无需独立服务；codex_web_search/codex_builtin_web_search 仅在对应 host capability card 有已验证调用契约时可用；youtube/yt/github/gh 为兼容旧调用的别名。",
+        "description": "搜索后端。auto 在已配置且允许时优先 AnySearch，否则先试 DDGS；可在配置中心调整优先级，按缺口使用已授权补源；DDGS 无需独立服务；codex_web_search/codex_builtin_web_search 仅在对应 host capability card 有已验证调用契约时可用；youtube/yt/github/gh 为兼容旧调用的别名。",
         "enum": [
           "auto",
           "anysearch",
@@ -9651,6 +9652,7 @@ gh与REST是同一只读API的传输。身份在请求前冻结，错误/空结�
 小红书笔记搜索。
 
 返回笔记标题、URL、作者、摘要、图文/视频类型和平台元数据。
+这是站内搜索。只找公开候选时可用 kr_web_search 配合 include_domains=["xiaohongshu.com"]，无须浏览器。
 依赖可用登录态和平台页面状态；验证、冷却或反爬会导致降级、跳过或结果为空。
 
 ```json

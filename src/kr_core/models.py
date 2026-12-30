@@ -232,3 +232,6 @@ class PlatformCapability:
     login_required: bool = False
     strategies: List[str] = field(default_factory=list)
     notes: str = ""
+    # Read depth is separate from the boolean flags. A search hit is not a
+    # body, comment, transcript, or media read.
+    depths: List[str] = field(default_factory=list)

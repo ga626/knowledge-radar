@@ -19,7 +19,8 @@ class BossAdapter(BorrowedSearchAdapter):
         comments=False,
         media_extract=False,
         login_required=True,
-        strategies=["opencli", "borrowed_daily_browser", "stop_on_first_challenge"],
+        depths=["discovery", "detail", "body"],
+        strategies=["public_http_detail", "opencli", "borrowed_daily_browser", "stop_on_first_challenge"],
         notes="通过现有OpenCLI借用日常Chrome；仅回收KR工作标签，登录等待不占执行槽。",
     )
 
