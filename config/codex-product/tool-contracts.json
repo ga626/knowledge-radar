@@ -1,6 +1,6 @@
 {
   "availability": "declared_not_live_probe",
-  "contract_hash": "d13949c252d374807b63672bb4bc17f535603e94d6e71821fe68f9c43e97495e",
+  "contract_hash": "58ffaf8af33addac27cd0b20b19ca281a41b8c0a7239b543c1f4ff8c8097c2d0",
   "expand": {
     "arguments": {
       "tool_name": "<name>"
@@ -2227,12 +2227,44 @@
                 "title": "Order",
                 "type": "string"
               },
+              "page_ids": {
+                "items": {
+                  "pattern": "^[0-9]{1,24}$",
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "title": "Page Ids",
+                "type": "array"
+              },
+              "page_size": {
+                "anyOf": [
+                  {
+                    "maximum": 20,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Page Size"
+              },
               "pending": {
                 "items": {
                   "$ref": "#/$defs/BiliReplyPosition"
                 },
                 "maxItems": 100,
                 "title": "Pending",
+                "type": "array"
+              },
+              "pinned_ids": {
+                "items": {
+                  "pattern": "^[0-9]{1,24}$",
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "title": "Pinned Ids",
                 "type": "array"
               },
               "prior_count": {

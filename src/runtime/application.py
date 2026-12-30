@@ -169,6 +169,16 @@ def invoke(name, arguments, *, operation=None):
             result = operation.function(**values)
         # 各入口都校验相同的业务输出；MCP封装仅负责协议表示。
         validated = operation.result.validate_python(result)
-        return compact_evidence(operation.result.dump_python(validated, mode="json", exclude_unset=True))
+        output = compact_evidence(operation.result.dump_python(validated, mode="json", exclude_unset=True))
+        return _attach_platform_observation(name, values, output)
     except Exception as exc:
-        return error_result(exc, name)
+        return _attach_platform_observation(name, values, error_result(exc, name))
+
+
+def _attach_platform_observation(name, arguments, output):
+    from runtime.platform_diagnostics import operation_observation
+    observation = operation_observation(name, arguments, output)
+    if observation is not None and isinstance(output, dict):
+        output = dict(output)
+        output['platform_operations'] = observation
+    return output

@@ -137,3 +137,115 @@ def test_reply_resume_preserves_offset_and_does_not_mix_videos(monkeypatch):
     more=bilibili.collect_comments('BVfixture',options=next_window)
     assert [r['comment_id'] for r in more['comments']]==['3','4']
     assert not more['comments_metadata']['count_discrepancy'] and not more['comments_exhausted']
+
+
+# Minimal, de-identified response shapes from the 2026-12-30 comparisons.
+@pytest.mark.parametrize('order',['time','relevance'])
+def test_pinned_thread_duplicate_across_pages_and_bounded_resume(monkeypatch,order):
+    from collectors.platform import bilibili
+    pin={'rpid':9,'rcount':1,'content':{'message':'pinned'}}
+    def get(url,params,**kw):
+        if url.endswith('/view'):
+            data={'aid':1,'stat':{'reply':4}}
+        elif 'root' in params:
+            assert str(params['root'])=='9'
+            data={'replies':[{'rpid':10,'parent':9}]}
+        else:
+            second=bool(params['next'])
+            data={'top_replies':[pin], 'replies':([pin,{'rpid':2}] if second else [{'rpid':1}]),
+                  'cursor':{'is_end':second,'next':42}}
+        return type('Response',(),{'status_code':200,'raise_for_status':lambda self:None,
+                                    'json':lambda self:{'code':0,'data':data}})()
+    monkeypatch.setattr(bilibili,'_routed_get',get)
+    whole=bilibili.collect_comments('BVfixture',options={'order':order})
+    assert [r['comment_id'] for r in whole['comments']]==['9','1','2','10']
+    assert whole['comments'][0]['is_pinned'] and whole['comments'][-1]['root_comment_id']=='9'
+    assert whole['comments_exhausted']
+    opts={'order':order,'total_limit':1,'root_limit':1}
+    ids=[]
+    for _ in range(5):
+        part=bilibili.collect_comments('BVfixture',options=opts)
+        assert len(part['comments'])<=1
+        ids.extend(r['comment_id'] for r in part['comments'])
+        opts['bilibili_continue']=part['comments_metadata']['continuation']
+        if not opts['bilibili_continue']:break
+    assert sorted(ids)==['1','10','2','9'] and not opts['bilibili_continue']
+
+
+def test_boss_distinguishes_short_body_from_empty_and_login():
+    from collectors.platform.boss import _map_response
+    from detail_strategies.recruitment import _normalize_recruitment_detail
+    for body,ok in [('负责订单、仓储与采购协同，使用 Excel 制作供应链报表。',True),
+                    ('扫码登录后查看完整职位',False),('加载中...',False),('',False)]:
+        data=dict(title='供应链实习生',company='示例',salary='180-230元/天',content=body,content_source='job_intro_primary')
+        result=_normalize_recruitment_detail('BOSS直聘','fixture',_map_response({'ok':True,'data':data},operation='detail'))
+        assert (result['status']=='ok') is ok
+        if ok:
+            assert result['content']==body and result['detail_quality']['coverage']=='limited'
+            assert not result['requirements_complete'] and result['salary_claim_allowed']
+
+
+def test_hangzhou_does_not_include_shanghai_jobs_at_hangzhou_companies(monkeypatch):
+    from collectors.platform import boss
+    data={'query':'AI','items':[dict(id=key,city=city,company=co,title='AI',url=f'https://www.zhipin.com/job_detail/{key}.html?ka={i}')
+        for i,(key,city,co) in enumerate([('A','杭州','甲'),('A','杭州','甲'),('B','上海','杭州某科技'),('C','杭州','上海某科技'),('D','上海','乙')])]}
+    class Site:
+        def invoke(self,*a,**kw):return {'ok':True,'data':data}
+    monkeypatch.setattr(boss,'_site',Site)
+    result=boss._search('AI','杭州')
+    assert [r['id'] for r in result['items']]==['A','C']
+    assert result['total']==2
+
+
+from runtime.platform_diagnostics import operation_observation, operation_routes
+
+
+def test_search_partial_result_is_local_to_its_operation():
+    obs=operation_observation("search_bilibili", {}, {"status":"partial", "items":[{"id":"BV1"}], "metadata":{"complete":False}})
+    assert obs == {"platform":"bilibili", "scope":"this_result_only", "states":{"search":"partial", "detail":"unobserved", "comments":"unobserved", "transcript":"unobserved"}}
+
+
+def test_detail_partial_body_and_empty_comments_do_not_poison_transcript():
+    result={"platform":"B站", "content":"body", "body_complete":False, "comments_empty_confirmed":True,
+            "content_coverage":{"parts":{"content":{"state":"complete", "coverage":"partial"}}}}
+    obs=operation_observation("get_content_detail", {}, result)
+    assert obs["states"]["detail"] == "partial"
+    assert obs["states"]["comments"] == "empty"
+    assert obs["states"]["transcript"] == "unobserved"
+
+
+def test_interaction_and_unknown_outcome_are_not_retryable_success():
+    wait=operation_observation("search_xiaohongshu", {}, {"status":"waiting_for_user", "manual_action_required":True})
+    unknown=operation_observation("search_youtube", {}, {"status":"failed", "failure_type":"COMMAND_RESULT_UNKNOWN"})
+    assert wait["states"]["search"] == "needs_interaction"
+    assert unknown["states"]["search"] == "unknown_outcome"
+
+
+def test_declared_routes_are_read_only_capabilities_and_scoped_to_search():
+    assert operation_routes("search_xiaohongshu") == {"xiaohongshu":{"search":["opencli_visible_cards"]}}
+    assert operation_routes()["wechat"]["detail"] == ["article_http", "explicit_opencli"]
+
+
+def test_empty_and_sibling_results_keep_independent_scopes():
+    empty=operation_observation("search_wechat_articles", {}, {"status":"empty"})
+    partial=operation_observation("search_bilibili", {}, {"status":"partial", "items":[{}]})
+    assert empty["states"]["search"] == "empty"
+    assert empty["platform"] == "wechat"
+    assert partial["platform"] == "bilibili"
+    assert partial["states"]["transcript"] == "unobserved"
+
+
+def test_application_result_and_capability_catalog_expose_scoped_contracts():
+    from pydantic import BaseModel, TypeAdapter
+    from runtime import application, composition
+
+    class Args(BaseModel):
+        pass
+
+    op=application.Operation("search_bilibili", lambda: {"status":"partial", "items":[{"id":"BV1"}]},
+        Args, TypeAdapter(dict), "search", True, "test")
+    result=application.invoke("search_bilibili", {}, operation=op)
+    assert result["platform_operations"]["states"]["search"] == "partial"
+    capabilities=composition.get_capabilities(summary=True, tool_name="search_xiaohongshu")
+    assert capabilities["platform_routes"] == {"xiaohongshu":{"search":["opencli_visible_cards"]}}
+    assert capabilities["platform_routes_scope"] == "declared_routes_not_live_probes"

@@ -2290,6 +2290,11 @@ def get_capabilities(
         if not tool_name or tool_name in {'kr_research', 'get_content_detail'}:
             from runtime.capability_routing import compact_routes
             result['read_routes'] = compact_routes(registry)
+        from runtime.platform_diagnostics import operation_routes
+        routes = operation_routes(tool_name)
+        if routes:
+            result['platform_routes'] = routes
+            result['platform_routes_scope'] = 'declared_routes_not_live_probes'
         if tool_name in {'get_content_detail','process_local_evidence','control_task','search_bilibili','search_youtube','search_xiaohongshu'}:
             from runtime.cost_latency import acquisition_limits_catalog
             result['effective_acquisition_limits'] = acquisition_limits_catalog(xhs_max_limit=XHS_DEFAULT_SEARCH_LIMIT)
@@ -2298,6 +2303,9 @@ def get_capabilities(
         decision_log_path=DECISION_LOG_PATH,
         provider_status=provider_status,
     )
+    from runtime.platform_diagnostics import operation_routes
+    result["platform_routes"] = operation_routes()
+    result["platform_routes_scope"] = "declared_routes_not_live_probes"
     result["mcp_observability"] = mcp_observability_snapshot(
         transport=MCP_TRANSPORT,
         tool_names=ACTUAL_MCP_TOOLS,

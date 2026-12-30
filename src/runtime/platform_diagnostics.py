@@ -120,3 +120,98 @@ def probe_from_error(
         },
         recommended_action=str(error.get("recommended_action") or ""),
     )
+
+# These are declared routes, never account readiness or permission to retry.
+_ROUTES = {
+    'boss': {'search': ['opencli_dom', 'matched_list_fields', 'public_index_candidates'],
+             'detail': ['opencli_dom'], 'salary': ['visible_text', 'optional_region_ocr']},
+    'xiaohongshu': {'search': ['opencli_visible_cards'], 'detail': ['opencli_note'],
+                    'comments': ['opencli_thread'], 'media': ['note_media']},
+    'maimai': {'search': ['community_search'], 'detail': ['community_share'], 'comments': ['community_thread']},
+    'wechat': {'search': ['public_index', 'weread'], 'detail': ['article_http', 'explicit_opencli']},
+    'bilibili': {'search': ['video_search'], 'detail': ['video_info'],
+                 'comments': ['roots_pins_replies'], 'transcript': ['subtitles', 'authorized_asr']},
+    'youtube': {'search': ['data_api'], 'detail': ['data_api'], 'comments': ['data_api'],
+                'transcript': ['subtitle_tracks', 'optional_browser_transcript', 'authorized_local_asr']},
+}
+_SEARCH = {'search_recruitment': ('boss', 'maimai'), 'search_xiaohongshu': ('xiaohongshu',),
+           'search_bilibili': ('bilibili',), 'search_youtube': ('youtube',), 'search_wechat_articles': ('wechat',)}
+_PLATFORM_IDS = {'BOSS直聘':'boss', '小红书':'xiaohongshu', '脉脉':'maimai', 'B站':'bilibili',
+                 '微信':'wechat', '微信公众号':'wechat', 'YouTube':'youtube', 'xhs':'xiaohongshu'}
+
+
+def operation_routes(tool=''):
+    platforms = _SEARCH.get(tool, _ROUTES if tool in ('', 'get_content_detail') else ())
+    return {key:{op:list(paths) for op,paths in _ROUTES[key].items()
+                 if not tool or (op=='search') == (tool in _SEARCH)} for key in platforms}
+
+
+def operation_observation(tool, arguments, result):
+    """Only describe this result. A missing component must not poison sibling actions."""
+    if not isinstance(result,dict) or tool not in (*_SEARCH,'get_content_detail','get_task_status'):
+        return None
+    def obj(value):
+        return value if isinstance(value,dict) else {}
+    if tool=='get_task_status':
+        result=obj(result.get('result'))
+        if not result.get('content_coverage'):
+            return None
+    platform=str(result.get('platform') or arguments.get('platform') or '')
+    key=_PLATFORM_IDS.get(platform,platform.lower())
+    if tool in _SEARCH and len(_SEARCH[tool])==1:
+        key=_SEARCH[tool][0]
+    if key not in _ROUTES or (tool in _SEARCH and key not in _SEARCH[tool]):
+        return None
+    states=dict.fromkeys(_ROUTES[key],'unobserved')
+    status=result.get('status')
+    error=obj(result.get('error'))
+    code=(result.get('failure_type') or result.get('error_code') or error.get('failure_type')
+          or error.get('error_code') or error.get('type') or '')
+    if code in ('COMMAND_RESULT_UNKNOWN','request_outcome_unknown','outcome_latched') or result.get('result_known') is False:
+        outcome='unknown_outcome'
+    elif (code in ('verification_required','auth_required','login_required','manual_action_required')
+          or result.get('manual_action_required') or error.get('manual_action_required')
+          or status in ('waiting_for_user','needs_interaction')):
+        outcome='needs_interaction'
+    elif status in ('running','queued','pending','accepted'):
+        outcome='pending'
+    elif code or result.get('error') or status in ('error','failed','blocked'):
+        outcome='blocked'
+    elif status=='empty':
+        outcome='empty'
+    else:
+        outcome='unobserved'
+    meta=obj(result.get('metadata'))
+    if tool in _SEARCH:
+        if result.get('items'):
+            limited=(status=='partial' or meta.get('complete') is False or meta.get('fallback_used')
+                     or meta.get('coverage')=='visible_cards_only' or result.get('fallback_from') or result.get('error'))
+            states['search']='partial' if limited else 'candidates'
+        else:
+            states['search']=outcome
+    else:
+        parts=obj(obj(result.get('content_coverage')).get('parts'))
+        states['detail']=outcome
+        for op,part in (('detail','content'),('comments','comments'),('transcript','transcript')):
+            if op not in states:continue
+            signal=obj(parts.get(part))
+            phase=signal.get('state') or signal.get('status')
+            if phase in ('queued','running','pending'):
+                states[op]='pending'
+            elif phase in ('failed','missing','blocked') and signal.get('requested'):
+                states[op]='blocked'
+            if result.get(part) or phase in ('acquired','complete'):
+                limited=(signal.get('coverage')=='partial' or (op=='comments' and result.get('comments_complete') is False)
+                         or (op=='detail' and (result.get('body_complete') is False or obj(result.get('detail_quality')).get('coverage')=='limited')))
+                states[op]='partial' if limited else 'observed'
+        if 'comments' in states and result.get('comments_empty_confirmed'):
+            states['comments']='empty'
+        if 'salary' in states and 'salary_claim_allowed' in result:
+            states['salary']='observed' if result['salary_claim_allowed'] and result.get('salary') else 'unconfirmed'
+        if 'media' in states and result.get('media_manifest'):states['media']='observed'
+        if 'transcript' in states and not result.get('transcript'):
+            tr=obj(result.get('transcript_metadata')) or obj(result.get('transcript_result'))
+            if tr.get('failure_type')=='verification_required':states['transcript']='needs_interaction'
+            elif tr.get('status') in ('failed','blocked','error','missing'):states['transcript']='blocked'
+            elif tr.get('status')=='skipped':states['transcript']='skipped'
+    return {'platform':key,'scope':'this_result_only','states':states}

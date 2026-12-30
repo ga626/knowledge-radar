@@ -30,3 +30,20 @@ test('BOSS waits for the avatar on verification without reloading',async()=>{
  const site=vm.runInNewContext(source,{document,location:{href:'https://www.zhipin.com/',pathname:'/'},setTimeout:f=>f()});
  assert.equal((await site.extract('auth_verify')).authenticated_ui,true);
 });
+
+
+test('job list joins only the rendered id and exact search; failed previews leave DOM intact',()=>{
+  const url='https://www.zhipin.com/web/geek/jobs?query=AI&city=101210100';
+  const site=vm.runInNewContext(source,{location:{href:url},URL});
+  const state={url,query:'AI',items:[{id:'1',title:'产品经理',city:'西湖区',salary:'12K'}]};
+  const preview={url:url.replace('/web/geek/jobs','/wapi/zpgeek/search/joblist.json'),status:200,
+    responsePreview:JSON.stringify({code:0,zpData:{jobList:[{encryptJobId:'1',cityName:'杭州',salaryDesc:'50K'},
+      {encryptJobId:'2',cityName:'北京'}]}})};
+  const result=site.enrich([preview],state);
+  assert.equal(result.matched_jobs,1);assert.equal(result.items.length,1);
+  assert.equal(result.items[0].city,'杭州');assert.equal(result.items[0].salary,'12K');
+  for(const change of [{url:preview.url.replace('AI','old')},{url:preview.url.replace('101210100','1')},
+    {responseBodyTruncated:true},{responsePreview:'{'},{status:403}]){
+    assert.equal(site.enrich([{...preview,...change}],state).matched_jobs,0);
+  }
+});
