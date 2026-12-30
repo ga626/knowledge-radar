@@ -149,7 +149,7 @@ def _resolve_youtube_transcript(video_id: str, *, include: bool, language: str |
         primary = {**primary, 'observed_http_status': 429}
         attempts[0]['observed_http_status'] = 429
         notices.append({'code': 'youtube_http_429', 'http_status': 429, 'user_action': 'switch_proxy_node',
-                        'message': 'YouTube 字幕主路返回 HTTP 429；请切换节点。默认尝试日常 Chrome 备用通道，备用仍可能受同一出口限制。'})
+                        'message': 'YouTube 字幕主路返回 HTTP 429；请先等待限流解除，如使用代理可检查出口或切换节点。默认尝试日常 Chrome 备用通道，备用仍可能受同一出口限制。'})
         log.warning('YouTube subtitle HTTP 429; user_action=switch_proxy_node; browser_fallback=%s', browser_fallback)
     elif primary.get('failure_type') == 'rate_limited_or_ip_blocked':
         notices.append({'code': 'youtube_access_restricted', 'user_action': 'switch_proxy_node',
@@ -176,6 +176,11 @@ def _resolve_youtube_transcript(video_id: str, *, include: bool, language: str |
         else:
             selected = {**primary, 'automatic_retry': False, 'retryable': False,
                         'next_action': 'inspect_browser_attempt_or_use_authorized_local_asr'}
+            if browser.get('failure_type') == 'verification_required':
+                selected.update(failure_type='verification_required', failure_phase='browser_verification',
+                                next_action='complete_browser_verification_or_supply_authorized_local_audio')
+                notices.append({'code':'youtube_browser_verification', 'user_action':'manual_verification',
+                                'message':'浏览器要求验证。保留简介和评论；验证后可显式续读，或提供有权处理的本地音频。'})
     return {**selected, 'attempts': attempts, 'notices': notices, 'browser_fallback_attempted': bool(eligible)}
 
 

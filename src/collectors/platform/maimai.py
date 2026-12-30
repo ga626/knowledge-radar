@@ -132,7 +132,7 @@ def _site():
     return NativeSite('maimai', '脉脉', COMMUNITY_HOME, COMMUNITY_HOME, _authenticated)
 
 
-def admission(): return _site().admission()
+def admission(operation=''): return _site().admission(operation)
 def runtime_identity(): return _site().runtime_identity()
 def interaction_status(): return _site().interaction_status()
 def request_login(*,activate=False): return _site().request_login(activate=activate)

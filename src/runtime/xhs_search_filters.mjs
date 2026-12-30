@@ -103,3 +103,38 @@ export function repairSearchNavigationEvaluation(expression) {
       const searchRendered = document.querySelector('.search-layout__top > .filter, .filter.ai-chat-filter, section.note-item, section:has(a[href*="/search_result/"])');
       return { status: 'timeout', detail: location.pathname, ${diagnostic} };`);
 }
+
+
+// Independent of OpenCLI's masonry measurements. Only read this query's
+// rendered, signed search results; never infer image from a missing video icon.
+export function visibleSearchCards(doc, location, query, kind, limit, loaded=[]) {
+  const page=new URL(location.href);
+  if(page.origin!=='https://www.xiaohongshu.com' || !['/search_result','/search_result_ai'].includes(page.pathname))return [];
+  const keyword=page.searchParams.get('keyword');
+  if(!query || (keyword!==query && !(page.pathname==='/search_result_ai' && keyword===encodeURIComponent(query))))return [];
+  const visible=el=>{
+    const r=el?.getBoundingClientRect();
+    return r?.width>0 && r.height>0 && (!el.checkVisibility || el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}));
+  };
+  const types=new Map(loaded.map(row=>[row.noteId,row.noteType]));
+  const rows=[], seen=new Set();
+  for(const a of doc.querySelectorAll('a[href*="/search_result/"]')){
+    const root=a.closest('section,.note-item,[data-note-id]');
+    if(!visible(root) || !visible(a) || root.classList.contains('query-note-item'))continue;
+    let url;
+    try{url=new URL(a.href,page);}catch{continue;}
+    const id=url.pathname.match(/^\/search_result\/([a-f0-9]{24})$/)?.[1];
+    if(!id || seen.has(id) || url.origin!==page.origin || url.username || url.password || !url.searchParams.get('xsec_token')?.trim())continue;
+    const label=root.getAttribute('data-note-type') || root.getAttribute('data-type') || types.get(id);
+    const type=label==='video' || root.querySelector('video,.play-icon,.video-icon')?'video':
+      ['normal','image'].includes(label) || root.querySelector('.image-count,.multi-image')?'image':'unknown';
+    if(['image','video'].includes(kind) && type!==kind)continue;
+    const text=selector=>root.querySelector(selector)?.innerText?.trim() || '';
+    const title=text('.title,.footer .desc,[class*="note-title"]');
+    if(!title)continue;
+    seen.add(id);
+    rows.push({title,author:text('.author .name,.author-wrapper .name'),url:url.href,type,rank:rows.length+1});
+    if(rows.length>=limit)break;
+  }
+  return rows;
+}

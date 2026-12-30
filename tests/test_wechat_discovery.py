@@ -159,3 +159,12 @@ def test_public_error_and_login_are_both_visible():
                      weread_execute=lambda *a, **kw: weread.failure('authentication_required'))
     assert result['status'] == 'failed' and not result.get('manual_action_required')
     assert [r['status'] for r in result['error']['sources']] == ['failed', 'waiting_for_user']
+
+
+def test_wechat_duplicate_replaces_url_title_with_observed_title():
+    result = execute('研究',cache=SearchCache(),record_evidence=lambda *a:None,
+        web_execute=lambda *a,**kw:{'items':[{'title':URL,'url':URL}]},
+        weread_execute=lambda *a,**kw:{'items':[{'title':'研究原文','url':URL}]})
+    assert len(result['items'])==1 and result['items'][0]['title']=='研究原文'
+    assert result['items'][0]['relevance_status']=='metadata_match'
+    assert not result['items'][0]['body_fetched']

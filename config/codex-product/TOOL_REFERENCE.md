@@ -3,7 +3,7 @@
 来源：入口中立的类型化应用合同。禁止手改；MCP可能包result，表中是解包后的业务合同。
 错误信封独立列出；CLI按需暴露同源能力。
 
-合同指纹：`d3acfc485befe1f3505bf15a56c129e44a707d3b12b3ddede6bab4daced33df8`
+合同指纹：`04241dc6bd2f63da8d8d7ac4d54d053deef61019238a8dd0b7cf7810b7436d75`
 
 ## advance_research_candidate
 
@@ -2223,9 +2223,117 @@
   },
   "input": {
     "$defs": {
+      "BiliPosition": {
+        "additionalProperties": false,
+        "properties": {
+          "bvid": {
+            "maxLength": 32,
+            "title": "Bvid",
+            "type": "string"
+          },
+          "next_root": {
+            "anyOf": [
+              {
+                "maximum": 9223372036854775807,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Root"
+          },
+          "order": {
+            "enum": [
+              "relevance",
+              "time"
+            ],
+            "title": "Order",
+            "type": "string"
+          },
+          "pending": {
+            "items": {
+              "$ref": "#/$defs/BiliReplyPosition"
+            },
+            "maxItems": 100,
+            "title": "Pending",
+            "type": "array"
+          },
+          "prior_count": {
+            "minimum": 0,
+            "title": "Prior Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "bvid",
+          "order",
+          "prior_count",
+          "next_root",
+          "pending"
+        ],
+        "title": "BiliPosition",
+        "type": "object"
+      },
+      "BiliReplyPosition": {
+        "additionalProperties": false,
+        "properties": {
+          "offset": {
+            "maximum": 19,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "page": {
+            "maximum": 100000,
+            "minimum": 1,
+            "title": "Page",
+            "type": "integer"
+          },
+          "read": {
+            "maximum": 100,
+            "minimum": 0,
+            "title": "Read",
+            "type": "integer"
+          },
+          "root": {
+            "pattern": "^[0-9]{1,24}$",
+            "title": "Root",
+            "type": "string"
+          },
+          "total": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "root",
+          "total",
+          "page",
+          "offset",
+          "read"
+        ],
+        "title": "BiliReplyPosition",
+        "type": "object"
+      },
       "CommentReadOptions": {
         "additionalProperties": false,
         "properties": {
+          "bilibili_continue": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BiliPosition"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "仅B站，原样传回同视频同排序的 comments_metadata.continuation。只返回下一窗口，按评论ID合并。"
+          },
           "include_images": {
             "default": true,
             "title": "Include Images",

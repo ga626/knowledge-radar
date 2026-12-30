@@ -20,7 +20,7 @@ description: 求职薪资、创作者收入、视频说法或社区体验缺一�
 | 固定材料、完整展开与跨任务复用 | `read_knowledge` 按固定 `version_id` 和 `next_start` 续读；`manage_research_artifacts(action=attach_evidence)` 显式复用，不重新抓取 |
 | 持久研究任务与成果归档 | `kr_research` 可建立任务；`manage_research_artifacts` 绑定目标、提交总结和查看投递状态 |
 
-工具字段以 `get_capabilities(tool_name=...)` 为准。首次需要 KR 时，用原生 `health_check(mode="summary")` 和 `get_capabilities(summary=true)` 确认；运行状态不可用就按返回的恢复建议处理，不盲重试、不自动调查故障。`Transport closed` 是宿主会话问题，协议探针成功不等于原生恢复。
+工具字段以 `get_capabilities(tool_name=...)` 为准。首次用原生 `health_check(mode="summary")` 和 `get_capabilities(summary=true)` 确认。缺卡或 `Transport closed` 先读[维护与恢复](references/maintenance.md)，区分宿主和后端；命令行可用不等于原生恢复。
 
 ## 按已读证据调整下一问
 

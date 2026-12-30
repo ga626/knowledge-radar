@@ -307,7 +307,7 @@ def check_platform_admission(
     if platform_norm in LEASED_BROWSER_PLATFORMS:
         from importlib import import_module
         module = import_module('collectors.platform.' + platform_norm)
-        browser = module.admission()
+        browser = module.admission(operation) if platform_norm == 'maimai' else module.admission()
         # A site risk latch also stops HTTP, but an unrelated login wait does not.
         if resource == 'http' and browser.get('reason') == 'pending_manual_interaction':
             browser = {'allowed': True}
@@ -590,7 +590,9 @@ def execute_browser_operation(platform, call):
     """HTTP-first collectors acquire browser resources only at the dynamic fallback."""
     from importlib import import_module
     site = import_module('collectors.platform.' + platform)
-    admission = site.admission()
+    def detail_gate():
+        return site.admission('detail') if platform == 'maimai' else site.admission()
+    admission = detail_gate()
     if not admission.get('allowed') and admission.get('reason') != 'pending_manual_interaction':
         return site._site().failure(admission.get('reason', 'browser_blocked'), request_executed=False)
     lease = acquire_platform_lease(platform)
@@ -599,10 +601,10 @@ def execute_browser_operation(platform, call):
         defer_browser_busy(platform, 'platform_lease_busy')
         return site._site().failure('platform_lease_busy', request_executed=False)
     try:
-        admission = site.admission()
+        admission = detail_gate()
         if admission.get('reason') == 'pending_manual_interaction':
             site.complete_login()
-            admission = site.admission()
+            admission = detail_gate()
         if not admission.get('allowed'):
             return site._site().failure(admission.get('reason', 'browser_blocked'), request_executed=False)
         return call()

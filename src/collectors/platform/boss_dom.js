@@ -72,7 +72,18 @@
     };
   };
 return {
- extract: async (operation) => operation === 'search' ? extractSearch() : operation === 'probe' || operation === 'auth_verify' ? pageState() : extractDetail(),
+ extract: async operation => {
+   if (operation === 'search') return extractSearch();
+   if (operation === 'probe') return pageState();
+   if (operation !== 'auth_verify') return extractDetail();
+   let state = pageState();
+   for (let i=0; i<12 && !state.risk && !state.authenticated_ui; i++) {
+     if (state.login && i>=2) break;
+     await new Promise(resolve=>setTimeout(resolve,200));
+     state = pageState();
+   }
+   return {...state,auth_loading:!state.risk && !state.login && !state.authenticated_ui};
+ },
  ready: (d, op) => op === 'search' ? !!(d.items?.length || d.empty) : op === 'probe' || op === 'auth_verify' ? !!d.authenticated_ui : (d.content || '').length >= 40,
 };
 })();

@@ -53,16 +53,31 @@ class NativeSite:
                 'next_action': 'inspect_original_request_receipt_do_not_replay' if kind == 'request_outcome_unknown' else 'wait_for_cooldown_then_new_bounded_attempt' if kind == 'platform_cooldown' else 'inspect_platform_state',
                 'metadata': {'transport': self.transport_name(), 'ownership': 'borrowed'}, **extra}
 
-    def admission(self):
+    def _independent_read(self, state, operation):
+        # Only these site commands are side-effect-free. No implicit abandonment,
+        # no new request from status checks, and no release of a running command.
+        reads = {'search', 'detail', 'comments'}
+        return (self.platform == 'maimai' and operation in reads and state.get('operation') in (reads | {'auth_verify', 'probe'})
+                and state.get('unknown_outcome') and state.get('operation_id')
+                and state.get('reason') == 'COMMAND_RESULT_UNKNOWN'
+                and isinstance(state.get('retry_at'), (int, float)) and 0 < state['retry_at'] <= time.time())
+
+    def admission(self, operation=''):
         state = self.state()
         now = time.time()
         # 查询只解释已有时间戳，不清锁、不探测、不延长期限。
         from runtime.platform_risk import risk_retry_at
         observed = self.state_path().stat().st_mtime if self.state_path().exists() else now
         retry_at = risk_retry_at(state, observed_at=observed) if state.get('risk') else 0
-        reason = ('outcome_latched' if state.get('unknown_outcome') else
+        # An expired verification for a lost tab cannot require another verification
+        # of that same tab. The fresh read still has to reconcile before dispatch.
+        expired_verify = (self._independent_read(state, operation)
+                          and state.get('recovery_attempted') and 0 < (state.get('expires_at') or 0) <= now)
+        non_read = operation and operation not in {'search', 'detail', 'comments'}
+        reason = ('outcome_latched' if (state.get('unknown_outcome') and not self._independent_read(state, operation))
+                  or (non_read and state.get('isolated_reads')) else
                   'platform_cooldown' if retry_at > now else
-                  'pending_manual_interaction' if (state.get('expires_at') or
+                  'pending_manual_interaction' if ((state.get('expires_at') and not expired_verify) or
                     (state.get('cleanup_intent') or {}).get('status') == 'pending') and not state.get('cancelled') else 'ok')
         # Transport availability is not account authentication or remote rate state.
         return {'allowed': reason == 'ok', 'reason': reason,
@@ -71,14 +86,14 @@ class NativeSite:
 
     def invoke(self, operation, *, url='', **payload):
         if operation not in {'login', 'attention', 'probe', 'release_login', 'release', 'auth_verify'}:
-            gate = self.admission()
+            gate = self.admission(operation)
             if gate['reason'] == 'outcome_latched':
                 return self.failure('outcome_latched', request_executed=False, reconciliation=self.reconcile_outcome())
             if gate['reason'] == 'pending_manual_interaction':
                 # 新业务请求的一次被动核验；不由状态查询、定时器或后台循环触发。
                 verified = self.complete_login()
                 if verified.get('status') == 'ok':
-                    gate = self.admission()
+                    gate = self.admission(operation)
                 else:
                     failure = self.failure('pending_manual_interaction', request_executed=False)
                     failure['metadata']['interaction_verification'] = {
@@ -88,6 +103,29 @@ class NativeSite:
                     return failure
             if not gate['allowed']:
                 return self.failure(gate['reason'], request_executed=False, retry_after_s=gate.get('retry_after_s', 0))
+            previous = self.state()
+            if previous.get('unknown_outcome'):
+                prior = previous.get('operation_id')
+                receipt = self.reconcile_outcome(operation_id=prior)
+                observed = receipt.get('result') or {}
+                if (not self._independent_read(previous, operation) or receipt.get('status') != 'recorded'
+                        or receipt.get('request_id') != prior or observed.get('ok') is not False
+                        or observed.get('code') != 'COMMAND_RESULT_UNKNOWN' or self.state() != previous):
+                    return self.failure('outcome_latched', request_executed=False, reconciliation=receipt)
+                # The terminal transport receipt does not prove a successful read.
+                # Preserve the unknown result without depending on the host's short
+                # receipt retention for all future *independent* reads.
+                with file_write_lock(self.state_path()):
+                    if self.state() != previous:
+                        return self.failure('outcome_latched', request_executed=False)
+                    isolated = {key:previous.get(key) for key in (
+                        'operation_id','operation','operation_generation','at','reason')}
+                    isolated['original_status'] = 'recorded'
+                    updated = {**previous, 'unknown_outcome':False,
+                               'isolated_reads':[*previous.get('isolated_reads', []), isolated]}
+                    if previous.get('recovery_attempted') and (previous.get('expires_at') or 0) <= time.time():
+                        updated['expires_at'] = None
+                    write_state(self.state_path(), updated)
         request_id = uuid.uuid4().hex
         response = self.bridge().request(operation, {'url': url, **payload, 'request_id':request_id}, platform=self.platform)
         if not response.get('request_id'):
@@ -112,6 +150,10 @@ class NativeSite:
             if code == 'SECURITY_BLOCK' or uncertain:
                 with file_write_lock(self.state_path()):
                     current = self.state()
+                    if uncertain and current.get('unknown_outcome') and current.get('operation_id') and current.get('operation') in {'search','detail','comments','auth_verify','probe'}:
+                        # Carry the previous unresolved receipt even after a second failure.
+                        prior = {key:current.get(key) for key in ('operation_id','operation','operation_generation','at','reason')}
+                        current['isolated_reads'] = [*current.get('isolated_reads', []), prior]
                     # Late results must not clear a newer cancellation or risk observation.
                     write_state(self.state_path(), {**current, 'risk': bool(current.get('risk') or code == 'SECURITY_BLOCK'),
                         'unknown_outcome': bool(current.get('unknown_outcome') or uncertain), 'reason': code,
@@ -146,6 +188,19 @@ class NativeSite:
             snapshot = json.dumps([self.platform, state], sort_keys=True).encode()
             original = 'legacy-' + hashlib.sha256(snapshot).hexdigest()
         selected = operation_id or original
+        for read in state.get('isolated_reads', []):
+            if selected and read.get('operation_id') == selected and not (selected == original and state.get('unknown_outcome')):
+                if resolution != 'abandon' or operation_id != selected:
+                    return {**read, 'status':'conflict' if resolution else 'unknown', 'automatic_replay':False,
+                            'next_action':'inspect_original_request_receipt_do_not_replay'}
+                with file_write_lock(self.state_path()):
+                    if self.state() != state:
+                        return {'status':'conflict','reason':'operation_changed_during_reconciliation','automatic_replay':False}
+                    decision = {**read, 'resolution':'abandon', 'resolved_at':time.time()}
+                    write_state(self.state_path(), {**state,
+                        'isolated_reads':[row for row in state['isolated_reads'] if row['operation_id'] != selected],
+                        'operation_resolutions':[*state.get('operation_resolutions', []), decision]})
+                return {**decision,'status':'resolved','automatic_replay':False,'next_action':'none'}
         for decision in reversed(state.get('operation_resolutions', [])):
             if selected and decision.get('operation_id') == selected and not (selected == original and state.get('unknown_outcome')):
                 if resolution and resolution != decision['resolution']:
@@ -277,7 +332,7 @@ class NativeSite:
             if self.state() != prepared:
                 return {'status': 'not_verified', 'failure_type': 'interaction_changed_during_probe'}
             unresolved = {key: prepared[key] for key in ('unknown_outcome','operation_id','operation','reason',
-                'operation_generation','operation_resolutions','risk','retry_at','at') if key in prepared}
+                'operation_generation','operation_resolutions','isolated_reads','risk','retry_at','at') if key in prepared}
             write_state(self.state_path(), {**unresolved, 'verified_at': prepared['verified_at'],
                 'auth_generation': prepared['auth_generation'], 'cleanup_intent': {**prepared['cleanup_intent'],
                     'status': 'completed', 'completed_at': time.time()}})

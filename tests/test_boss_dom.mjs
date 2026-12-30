@@ -21,3 +21,12 @@ test('BOSS salary status comes only from the salary field',async()=>{
   assert.equal(state.items[0].salary_status,expected);
  }
 });
+
+
+test('BOSS waits for the avatar on verification without reloading',async()=>{
+ let n=0;
+ const avatar={getBoundingClientRect:()=>({width:32,height:32})};
+ const document={body:{innerText:'加载中'},querySelectorAll:s=>s.includes('nav-figure')&&++n>=3?[avatar]:[]};
+ const site=vm.runInNewContext(source,{document,location:{href:'https://www.zhipin.com/',pathname:'/'},setTimeout:f=>f()});
+ assert.equal((await site.extract('auth_verify')).authenticated_ui,true);
+});

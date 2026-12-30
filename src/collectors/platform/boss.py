@@ -60,7 +60,8 @@ class BossOpenCLI:
         source = Path(__file__).with_name('boss_dom.js').read_text(encoding='utf-8').rstrip().rstrip(';')
         expression = '(async()=>{const site=' + source + ';return await site.extract(' + json.dumps(operation) + ');})()'
         return invoke_page(session='kr:boss', operation=operation, request_id=payload.get('request_id'), url=url, expression=expression,
-            wait_selector='.job-card-wrapper,.job-sec-text,.sign-dialog,.sign-form,.geetest_panel,.verify-wrap,.job-empty-wrapper',
+            wait_selector=('.nav-figure img,.user-name,.sign-dialog,.sign-form,.geetest_panel,.verify-wrap' if operation == 'auth_verify' else
+                           '.job-card-wrapper,.job-sec-text,.sign-dialog,.sign-form,.geetest_panel,.verify-wrap,.job-empty-wrapper'),
             passive_manual_login=True, isolated_work=True,
             capture_region_field='salary_capture' if operation == 'detail' else '')
 

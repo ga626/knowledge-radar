@@ -9,9 +9,9 @@
   "distribution": "bundled_unpacked",
   "max_inflight": 2,
   "per_site_inflight": 1,
-  "extension_version": "0.3.23",
+  "extension_version": "0.3.24",
   "contract_version": 1,
-  "build_id": "link-session-20261229-1",
+  "build_id": "link-session-20261230-1",
   "required_operations": [
     "search",
     "detail",
