@@ -217,8 +217,11 @@ def _extract_public_work(provider_id, source_url, work, *, timeout_s, include_oc
     for key in ('ar5iv_html_url', 'html_url', 'reader_url'):
         if raw.get(key):
             urls.append(raw[key])
-    for entry in raw.get('full_text_urls', []):
-        if isinstance(entry, dict) and entry.get('availabilityCode') == 'OA' and entry.get('documentStyle') in {'html', 'xml'}:
+    selected_version = str(getattr(work, 'version', 'unknown') or 'unknown')
+    entries = [entry for entry in raw.get('full_text_urls') or [] if isinstance(entry, dict)
+               and entry.get('availabilityCode') == 'OA' and entry.get('version') in (None,'',selected_version)]
+    for entry in entries:
+        if str(entry.get('documentStyle','')).lower() in {'html', 'xml'}:
             urls.append(entry.get('url'))
     primary = raw.get('primary_location') or {}
     for key in ('pdf_url', 'url_for_pdf', 'download_url', 'fulltext_link', 'open_access_pdf_url'):
@@ -228,7 +231,6 @@ def _extract_public_work(provider_id, source_url, work, *, timeout_s, include_oc
     urls.extend(raw.get('fulltext_candidate_urls') or [])
     urls.extend(raw.get('source_fulltext_urls') or [])
     # 下载位置先于普通落地页；位置的版本/许可与作品书目分别保留。
-    selected_version = str(getattr(work, 'version', 'unknown') or 'unknown')
     for location in raw.get('locations') or raw.get('oa_locations') or []:
         if not isinstance(location, dict) or location.get('is_oa') is False:
             continue
@@ -236,9 +238,7 @@ def _extract_public_work(provider_id, source_url, work, *, timeout_s, include_oc
         if selected_version != 'unknown' and declared and declared != selected_version:
             continue
         urls.extend([location.get('pdf_url') or location.get('url_for_pdf'), location.get('landing_page_url') or location.get('url')])
-    for entry in raw.get('full_text_urls', []):
-        if isinstance(entry, dict) and entry.get('availabilityCode') == 'OA':
-            urls.append(entry.get('url'))
+    urls.extend(entry.get('url') for entry in entries)
     urls.extend([primary.get('landing_page_url'), source_url])
     # arXiv HTML 与 PDF 是同一已标识论文的两种官方阅读入口。
     if provider_id in {'arxiv', 'ar5iv'}:
@@ -337,6 +337,8 @@ def _extract_public_work(provider_id, source_url, work, *, timeout_s, include_oc
                 provenance={'provider_id': provider_id, 'source_url': source_url, 'attempts':attempts,
                     'resolved_url': redact_url(str(response.url)), 'mode': mode, 'coverage': coverage,
                     'input_sha256':__import__('hashlib').sha256(response.content).hexdigest(),
+                    'doi':getattr(work,'doi',''), 'year':getattr(work,'year',None), 'version':selected_version,
+                    'location_provider':next((row.get('provider_id') or provider_id for row in entries if row.get('url') == url), provider_id),
                     'location':next((location for location in raw.get('locations') or raw.get('oa_locations') or []
                         if isinstance(location, dict) and url in {location.get('pdf_url'),location.get('url_for_pdf'),location.get('landing_page_url'),location.get('url')}), {}),
                     'structure':{'scope':'text_layer_or_public_article_blocks', 'layout_math_accuracy':'not_asserted'},

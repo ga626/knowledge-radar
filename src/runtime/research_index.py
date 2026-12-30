@@ -214,6 +214,17 @@ class ResearchIndex:
                     safe["url"] = canonical_url(safe["url"])
                 prior = conn.execute("SELECT value FROM current WHERE task_id=? AND kind='candidate' AND object_id=?", (task_id, cid)).fetchone()
                 old = json.loads(prior[0]) if prior else {}
+                if item.get('salary_claim_allowed') is True and item.get('salary') and item.get('salary_status') in {
+                        'readable_list','readable_dom','structured_jobposting','ocr_observed'}:
+                    observation = {key: str(item[key])[:160] for key in
+                                   ('salary','salary_status','company','city','experience') if item.get(key)}
+                    previous = old.get('job_observation') or {}
+                    changes = [key for key in ('salary','company','city','experience')
+                               if key in observation and key in previous and previous[key] != observation[key]]
+                    safe['job_observation'] = observation
+                    if changes:
+                        safe['last_job_change'] = {'fields':changes, 'before':previous, 'after':observation,
+                                                   'receipt_id':receipt_id, 'requires_recheck':True}
                 if 'visible_version_ids' in safe:
                     safe['visible_version_ids']=sorted(set(old.get('visible_version_ids',[])+safe['visible_version_ids']))
                 if safe.get('date_observations') or old.get('date_observations'):

@@ -20,7 +20,11 @@ YOUTUBE_API_BASE = "https://www.googleapis.com/youtube/v3"
 
 
 def youtube_api_key() -> str:
-    return os.environ.get("YOUTUBE_API_KEY") or ""
+    from runtime.search_configuration import config_path, read_env
+    path = config_path()
+    if path.is_file() and os.environ.get('KR_RUNTIME_ENV_PATH'):
+        return read_env(path).get('YOUTUBE_API_KEY', '')
+    return os.environ.get('YOUTUBE_API_KEY') or ''
 
 
 def youtube_configured() -> bool:
@@ -48,10 +52,63 @@ def canonical_youtube_url(video_id: str) -> str:
     return f"https://www.youtube.com/watch?v={video_id}"
 
 
+def public_search(keyword, limit):
+    """Read only video cards on the public search page. Never reuse account state."""
+    import json
+    from runtime.proxy_config import httpx_options
+    from runtime.execution_context import check_execution
+    endpoint = 'https://www.youtube.com/results'
+    check_execution()
+    try:
+        with httpx.stream('GET', endpoint, params={'search_query': keyword},
+                          timeout=_youtube_operation_timeout_s(), follow_redirects=False,
+                          **httpx_options(endpoint, adapter='youtube')) as response:
+            if response.status_code != 200:
+                return _youtube_error('Public search unavailable', error_type='public_http_'+str(response.status_code))
+            raw = bytearray()
+            for chunk in response.iter_bytes(65536):
+                check_execution()
+                raw.extend(chunk)
+                if len(raw) > 6 * 1024 * 1024:
+                    raise ValueError('oversized')
+        text = raw.decode('utf-8')
+        match = re.search(r'(?:var\s+)?ytInitialData\s*=\s*(?=\{)', text)
+        if not match:
+            raise ValueError('unrecognized')
+        data, _ = json.JSONDecoder().raw_decode(text, match.end())
+        return public_video_cards(data, limit)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
+        return _youtube_error('Public search unavailable', error_type='public_transport_error' if isinstance(exc,httpx.HTTPError) else 'public_structure_unrecognized')
+
+
+def public_video_cards(data, limit):
+    sections = data['contents']['twoColumnSearchResultsRenderer']['primaryContents']['sectionListRenderer']['contents']
+    def label(value):
+        return value.get('simpleText') or ''.join(r.get('text','') for r in value.get('runs', []))
+    seen, rows = set(), []
+    for section in sections:
+        for entry in section.get('itemSectionRenderer', {}).get('contents', []):
+            card = entry.get('videoRenderer') or {}
+            vid = card.get('videoId','')
+            title = label(card.get('title', {}))
+            if not title or not re.fullmatch(r'[A-Za-z0-9_-]{11}',vid) or vid in seen:
+                continue
+            seen.add(vid)
+            rows.append(attach_result_affordance('YouTube', {'platform':'YouTube','title':title,
+                'url':canonical_youtube_url(vid), 'content_type':'video', 'author':label(card.get('ownerText',{})),
+                'metadata':{'video_id':vid,'source':'youtube_public_search'}}))
+    if not rows:
+        return _youtube_error('No readable public video cards',error_type='public_video_cards_unconfirmed')
+    return {'platform':'YouTube','items':rows[:limit], 'total':len(rows[:limit]), 'status':'ok',
+            'metadata':{'source':'youtube_public_search','api_key_required':False,'coverage':'visible_video_cards_only'}}
+
+
 def search_youtube(keyword: str, limit: int = 10, page_token: str = '') -> Dict:
     if not isinstance(page_token, str) or len(page_token) > 4096:
         raise ValueError('invalid_youtube_page_token')
     api_key = youtube_api_key()
+    if not api_key and not page_token:
+        return public_search(keyword, max(1,min(limit,50)))
     if not api_key:
         return _youtube_error("YOUTUBE_API_KEY is not configured", error_type="not_configured")
     # Data API search.list permits up to 50 results per request.  Keep the
@@ -490,6 +547,11 @@ def collect_video_detail(request):
     # discard an independently acquired transcript.
     if detail.get('error') and not detail.get('feature_status'):
         return detail
+    if ((request.options.get('media') or {}).get('visual_output') in {'frames','both'}
+            and (detail.get('metadata_error') or {}).get('type') == 'not_configured'
+            and detail.get('error') == detail['metadata_error']):
+        # Metadata and authorized visual reads are separate. Keep metadata_error visible.
+        detail.pop('error', None)
     video_id = detail['video_id']
     detail['content_id'] = video_id
     detail['media_manifest'] = [{'type': kind, 'url': canonical_youtube_url(video_id)} for kind in ('audio', 'video')]

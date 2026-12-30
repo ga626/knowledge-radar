@@ -957,9 +957,9 @@ def _manifest_defaults(platform: str) -> Dict[str, Any]:
                 "comments_coverage": "bounded_top_level_with_embedded_replies"},
         },
         "YouTube": {
-            "default_route": "official_api",
+            "default_route": "official_api_or_public_search",
             "risk_level": "medium",
-            "transport": ["youtube_data_api_v3", "transcript_api", "browser_link_visible_transcript", "background_task_queue"],
+            "transport": ["public_video_cards", "youtube_data_api_v3", "transcript_api", "browser_link_visible_transcript", "background_task_queue"],
             "health_layers": ["api_key", "search", "detail", "transcript", "media"],
             "configuration_surface": ["YOUTUBE_API_KEY", "youtube_transcript_api", "youtube_browser_fallback"],
             "feature_independence": "metadata/comments remain usable when transcript or media acquisition is blocked",

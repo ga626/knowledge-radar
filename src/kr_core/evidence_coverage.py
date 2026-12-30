@@ -192,6 +192,15 @@ def content_coverage(response, requested=None, *, task_lookup=None):
         if 'content' not in gaps: gaps.append('content')
     elif response.get('body_complete') is True and result['content']['state']=='acquired':
         result['content']['coverage']='requested_object'
+    media = requested.get('media') or {}
+    if isinstance(media, dict) and media.get('visual_output') in {'frames','both'}:
+        parts = response.get('part_results') or [response]
+        minimum = len(set(media.get('frame_times_s') or [])) or 1
+        ready = all(len((row.get('media_execution') or {}).get('host_frames') or []) >= minimum for row in parts)
+        result['frames'] = {'requested':True,'state':'acquired' if ready else 'missing',
+                            'coverage':'sample_only','missing_reason':'' if ready else 'frame_sample_incomplete'}
+        if not ready:
+            gaps.append('frames')
     available=[k for k,v in result.items() if v['state']=='acquired']
     summary=('已取得：'+(', '.join(available) or '无')+'；'+
              ('本次必需项已取得' if not gaps else '本次缺口：'+', '.join(gaps))+

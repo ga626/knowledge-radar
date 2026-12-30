@@ -135,6 +135,36 @@ def _topic_item(topic):
         'content_type':'community_discussion_candidate','source':'official_api','job_verified':False}
 
 
+def community(node, keyword='', limit=10, city=''):
+    if not re.fullmatch('[a-zA-Z0-9_]{1,40}', node):
+        return {**_failure('invalid_node'), 'metadata':{'scope':'community_node'}, 'request_executed':False}
+    try:
+        with _client() as client:
+            if node in {'hot','latest'}:
+                body = _get(client, '/api/topics/'+node+'.json').json()
+                if not isinstance(body, list):
+                    raise ValueError('topic_schema')
+                rows = [_topic_item(t) for t in body if isinstance(t,dict) and str(t.get('id','')).isdigit()]
+            else:
+                page = _get(client, '/go/'+node)
+                rows = _parse_v2ex_jobs_html(page.text, BASE+'/go/'+node, limit=100)
+                if not rows and not BeautifulSoup(page.text,'lxml').select_one('#TopicsNode'):
+                    raise ValueError('node_schema')
+        items = []
+        for row in rows:
+            text = row['title']+' '+row['desc']
+            if keyword.casefold() in text.casefold() and _city_matches(text,city):
+                items.append({**row,'content_type':'community_discussion_candidate','job_verified':False,
+                              'market_claim_allowed':False,'salary_claim_allowed':False})
+        items = items[:limit]
+        return {'platform':'V2EX','items':items,'total':len(items),'status':'ok' if items else 'empty',
+                'metadata':{'node':node,'coverage':'filtered_public_page','source_exhausted':False}}
+    except (ValueError,TypeError,AttributeError,httpx.HTTPError) as exc:
+        error = _error(exc)
+        error.update(metadata={'scope':'community_node','node':node})
+        return error
+
+
 def discover(keyword='',limit=10,city='',*,page=1,pages=2,offset=0):
     token=os.environ.get('KR_V2EX_TOKEN','')
     page=max(1,int(page));offset=max(0,int(offset));limit=max(1,min(100,int(limit)))

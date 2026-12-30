@@ -18,7 +18,7 @@ globalThis.KRSites.liepin = {
   const areaDom=take(card,['.job-dq','[class*="job-dq"]','[class*="location"]']);
   const bracket=desc.match(/【\s*([^【】\n]+)\s*】/);
   const areaText=bracket?bracket[1].trim():'';
-  const experience=lines.find(s=>/^(?:\d+(?:[-~]\d+)?年以上?|经验不限|应届生)$/.test(s))||'';
+  const experience=lines.find(s=>/^(?:\d+(?:\s*[-~–—至]\s*\d+)?年(?:以上|以下|以内)?|经验不限|应届生)$/.test(s))||'';
   return [{title:take(card,['.job-title','[class*="job-title"]','h3'])||a.innerText.trim().split('\n')[0],url:u.href,
    salary:salaryDom||salaryLine,company:take(card,['.company-name','[class*="company-name"]']),
    area:areaDom||areaText,experience,desc,platform:'猎聘',

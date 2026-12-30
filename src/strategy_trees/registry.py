@@ -176,7 +176,7 @@ def _trees() -> list[dict[str, Any]]:
             tests=["tests/test_media_router_planning.py", "tests/test_strategy_tree_registry.py"],
             nodes=[
                 _node("quota_admission", kind="admission", module="collectors.platform.youtube.youtube_configured", decision_role="API key and quota governance"),
-                _node("search_list", kind="executor", module="collectors.platform.youtube.search_youtube", decision_role="YouTube Data API search.list"),
+                _node("search_list", kind="executor", module="collectors.platform.youtube.search_youtube", decision_role="YouTube Data API search.list or public first-page video cards"),
                 _node("comments", kind="executor", module="collectors.platform.youtube.collect_comments", decision_role="paged roots/replies with native relation and coverage"),
                 _node("transcript", kind="fallback", module="detail_strategies.youtube", decision_role="caption/transcript before ASR or visual analysis"),
                 _node("watch_url_boundary", kind="media_policy", module="media_router.plan_media_action", decision_role="watch URLs are page URLs and never native downloadable media"),

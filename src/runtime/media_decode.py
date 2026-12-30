@@ -36,7 +36,7 @@ def audio_chunks(source, *, seconds=30, rate=16000):
             yield cursor / rate, pending, rate
 
 
-def sample_frames(source, *, max_frames=8, frame_times_s=None, image_max_side=640):
+def sample_frames(source, *, max_frames=8, frame_times_s=None, image_max_side=640, sampling='scene'):
     import av
     from PIL import ImageStat, ImageChops
     if not Path(source).is_file():
@@ -76,14 +76,29 @@ def sample_frames(source, *, max_frames=8, frame_times_s=None, image_max_side=64
             image.thumbnail((image_max_side, image_max_side))
             thumb = image.convert('L').resize((96, 64))
             extrema = thumb.getextrema()
-            if extrema[1] <= 8:  # 仅近全黑，含亮字/图形的暗画面保留。
+            if frame_times_s is None and extrema[1] <= 8:  # 仅近全黑，含亮字/图形的暗画面保留。
                 continue
-            if previous is not None and ImageStat.Stat(ImageChops.difference(thumb, previous)).mean[0] < 1:
+            change = ImageStat.Stat(ImageChops.difference(thumb, previous)).mean[0] if previous is not None else 256
+            if frame_times_s is None and change < 1:
                 continue
             previous = thumb
             buffer = BytesIO()
             image.save(buffer, format='JPEG', quality=85)
-            accepted.append({'pts_s': float(frame.pts * frame.time_base), 'image_base64': base64.b64encode(buffer.getvalue()).decode()})
-        if len(accepted) > limit:
+            accepted.append({'change':change, 'pts_s': float(frame.pts * frame.time_base), 'image_base64': base64.b64encode(buffer.getvalue()).decode()})
+        if len(accepted) > limit and sampling == 'scene' and duration:
+            # 每段选变化最大的点；没有变化的段不挤占其它段的预算。
+            windows = {}
+            for row in accepted:
+                key = min(limit-1, int(row['pts_s'] * limit / duration))
+                if key not in windows or row['change'] > windows[key]['change']:
+                    windows[key] = row
+            chosen = list(windows.values())
+            if len(chosen) < limit:
+                rest = [row for row in accepted if row not in chosen]
+                chosen.extend(sorted(rest, key=lambda r: -r['change'])[:limit-len(chosen)])
+            accepted = sorted(chosen, key=lambda r: r['pts_s'])
+        elif len(accepted) > limit:
             accepted = [accepted[round(i * (len(accepted) - 1) / max(1, limit - 1))] for i in range(limit)]
+    for row in accepted:
+        row.pop('change')
     return accepted

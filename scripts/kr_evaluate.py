@@ -166,7 +166,9 @@ def main(argv=None):
             from runtime.evaluation_maintenance import Maintenance
             result['quality_maintenance']=plan_quality(Maintenance(args.candidate_store),ledger,snapshot(root))
         elif args.command == "history":
-            result = [{"run_id": row["run_id"], "at": row["finished_at"], "counts": row["counts"], "identity": row["snapshot"]["content_hash"]} for row in ledger.history()]
+            result = [{"run_id": row["run_id"], "at": row["finished_at"], "counts": row["counts"], "identity": (
+                None if row.get('target', {}).get('kind') == 'research_quality_trial' and 'snapshot' not in row
+                else row['snapshot']['content_hash'])} for row in ledger.history()]
         elif args.command == "compare":
             result = compare(ledger.baseline() if args.before == "baseline" else ledger.read(args.before), ledger.read(args.after))
             exit_code = int(result["gate"] != "PASS")

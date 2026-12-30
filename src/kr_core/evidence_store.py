@@ -139,6 +139,8 @@ class EvidenceStore:
                     if kind == 'transcript':
                         transcript_meta=response.get('transcript_metadata') or {}
                         metadata.update(transcript_source=transcript_meta.get('source',''),
+                            segment_count=len(transcript_meta.get('segments') or []),
+                            part_count=len(transcript_meta.get('parts') or []),
                             language=transcript_meta.get('language') or metadata.get('language',''))
                     processing = response.get('metadata') or response
                     if isinstance(response.get('provenance'), dict):
@@ -258,7 +260,7 @@ class EvidenceStore:
                         resolution.pop('sample', None)
                         item.pop('evidence_excerpts', None)
                         raise ValueError('storage_not_permitted')
-                    provenance = resolution.get('provenance') or {}
+                    provenance = {**{k:item[k] for k in ('doi','version','year') if item.get(k)}, **(resolution.get('provenance') or {})}
                     ref = self.assets.put(str(provenance.get('resolved_url') or item.get('url') or ''), body, kind='document_text',
                         title=str(item.get('title') or ''), metadata={
                             'extractor': resolution.get('mode') or 'academic_api_text',

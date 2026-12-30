@@ -286,11 +286,12 @@ class HealthCheckService:
             if self.deps.youtube_configured():
                 return {
                     "status": "ok",
-                    "detail": "YouTube Data API Key 已配置；搜索/详情调用时使用 search.list/videos.list/captions.list",
+                    "detail": "YouTube Data API Key 已配置；可尝试官方搜索、详情和评论，字幕另行核验",
                 }
             return {
                 "status": "degraded",
-                "detail": "YouTube Data API Key 未配置；设置 YOUTUBE_API_KEY 后启用",
+                "detail": "未配置 YouTube Data API；可尝试公开搜索首页与独立字幕，官方分页、详情和评论需密钥。",
+                "public_search": "available_unverified",
                 "error_type": "not_configured",
                 "retryable": False,
             }

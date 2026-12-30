@@ -11,3 +11,8 @@
 B站回复可能分散在多个分页。只在问题需要时，把 `comments_metadata.continuation` 原样传给同视频同排序的 `comments.bilibili_continue` 读下一窗口；不要重读上一页。保留各窗口固定版本，按评论 ID 去重，注明主评、回复、平台显示数及停止原因。单窗口读尽不保证平台全部可见。
 
 YouTube 字幕接口受限、网页要求验证、确实无字幕分别处理。遇到验证或限流先保留简介、评论及两路诊断，不能推断用户动了窗口或代理故障。已获授权且已有本地音频时，用 `process_local_evidence` 传入已授权路径和文件哈希，关联原研究任务并标明视频与转写来源；不得为规避验证另行下载。没有可核实音频则保留字幕缺口。
+
+
+B 站 `search_bilibili` 默认按关键词查。发现新线索可用 `feed=popular` 或 `trending`（关键词传空串），沿已知 BV 号查 `related`。核对某一幕的观众反应时用 `feed=danmaku`，传明确分 P 链接和 `start_s`；弹幕只有可见样本，热搜词不是视频。YouTube 无密钥可搜公开首页，API 分页和评论另计。
+
+要看 B 站或 YouTube 演示且宿主能看图时，优先 `get_content_detail` 传 `media={"visual_output":"frames","max_frames":8}`。用宿主看图能力逐张打开 `media_execution.host_frames` 的临时图片，按实际 `pts_s` 和分 P 引用；多 P 查 `part_results`。抽到图片不等于看过；缺段用 `frame_times_s` 定点补读，均匀抽样用 `sampling=uniform`。只取帧默认不转写、不 OCR。需要模型分析且已有授权时可选 `both`；不把缓存路径放入报告或笔记。

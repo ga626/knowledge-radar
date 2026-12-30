@@ -186,6 +186,8 @@ def test_exact_arxiv_id_routes_only_to_identity_lookup():
 
 
 def test_datacite_doi_is_resolved_after_crossref_not_found(monkeypatch):
+    # A proxy mount takes precedence over the mock transport in httpx.
+    monkeypatch.setenv('KR_PROXY_MODE','off')
     from academic_providers.crossref import CrossrefProvider
     seen=[]
     original=httpx.Client
@@ -437,6 +439,8 @@ def test_slow_discovery_preserves_explicit_fulltext_shortcut_but_only_submits(mo
     assert result['metadata']['fulltext_resolution']['resolved_count']==0
 
 def test_openalex_doi_is_exact_and_rejects_another_work(monkeypatch):
+    # A proxy mount takes precedence over the mock transport in httpx.
+    monkeypatch.setenv('KR_PROXY_MODE','off')
     from academic_providers.openalex import OpenAlexProvider
     client=httpx.Client
     seen=[]

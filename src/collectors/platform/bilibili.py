@@ -195,6 +195,96 @@ def get_bilibili_info(bvid: str) -> Optional[Dict]:
     return None
 
 
+def _feed_video(keyword):
+    from urllib.parse import parse_qs, urlsplit
+    parsed = urlsplit(keyword.strip())
+    if parsed.netloc and (parsed.scheme not in ('https','http') or parsed.netloc not in ('www.bilibili.com','bilibili.com','m.bilibili.com')):
+        raise ValueError('invalid_video_url')
+    match = re.fullmatch(r'(?:/video/)?(BV[a-zA-Z0-9]{10})/?', parsed.path)
+    parts = parse_qs(parsed.query).get('p', ['1'])
+    if not match or len(parts) != 1 or not re.fullmatch('[1-9][0-9]{0,4}', parts[0]):
+        raise ValueError('invalid_video_or_part')
+    return match[1], int(parts[0])
+
+
+def _danmaku(bvid, part, start_s):
+    from runtime.proxy_config import httpx_options
+    from runtime.execution_context import check_execution
+    from lxml import etree
+    import math
+    info = get_bilibili_info(bvid) or {}
+    pages = info.get('parts') or [{'page': 1, 'cid': info.get('cid')}]
+    cid = next((row['cid'] for row in pages if row['page'] == part), None)
+    if not isinstance(cid, int) or cid <= 0:
+        raise ValueError('video_part_unavailable')
+    url = f'https://comment.bilibili.com/{cid}.xml'
+    raw = bytearray()
+    with httpx.stream('GET', url, headers=BILI_HEADERS, timeout=12, **httpx_options(url,adapter='bilibili')) as response:
+        response.raise_for_status()
+        for chunk in response.iter_bytes(65536):
+            check_execution()
+            raw.extend(chunk)
+            if len(raw) > 8 * 1024 * 1024:
+                raise ValueError('oversized_xml')
+    root = etree.fromstring(bytes(raw), etree.XMLParser(resolve_entities=False, load_dtd=False, no_network=True))
+    if root.tag != 'i' or root.getroottree().docinfo.doctype:
+        raise ValueError('unexpected_xml')
+    rows = []
+    for node in root.iterfind('d'):
+        try:
+            pts = float(node.get('p', '').split(',', 1)[0])
+        except ValueError:
+            continue
+        text = (node.text or '').strip()
+        if math.isfinite(pts) and pts >= start_s and text:
+            rows.append({'url': f'https://www.bilibili.com/video/{bvid}?p={part}&t={int(pts)}',
+                         'title': info['title'], 'content_type': 'timed_danmaku', 'text': text,
+                         'desc': text, 'snippet':text, 'pts_s': pts, 'part': part, 'bvid': bvid})
+    return sorted(rows, key=lambda x: x['pts_s'])
+
+
+def discover_feed(feed, keyword, limit, page=1, start_s=0):
+    from urllib.parse import quote
+    from lxml.etree import XMLSyntaxError
+    metadata = {'feed': feed, 'page': page, 'source_exhausted': False, 'coverage': 'public_sample'}
+    try:
+        if feed in ('related','danmaku'):
+            bvid, part = _feed_video(keyword)
+        if feed == 'danmaku':
+            rows = _danmaku(bvid, part, start_s)
+        else:
+            if feed == 'popular':
+                route, params = 'popular', {'pn':page, 'ps':limit}
+            elif feed == 'related':
+                route, params = 'archive/related', {'bvid':bvid}
+            elif feed == 'trending':
+                route, params = 'wbi/search/square', {'limit':30}
+            else:
+                raise ValueError('unknown_feed')
+            response = _routed_get('https://api.bilibili.com/x/web-interface/'+route, params=params, headers=BILI_HEADERS, timeout=12)
+            response.raise_for_status()
+            payload = response.json()
+            if payload.get('code') != 0:
+                raise ValueError('platform_rejected')
+            data = payload['data']
+            if feed == 'trending':
+                rows = [{'title':word, 'content_type':'query_suggestion',
+                         'url':'https://search.bilibili.com/all?keyword='+quote(word, safe='')}
+                        for row in data['trending']['list'] if (word := row.get('keyword') or row.get('show_name'))]
+            else:
+                rows = [{'title':row['title'], 'url':'https://www.bilibili.com/video/'+row['bvid'],
+                         'bvid':row['bvid'], 'author':(row.get('owner') or {}).get('name',''),
+                         'desc':row.get('desc',''), 'duration':row.get('duration'), 'content_type':'video'}
+                        for row in (data['list'] if feed == 'popular' else data)
+                        if re.fullmatch(r'BV[a-zA-Z0-9]{10}',row.get('bvid',''))]
+        offset = 0 if feed == 'popular' else (page-1)*limit
+        items = rows[offset:offset+limit]
+        return {'platform':'B站','items':items,'total':len(items),'status':'ok' if items else 'empty','metadata':metadata}
+    except (httpx.HTTPError, ValueError, XMLSyntaxError, KeyError, TypeError, AttributeError) as exc:
+        return {'platform':'B站','items':[],'total':0,'status':'failed','metadata':metadata,
+                'error':{'type': 'public_feed_unavailable','reason': str(exc) if type(exc) is ValueError else type(exc).__name__}}
+
+
 def _empty_asr_timing() -> Dict[str, float]:
     return {
         "subtitle_probe_s": 0.0,

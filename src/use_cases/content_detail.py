@@ -56,6 +56,13 @@ def request_content_detail(
     if document.get('include_ocr') is None and include_ocr is not None:
         document['include_ocr']=include_ocr
     platform = infer_platform(url)
+    if media['visual_output'] in {'frames','both'}:
+        if platform not in {'B站','YouTube'}:
+            raise ValueError('visual_output_requires_video')
+        enable_deep_analysis = True
+        if media['visual_output'] == 'frames':
+            include_transcript = bool(include_transcript)
+            include_ocr = bool(include_ocr)
     if github is not None and platform != 'GitHub':
         raise ValueError('github_options_require_github_url')
     if xhs is not None:

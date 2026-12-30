@@ -1146,6 +1146,7 @@ def _research_route_plan(
 
 
 def _research_first_wave(plan: Dict, limit: int, research_task_id: str = "") -> list[Dict]:
+    from runtime.execution_context import ExecutionStopped
     from runtime.research_queries import query_families
     from runtime.research_index import ResearchIndex
     from runtime.task_service import TaskService
@@ -1185,6 +1186,8 @@ def _research_first_wave(plan: Dict, limit: int, research_task_id: str = "") -> 
                     entry.update(scope='public_index_candidates_only', tool='kr_web_search')
                 results.append(entry)
                 submitted[request_key] = entry
+            except ExecutionStopped:
+                raise
             except Exception as exc:
                 index.query(research_task_id,family,status="failed",result={"error":type(exc).__name__})
                 results.append({"source_ecology":ecology,"status":"failed","family_id":family["family_id"],"error":type(exc).__name__})
@@ -1215,7 +1218,7 @@ def execute_research_query(payload):
             result = search_wechat_articles(query=query,limit=limit,research_task_id=tid)
         elif ecology in PUBLIC_INDEX:
             route = discovery_route(ecology, query)
-            result = kr_web_search(**route, limit=limit, provider='auto', research_task_id=tid,
+            result = kr_web_search(**route, candidates_only=True, limit=limit, provider='auto', research_task_id=tid,
                                    language='' if family.get('language') == 'unknown' else family.get('language', ''))
             result = {**result, 'discovery_scope': 'public_index_candidates_only',
                       'platform_read': False, 'requested_ecology': ecology,
@@ -1520,12 +1523,17 @@ def kr_web_search(
     require_constraints: Annotated[bool, Field(description='为真时，不支持严格约束的来源在发送前跳过。')] = False,
     timeout_s: Annotated[float, Field(description='整个查询作业的期限秒数。', ge=1, le=120)] = 30,
     complementary_providers: Annotated[List[str], Field(description='Agent明确选择的互补来源，最多六个已配置来源或实例；为空时按缺口顺序补查，不全源扇出。')] = [],
+    candidates_only: Annotated[bool, Field(description='仅保留小红书笔记、招聘岗位或脉脉讨论链接。须指定对应 include_domains。')] = False,
 ) -> Dict:
     """开放 Web 搜索。
 
     返回普通网页、新闻、博客、技术文档、论文页面、项目主页等候选 URL 和摘要。
     不返回封闭平台登录内容。include_raw_content 可能增加耗时和响应体积。
     """
+    if candidates_only and (not include_domains or include_raw_content or
+            not set(include_domains).issubset(set().union(*PUBLIC_INDEX.values())) or
+            provider in {'youtube','yt','github','gh'}):
+        raise ValueError('invalid_public_candidate_scope')
     log.info("kr_web_search: query_fingerprint=%s limit=%s provider=%s", privacy_fingerprint(query), limit, provider)
     if str(provider or "").lower() in {"youtube", "yt"}:
         result = search_youtube(query, limit=limit)
@@ -1547,8 +1555,7 @@ def kr_web_search(
                  'require_constraints':require_constraints,'timeout_s':timeout_s,
                  'complementary_providers':complementary_providers,
                  'configuration_generation':config.generation})
-    from use_cases.web_search import execute
-    result = execute(request, cache=search_cache, record_evidence=_record_search_evidence)
+    result = _web_result(request, candidates_only=candidates_only)
     log.info(
         "  -> provider=%s total=%s fallback=%s attempted=%s",
         result.get("provider"),
@@ -1557,6 +1564,24 @@ def kr_web_search(
         result.get("attempted_providers"),
     )
     return result
+
+
+def _web_result(request, *, candidates_only=False):
+    from use_cases.web_search import execute
+    if not candidates_only:
+        return execute(request, cache=search_cache, record_evidence=_record_search_evidence)
+    from runtime.capability_routing import public_candidates
+    raw = execute(request, cache=search_cache, record_evidence=lambda *args: None)
+    result = public_candidates(raw, request.options['include_domains'], request.limit)
+    _record_search_evidence('web', request.query, result)
+    return result
+
+
+def _platform_candidates(query, domain, limit):
+    # Invoke the use case once under the owning tool's trace. A second tool call
+    # would count the same candidates twice and assign an unrelated web receipt.
+    return _web_result(WebSearchRequest(query=f'{query} site:{domain}', limit=limit, provider='auto',
+        options={'include_domains':[domain], 'timeout_s':30}), candidates_only=True)
 
 
 # 兼容内部引用；微信发现逻辑只维护在平台用例中。
@@ -1624,15 +1649,19 @@ def search_youtube(
     limit: Annotated[int, Field(description="返回视频数量。", ge=1, le=25)] = 10,
     research_task_id: Annotated[str, Field(description="可选的 kr_research 任务 ID；提供后返回 research_receipt。")]= "",
     page_token: Annotated[str, Field(max_length=4096, description="上次next_page_token；保持相同关键词，不根据短页判断穷尽。")]= "",
+    public_only: Annotated[bool, Field(description="只搜公开首页，无需密钥，不接受 API 翻页令牌。")]=False,
 ) -> Dict:
     """YouTube 公开视频搜索。
 
     返回视频标题、URL、频道、摘要、发布时间和平台元数据。
-    需要 YouTube API 配置；不访问未公开、会员或地区受限内容。
+    有密钥时使用官方 API，未配置时读取公开搜索首页的视频卡片；不访问未公开、会员或地区受限内容。
     """
     clean_limit = max(1, min(int(limit or 10), 25))
     log.info("search_youtube: query_fingerprint=%s limit=%s", privacy_fingerprint(keyword), clean_limit)
-    result = youtube_collectors.search_youtube(keyword, limit=clean_limit, **({'page_token':page_token} if page_token else {}))
+    if public_only and page_token:
+        raise ValueError('public_search_has_no_api_cursor')
+    result = (youtube_collectors.public_search(keyword, clean_limit) if public_only else
+              youtube_collectors.search_youtube(keyword, limit=clean_limit, **({'page_token':page_token} if page_token else {})))
     result.setdefault("platform", "YouTube")
     result.setdefault("metadata", {})
     result["metadata"].setdefault("actual_mcp_tool", "search_youtube")
@@ -1792,12 +1821,19 @@ def search_bilibili(
     page_size: Annotated[int, Field(description="返回视频数量。", ge=1, le=30)] = 10,
     research_task_id: Annotated[str, Field(description="可选的 kr_research 任务 ID；提供后返回 research_receipt。")]= "",
     page: Annotated[int, Field(ge=1, le=1000, description="同关键词的来源页号；无结束信号时不声称穷尽。")]=1,
+    feed: Annotated[Literal['keyword','popular','related','trending','danmaku'], Field(description='关键词、热门视频、相关视频、热搜词或时间弹幕。相关/弹幕传 BV 号或分P链接，热门/热搜传空字符串。')] = 'keyword',
+    start_s: Annotated[float, Field(ge=0, description='弹幕样本的起始播放秒。')] = 0,
 ) -> Dict:
     """B站视频搜索。
 
     返回视频标题、URL、UP 主、简介、播放/互动数据、发布时间和平台元数据。
     登录态、平台验证或页面结构变化可能导致结果为空或降级。
     """
+    if feed != 'keyword':
+        from collectors.platform.bilibili import discover_feed
+        result = discover_feed(feed, keyword, page_size, page, start_s)
+        _record_search_evidence('B站', f'{feed}:{keyword}', result)
+        return result
     request = SearchRequest(keyword=keyword, limit=page_size, platform="B站", options={"page": page})
     result = _cached_search("B站", keyword, page_size, lambda: registry.get("B站").search(request).to_mcp_dict(), search_type=f"page:{page}")
     _record_search_evidence("B站", keyword, result)
@@ -1813,7 +1849,7 @@ def search_bilibili(
 def search_xiaohongshu(
     keyword: Annotated[str, Field(description="小红书搜索关键词。返回笔记标题、URL、作者、摘要、图文/视频类型和平台元数据。")],
     limit: Annotated[int, Field(description="返回笔记数量。", ge=1, le=20)] = 10,
-    search_type: Annotated[Literal["all", "image", "video", "normal", "force_probe"], Field(description="内容类型过滤。all/normal 为综合，image 为图文，video 为视频，force_probe 为低频诊断探测。")] = "all",
+    search_type: Annotated[Literal["all", "image", "video", "normal", "force_probe", "public_index"], Field(description="public_index 仅公开笔记链接，不打开浏览器。内容类型过滤。all/normal 为综合，image 为图文，video 为视频，force_probe 为低频诊断探测。")] = "all",
     research_task_id: Annotated[str, Field(description="可选的 kr_research 任务 ID；提供后返回 research_receipt。")]= "",
 ) -> Dict:
     """小红书笔记搜索。
@@ -1822,6 +1858,8 @@ def search_xiaohongshu(
     这是站内搜索。只找公开候选时可用 kr_web_search 配合 include_domains=["xiaohongshu.com"]，无须浏览器。
     依赖可用登录态和平台页面状态；验证、冷却或反爬会导致降级、跳过或结果为空。
     """
+    if search_type == 'public_index':
+        return _platform_candidates(keyword, 'xiaohongshu.com', limit)
     probe_mode = search_type in {"force", "probe", "force_probe"}
     requested_limit = limit
     limit = max(1, min(int(limit or 1), XHS_PROBE_SEARCH_LIMIT if probe_mode else XHS_DEFAULT_SEARCH_LIMIT))
@@ -2153,6 +2191,8 @@ def search_recruitment(
     city: Annotated[str, Field(description="城市中文名；不限城市时留空。")] = "",
     limit: Annotated[int, Field(description="返回职位数量。", ge=1, le=20)] = 10,
     research_task_id: Annotated[str, Field(description="所属 kr_research 任务 ID；提供后记录本次招聘调用与结果回执。")]= "",
+    public_only: Annotated[bool, Field(description='只查公开岗位或讨论线索，不启动站内登录。')] = False,
+    v2ex_node: Annotated[str, Field(description='V2EX 默认 jobs；hot 热门，latest 最新，也可指定节点名。',pattern='^[a-zA-Z0-9_]{1,40}$')] = 'jobs',
 ) -> Dict:
     """搜索国内招聘平台职位。
 
@@ -2162,6 +2202,17 @@ def search_recruitment(
     登录态、平台页面变化、反爬或公开入口下线可能导致降级、回退或结果为空。
     """
     # V2EX 社区来源单独处理。
+    if platform != 'v2ex' and v2ex_node != 'jobs':
+        raise ValueError('v2ex_node_requires_v2ex')
+    if public_only and platform in {'boss','liepin','maimai'}:
+        domain = {'boss':'zhipin.com','liepin':'liepin.com','maimai':'maimai.cn'}[platform]
+        return _platform_candidates(' '.join(filter(None,[keyword,city])), domain, limit)
+    if platform == 'v2ex' and (v2ex_node != 'jobs' or public_only):
+        from collectors.platform.v2ex import community
+        result = _with_recruitment_runtime_guards(platform, keyword, city,
+            lambda: community(v2ex_node, keyword, limit, city))
+        _record_search_evidence('V2EX', f'{v2ex_node}:{keyword}', result)
+        return result
     if platform == "v2ex":
         try:
             result = _with_recruitment_runtime_guards(

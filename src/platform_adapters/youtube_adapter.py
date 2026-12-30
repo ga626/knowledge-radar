@@ -19,7 +19,7 @@ class YouTubeAdapter(LegacySearchAdapterMixin):
         media_extract=True,
         login_required=False,
         depths=["discovery", "detail", "comments", "transcript", "media", "ocr"],
-        strategies=["http_api", "youtube_data_api_v3", "youtube_transcript_api_fallback", "qwen_vl_pipeline"],
+        strategies=["public_video_cards", "http_api", "youtube_data_api_v3", "youtube_transcript_api_fallback", "qwen_vl_pipeline"],
         notes="YouTube Data API v3 adapter using search.list/videos.list/paged commentThreads/comments and transcript fallback.",
     )
 

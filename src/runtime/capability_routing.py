@@ -42,7 +42,7 @@ def normalize_depth(value: str | None) -> str:
 # downstream of evidence capture and never requires another platform request.
 PUBLIC_INDEX = {
     'xiaohongshu_experience_ecology': ('xiaohongshu.com',),
-    'career_recruitment_ecology': ('zhipin.com', 'liepin.com'),
+    'career_recruitment_ecology': ('zhipin.com', 'liepin.com', 'maimai.cn'),
 }
 
 
@@ -55,6 +55,50 @@ def discovery_route(ecology: str, query: str):
             'include_domains': list(domains), 'include_raw_content': False}
 
 
+def public_candidates(result, domains, limit):
+    """Filter before recording evidence. Do not substitute a discovery key for a read URL."""
+    from urllib.parse import urlsplit
+    from kr_core.source_urls import discovery_url
+    import re
+    patterns = {'xiaohongshu.com':r'/(?:explore|discovery/item|search_result)/[0-9a-fA-F]{24}/?',
+                'zhipin.com':r'/job_detail/[a-zA-Z0-9_-]+\.html',
+                'liepin.com':r'/(?:a|job)/\d+(?:\.shtml)?/?'}
+    meta = dict(result.get('metadata') or {})
+    raw = result.get('acquired_items') or meta.get('acquired_items') or result.get('items') or []
+    kept = {}
+    for row in raw:
+        if not isinstance(row,dict) or not isinstance(row.get('url'),str):
+            continue
+        url = row['url']
+        try:
+            parsed = urlsplit(url)
+            if parsed.scheme not in {'http','https'} or parsed.username is not None or parsed.port is not None:
+                continue
+        except ValueError:
+            continue
+        host = parsed.hostname or ''
+        domain = next((d for d in domains if host == d or host.endswith('.'+d)),None)
+        if domain == 'maimai.cn':
+            from collectors.platform.maimai import _is_discussion
+            if not _is_discussion(url) or (parsed.path == '/article/detail' and not parsed.query):
+                continue
+        elif domain not in patterns or not re.fullmatch(patterns[domain],parsed.path):
+            continue
+        kept.setdefault(discovery_url(url), {**row, 'platform_read':False, 'evidence_strength':'weak_open_index',
+             'content_type':{'xiaohongshu.com':'note_candidate','maimai.cn':'discussion_candidate'}.get(domain,'job_candidate'),
+             'salary_claim_allowed':False,'market_claim_allowed':False})
+    items = list(kept.values())
+    meta.update(acquired_items=items, unfiltered_count=len(raw), filtered_count=len(raw)-len(items))
+    filtered = {**result,'metadata':meta,'items':items[:limit],'acquired_items':items,'total':len(items[:limit]),
+                'discovery_scope':'public_index_candidates_only','platform_read':False}
+    if not filtered.get('status'):
+        errors = result.get('error') or meta.get('errors')
+        filtered['status'] = ('partial' if items else 'failed') if errors else ('ok' if items else 'empty')
+    if not items and filtered.get('status') in ('ok','success','completed') and not result.get('error'):
+        filtered['status'] = 'empty'
+    return filtered
+
+
 def _route_for(platform, capability, depth, options):
     from runtime.browser_channel import PLATFORM_CHANNELS
     channel = PLATFORM_CHANNELS.get(platform, ('', ''))[1]
@@ -65,6 +109,8 @@ def _route_for(platform, capability, depth, options):
     if depth == 'ocr':
         return 'requested_images_or_frames_cloud_ocr', False
     if depth == 'media':
+        if (options.get('media') or {}).get('visual_output') == 'frames':
+            return 'local_frames_for_host', False
         return 'shared_media_on_demand', False
     if depth == 'transcript':
         if platform == 'YouTube' and options.get('youtube_browser_fallback', True):
@@ -76,7 +122,7 @@ def _route_for(platform, capability, depth, options):
         transport = (options.get('wechat') or {}).get('transport', 'auto')
         return {'auto': 'public_http_then_bound_opencli', 'http': 'public_http', 'opencli': 'opencli'}[transport], False
     if platform == 'YouTube':
-        return 'youtube_data_api', False
+        return ('youtube_data_api_or_public_search' if depth == 'discovery' else 'youtube_data_api'), False
     if channel and depth in {'body', 'detail'} and 'public_http_detail' in capability.strategies:
         return 'public_http_then_' + channel, False
     if channel:
