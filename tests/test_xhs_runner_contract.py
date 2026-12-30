@@ -39,7 +39,19 @@ const page={
   goto:async()=>{throw Error('upstream goto must not inject global patches');},
   wait:async()=>{},
   cdp:async(method,args)=>{log({kind:'cdp',method,args});viewportReady=method==='Emulation.setDeviceMetricsOverride';return {};},
+  insertText:async text=>{globalThis.query=text;log({kind:'insert'});},
+  evaluateOnce:async js=>page.evaluate(js),
   evaluate:async js=>{
+    if(js.includes('function searchAction(')){
+      const [action,query]=JSON.parse(js.split(')(...[').pop().split('],function searchSubmissionButtons')[0].replace(/^/,'[')+']');
+      log({kind:action});
+      if(action==='focus')return mode==='diagnostic'?{error:'search_input_not_available'}:{ready:true};
+      if(action==='submit')return {submitted:query===globalThis.query};
+      if(action==='wait')return {query_match:true,rendered:true};
+      if(action==='filter')return {panel_verified:true,refresh:'ids_changed'};
+      if(action==='cards')return {rows:[{title:query,type:'image',url:'https://www.xiaohongshu.com/explore/0123456789abcdef01234567?xsec_token=fixture-private'}]};
+      return {};
+    }
     if(js.includes('const title=document.title')){const old=globalThis.fixtureTitle||'Research';globalThis.fixtureTitle=JSON.parse(js.match(/document.title=(".*?");/)[1]);return old;}
     if(js.startsWith('document.title=')){globalThis.fixtureTitle=JSON.parse(js.split('document.title=')[1]);return;}
     if(js==='location.href')return 'https://www.xiaohongshu.com/explore';
@@ -74,9 +86,7 @@ export async function readXhsDetailPage(page,{url,extractJs,retryOnBlock=false})
 """,
         "clis/xiaohongshu/note.js":"export const NOTE_EXTRACT_JS='fixture-note';",
         "clis/xiaohongshu/download.js":"export const buildDownloadExtractJs=()=> 'fixture-media';",
-        "clis/xiaohongshu/search.js":"""
-export const command={func:async(page,args)=>{await page.goto('https://www.xiaohongshu.com/explore');if(process.env.KR_RUNNER_FIXTURE_MODE==='diagnostic')throw Object.assign(Error('search_input_not_available https://example.org/?xsec_token=url-secret Bearer bearer-secret "authorization": "header-secret" cookie=session-secret'),{code:'COMMAND_EXEC'});if(process.env.KR_RUNNER_FIXTURE_MODE==='zero-viewport'){const v=await page.evaluate('kr:viewport');if(v.width<=0||v.height<=0)throw Object.assign(Error('Xiaohongshu in-site search failed: search_input_not_available'),{code:'COMMAND_EXEC'});}return [{title:args.query,url:'https://www.xiaohongshu.com/explore/0123456789abcdef01234567?xsec_token=fixture-private'}];}};
-""",
+        "clis/xiaohongshu/search.js":"throw Error('do not run upstream search code');",
         "clis/xiaohongshu/comments.js":"""
 export const buildCommentsExtractJs=()=> 'fixture-comments';
 export const assertCommentsLoaded=()=>{};

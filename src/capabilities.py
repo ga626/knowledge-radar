@@ -109,7 +109,7 @@ def validation_semantics_manifest(web_provider_status: Dict[str, Any], academic_
             "native_media_requires_provider_downloadable_url": "native_media is valid only when direct_media_probe.provider_downloadability.allow_native_media=true; provider-blocked URLs must use derived_text or sampled_media_with_text",
             "xiaohongshu_image_ocr_background": "Xiaohongshu OCR may exceed the sync window; scoped TaskStore fan-in plus get_task_status is the expected completion path",
             "semantic_scholar_without_key": "anonymous explicit calls may be rate limited; automatic supplement requires an API key and no cooldown",
-            "ddgs_optional": "DDGS is optional; upstream refusal remains an explicit gap while other authorized discovery sources can continue",
+            "ddgs_keyless_supplement": "DDGS is a bundled optional keyless source for generic web discovery; upstream refusal remains an explicit gap while other authorized sources can continue",
         },
         "bilibili_multimodal_acceptance": {
             "native_video_url_provider_blocked": "EXPECTED_DEGRADED",
@@ -158,7 +158,7 @@ def build_tool_surface() -> Dict[str, Any]:
             "kr_research is the high-level workflow entry for heavy research/perception tasks; low-level tools remain available for model-directed follow-up.",
             "YouTube search is exposed as the separate search_youtube MCP tool.",
             "GitHub repository search is exposed as the separate search_github_repositories MCP tool.",
-            "微信公开文章由 search_wechat_articles 发现（公共索引、微信读书搜一搜），get_content_detail 读取正文；OpenCLI 为明确选择的只读浏览器通道。",
+            "微信公开文章由 search_wechat_articles 发现（公共索引、微信读书搜一搜），get_content_detail 读取正文；结构缺失可由已绑定的 OpenCLI 补读；验证停止。",
             "Source-ecology guidance is exposed by source_ecologies; MCP tool descriptions remain short execution contracts.",
             "kr_web_search(provider='youtube'/'github') remains only as a deprecated compatibility alias.",
             "The historic 12/13 tool-count wording is superseded by this versioned surface.",
@@ -863,6 +863,7 @@ def platform_capabilities_dict(target_registry: PlatformRegistry = registry) -> 
     for platform in target_registry.platforms():
         adapter = target_registry.get(platform)
         cap = adapter.capabilities
+        from runtime.capability_routing import route_for_capability
         capabilities[platform] = {
             "platform": cap.platform,
             "search": cap.search,
@@ -870,7 +871,10 @@ def platform_capabilities_dict(target_registry: PlatformRegistry = registry) -> 
             "comments": cap.comments,
             "media_extract": cap.media_extract,
             "login_required": cap.login_required,
+            "depths": list(cap.depths),
             "strategies": list(cap.strategies),
+            "route_by_depth": {depth: route_for_capability(platform, cap, depth).to_dict()
+                               for depth in route_for_capability(platform, cap).available_depths},
             "notes": cap.notes,
             "manifest": platform_manifest(cap.platform, cap),
         }
@@ -889,6 +893,7 @@ def platform_manifest(platform: str, cap: Any) -> Dict[str, Any]:
             "comments": bool(cap.comments),
             "media_extract": bool(cap.media_extract),
             "login_required": bool(cap.login_required),
+            "depths": list(cap.depths),
         },
         "strategies": list(cap.strategies),
         "default_route": defaults["default_route"],
@@ -920,7 +925,7 @@ def _manifest_defaults(platform: str) -> Dict[str, Any]:
             "transport":["gh_api","rest_api"],"health_layers":["auth","rate_limit","search","detail","comments"],
             "configuration_surface":["KR_GITHUB_TRANSPORT","GH_TOKEN","GITHUB_TOKEN"]},
         "微信":{
-            "default_route":"public_http_with_explicit_opencli", "risk_level":"high",
+            "default_route":"public_http_then_bound_opencli", "risk_level":"high",
             "transport":["public_http","opencli","shared_media"],
             "health_layers":["public_search","weread_session","article_body","reader_comments","media"],
             "configuration_surface":["opencli_daily_profile_binding","wechat_read_options"]},
@@ -961,6 +966,14 @@ def _manifest_defaults(platform: str) -> Dict[str, Any]:
             "media_diagnostics": ["rate_limited", "verification_required", "javascript_runtime_required", "proof_of_origin_required", "ffmpeg_required"],
         },
     }
+    from runtime.browser_channel import PLATFORM_CHANNELS
+    if platform in {'BOSS直聘', '猎聘', '脉脉', 'V2EX'}:
+        driver = PLATFORM_CHANNELS.get(platform, ('', ''))[1]
+        return {'default_route': 'public_http' if not driver else 'public_detail_then_' + driver,
+                'risk_level': 'high' if driver else 'medium',
+                'transport': ['public_http', driver] if driver else ['public_http','optional_official_v2'],
+                'health_layers': ['search', 'detail'] + (['comments'] if platform in {'脉脉', 'V2EX'} else []),
+                'configuration_surface': [driver + '_connection'] if driver else ['KR_V2EX_TOKEN']}
     return data.get(
         platform,
         {

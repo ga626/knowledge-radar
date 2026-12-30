@@ -24,8 +24,8 @@ PRESENTATION = {"group": "platform", "label": "微信", "site": "微信公众号
 
 class WechatReadOptions(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    transport: Literal["http", "opencli"] = Field(default="opencli",
-        description="默认借用日常Chrome读取公开文章；http为显式无浏览器路径。验证、登录与付费墙不自动换身份重试。")
+    transport: Literal["auto", "http", "opencli"] = Field(default="auto",
+        description="默认先读公开正文，仅结构缺失且已有绑定时补读；http禁用浏览器，opencli明确借用。验证、登录与付费墙不自动换身份重试。")
     image_indexes: list[Annotated[int, Field(ge=0)]] | None = Field(default=None, max_length=100)
     media_limit: int = Field(default=30, ge=1, le=100)
     include_attachments: bool = False
@@ -85,13 +85,15 @@ def failure(code, *, url="", message="", **extra):
         "body_verified": False,
         "body_complete": False,
         "failure_type": code,
+        "resume_url": url if manual and article_url(url) else "",
+        "automatic_retry": False if manual else code in {"rate_limited", "network_error"},
         "manual_action_required": manual,
         "error": {
             "type": code,
             "message": message or code,
             "retryable": code in {"rate_limited", "network_error"},
             "manual_action_required": manual,
-            "next_action": "请在正常页面处理后显式继续；不自动换通道重试。"
+            "next_action": "保留原文链接，继续其他文章；在正常页面处理后显式续读本篇，微信读书登录不能代替文章验证。"
             if manual
             else "检查来源回执或选择另一篇资料。",
         },
@@ -416,6 +418,22 @@ def collect_article(url, *, transport="http", timeout_s=30):
     if not matches_url(url):
         return failure("unsupported_url", url=url)
     check_execution()
+    if transport == "auto":
+        result = collect_article(url, transport='http', timeout_s=timeout_s)
+        gap = result.get('failure_type')
+        if (gap not in {'empty_detail', 'article_structure_unrecognized'} or result.get('manual_action_required')
+                or result.get('body_verified') or result.get('content')):
+            return result
+        from runtime.opencli_bridge import connection_config
+        try:
+            config = connection_config()
+        except (ValueError, OSError, AttributeError):
+            return {**result, 'browser_supplement': 'binding_unreadable'}
+        if not config.get('context_id') or not config.get('root'):
+            return {**result, 'browser_supplement': 'not_bound'}
+        check_execution()
+        supplemental = collect_opencli(url)
+        return {**supplemental, 'public_attempt': {'transport': 'http', 'failure_type': gap}}
     if transport == "opencli":
         return collect_opencli(url)
     from generic_web import GenericWebRequest, collect_url

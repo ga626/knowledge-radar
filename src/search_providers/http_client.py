@@ -17,11 +17,14 @@ class _RejectCookies(DefaultCookiePolicy):
         return False
 
 @contextmanager
-def _lease(url):
+def _lease(url, *, search_request=None, provider_name=""):
     from runtime.search_configuration import current_configuration
     from runtime.proxy_config import httpx_options
     parsed = urlsplit(url)
     proxy = httpx_options(url, adapter="search-provider")["proxy"]
+    if proxy and search_request is not None:
+        from runtime.tool_trace import privacy_fingerprint
+        search_request.options.setdefault('_proxy_routes', {})[provider_name] = privacy_fingerprint(proxy)
     key = (current_configuration().generation, parsed.scheme, parsed.hostname, parsed.port, proxy)
     temporary = False
     with _LOCK:
@@ -60,7 +63,7 @@ def request_json(method, url, *, timeout, headers=None, search_request=None, pro
     execution = current_execution()
     if execution:
         timeout = min(timeout, max(.01, execution['deadline_at']-time.time()))
-    with _lease(url) as client:
+    with _lease(url, search_request=search_request, provider_name=provider_name) as client:
         # build_request avoids a mutable default header/cookie identity in the pool.
         request = client.build_request(method.upper(),url,headers=headers,timeout=timeout,**kwargs)
         check_search_send()

@@ -7,6 +7,7 @@ from runtime import chrome_manager as chrome
 
 @pytest.fixture(autouse=True)
 def isolated(monkeypatch,tmp_path):
+    monkeypatch.setattr(boss, '_public_job', lambda url: None)  # Exercise the browser fallback only.
     monkeypatch.setenv("KR_STATE_DIR",str(tmp_path/"state"))
     monkeypatch.setenv("KR_TASK_DB_PATH",str(tmp_path/"tasks.sqlite3"))
 

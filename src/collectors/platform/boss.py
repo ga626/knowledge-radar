@@ -7,7 +7,7 @@ from __future__ import annotations
 import time
 import hashlib
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import json
 from runtime.native_site import NativeSite
@@ -60,8 +60,11 @@ class BossOpenCLI:
         source = Path(__file__).with_name('boss_dom.js').read_text(encoding='utf-8').rstrip().rstrip(';')
         expression = '(async()=>{const site=' + source + ';return await site.extract(' + json.dumps(operation) + ');})()'
         return invoke_page(session='kr:boss', operation=operation, request_id=payload.get('request_id'), url=url, expression=expression,
-            wait_selector='.job-card-wrapper,.job-sec-text,.sign-dialog,.sign-form,.geetest_panel,.verify-wrap,.job-empty-wrapper',
+            wait_selector=('.nav-figure img,.user-name,.sign-dialog,.sign-form,.geetest_panel,.verify-wrap' if operation == 'auth_verify' else
+                           '.job-card-wrapper,.job-sec-text,.sign-dialog,.sign-form,.geetest_panel,.verify-wrap,.job-empty-wrapper'),
             passive_manual_login=True, isolated_work=True,
+            capture_pattern='/wapi/zpgeek/search/joblist.json' if operation == 'search' else '',
+            network_expression=('(rows, state)=>(' + source + ').enrich(rows,state)' if operation == 'search' else ''),
             capture_region_field='salary_capture' if operation == 'detail' else '')
 
     def health(self):
@@ -145,28 +148,37 @@ def _map_response(response: dict, *, operation: str):
         if not items and not data.get('empty'):
             return _failure('page_structure_or_not_ready', request_id=str(response.get('request_id') or ''))
         normalized = []
+        ids = set()
         for item in items:
             item = dict(item)
-            raw = str(item.get('salary_raw') or item.get('salary') or '')
-            if any('\ue000' <= c <= '\uf8ff' for c in raw):
+            job_id = item.get('id') or urlsplit(str(item.get('url') or '')).path
+            if job_id and job_id in ids:
+                continue
+            ids.add(job_id)
+            salary = str(item.get('salary') or '').strip()
+            raw = str(item.get('salary_raw') or salary)
+            if item.get('salary_status') == 'obfuscated_dom' or any('\ue000' <= c <= '\uf8ff' for c in raw + salary):
                 item.update(salary='', salary_raw=raw, salary_status='obfuscated_dom', salary_claim_allowed=False)
             else:
-                item.update(salary_raw=raw, salary_claim_allowed=bool(raw))
+                item.update(salary=salary, salary_raw=raw, salary_claim_allowed=bool(salary),
+                            salary_status='readable_dom' if salary else 'missing')
             item['missing_fields'] = [key for key in ('title', 'company', 'salary') if not item.get(key)]
             normalized.append(item)
         return {
             "platform": "BOSS直聘", "status": "ok" if items else ("empty" if data.get("empty") else "failed"),
             "items": normalized, "total": len(normalized),
             "empty_reason": "no_matching_jobs" if not items and data.get("empty") else "",
-            "metadata": {"transport": "opencli", "source": "dom", "query": data.get("query", ""), "observed_url": data.get("url", "")},
+            "metadata": {"transport": "opencli", "source": "dom_and_list_response" if data.get('matched_jobs') else 'dom',
+                         "list_observation": data.get('list_observation','dom_only'),
+                         "matched_jobs": data.get('matched_jobs',0), "query": data.get("query", ""), "observed_url": data.get("url", "")},
         }
     content = str(data.get("content") or "")
     if not content:
         return _failure("empty_detail", request_id=str(response.get("request_id") or ""), observed_url=data.get("url", ""))
     from collectors.platform.job_domain import job_detail_quality as _job_detail_quality
-    quality = _job_detail_quality(content, extraction_source=str(data.get('content_source') or 'content_script_dom'), title=data.get("title", ""))
+    quality = _job_detail_quality(content, extraction_source=str(data.get('content_source') or 'content_script_dom'), title=data.get("title") or "", company=data.get("company") or "")
     if not quality['ok']:
-        result = _failure('empty_detail', request_id=str(response.get('request_id') or ''))
+        result = _failure('unconfirmed_job_body', request_id=str(response.get('request_id') or ''))
         result.update(content=content, detail_quality=quality, url=data.get('url', ''))
         return result
     if any('\ue000' <= c <= '\uf8ff' for c in str(data.get('salary') or '')):
@@ -175,7 +187,7 @@ def _map_response(response: dict, *, operation: str):
     return {
         **data,
         "status": "ok", "platform": "BOSS直聘", "content_type": "recruitment_job_detail",
-        "detail_quality": quality,
+        "detail_quality": quality, "body_verified": True, "requirements_complete": False,
         'salary_claim_allowed': bool(data.get('salary')) and data.get('salary_status') != 'obfuscated_dom',
         'missing_fields': [key for key in ('title', 'company', 'salary') if not data.get(key)],
         "metadata": {"transport": "opencli", "source": "dom", "observed_url": data.get("url", "")},
@@ -304,6 +316,49 @@ def search(keyword: str, city: str = '', limit: int = 10):
     return execute_operation('boss', 'search', lambda: _search(keyword, city, limit), keyword=keyword, city=city)
 
 
+def _public_job(url):
+    """Use only an anonymous primary JobPosting. Never send a browser query token."""
+    import re
+    import httpx
+    from collectors.platform.jobposting import parse_jobposting
+    from generic_web.url_policy import guarded_fetch, URLPolicyError
+    parsed = urlsplit(url)
+    if (parsed.scheme != 'https' or parsed.netloc not in {'www.zhipin.com', 'zhipin.com'}
+            or any(not key.lower().startswith('utm_') for key, _ in parse_qsl(parsed.query, keep_blank_values=True))
+            or not re.fullmatch(r'/job_detail/[a-zA-Z0-9_-]+[.]html', parsed.path)):
+        return None
+    public = parsed._replace(query='', fragment='').geturl()
+    try:
+        response = guarded_fetch(public, timeout=6, follow_redirects=False, headers={'Accept':'text/html'})
+    except (httpx.HTTPError, OSError, URLPolicyError):
+        return None
+    if response.status_code == 429:
+        gate = _site().record_rate_limit(response.headers.get('retry-after'))
+        return {**_site().failure('rate_limited', retry_after_s=gate['retry_after_s']),
+                'metadata': {'transport': 'http'}}
+    if re.search(r'/web/common/security-check|请完成安全验证|访问过于频繁',
+                                                response.headers.get('location', '') + response.text):
+        return {**_failure('anti_bot_verification'), 'metadata': {'transport': 'http'}}
+    if response.status_code in (401, 403):
+        code = 'login_required' if response.status_code == 401 else 'access_forbidden'
+        return {**_failure(code), 'metadata': {'transport': 'http'}}
+    if response.status_code != 200 or str(response.url) != public:
+        return None
+    job = parse_jobposting(response.text, url=public)
+    if not job or not job['title'] or not job['company'] or not job['salary'] or job['identity_basis'] != 'declared_job_url':
+        return None
+    return {**job, 'status': 'ok', 'platform': 'BOSS直聘', 'url': public,
+            'content_type': 'recruitment_job_detail', 'salary_status': 'structured_jobposting',
+            'metadata': {'transport': 'http', 'extraction_source': 'jobposting_jsonld'}}
+
+
 def detail(url: str):
-    from runtime.recruitment_governance import execute_operation
-    return execute_operation('boss', 'detail', lambda: _detail(url))
+    from runtime.recruitment_governance import execute_operation, execute_browser_operation
+
+    def collect():
+        static = _public_job(url)
+        if static is not None:
+            return static
+        return execute_browser_operation('boss', lambda: _detail(url))
+
+    return execute_operation('boss', 'detail', collect, resource='http')

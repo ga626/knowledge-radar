@@ -22,7 +22,7 @@ from runtime.knowledge import Contract, encoded, guarded_path, register_report
 from runtime.project_identity import canonical_project_id
 from runtime.research_archive import BindContext, SubmitReport, ArchiveTask, ArchiveStatus, RetryArchive, ResearchArchive, RebindReportOutput, PlanArchiveLayout, ApplyArchiveLayout, OrphanReportScan, ArchiveAudit, stable_target, DISPLAY_LAYOUT, task_display_title, calendar_layout
 from runtime.research_backup import SnapshotResearch, RestoreResearch
-from runtime.research_intake import ConfigureArchive, ReceiveResearch, SourceBatch, IntakeStatus, ResearchIntake, receipt_id
+from runtime.research_intake import ConfigureArchive, ListTargets, ReceiveResearch, SourceBatch, IntakeStatus, ResearchIntake, receipt_id
 from runtime.archive_project_recovery import ProjectRecovery, recover_project
 
 
@@ -94,7 +94,7 @@ class Reindex(Contract):
     action: Literal["upgrade_index"]
 
 
-ArtifactRequest = Annotated[ProjectRecovery | ConfigureArchive | SourceBatch | ReceiveResearch | IntakeStatus | RegisterReport | AdoptArchive | ImportHistoricalEvidence | AttachEvidence | Authorize | Revoke | Deliver | DeliveryStatus | Reindex | BindContext | SubmitReport | ArchiveTask | ArchiveStatus | RetryArchive | RebindReportOutput | PlanArchiveLayout | ApplyArchiveLayout | OrphanReportScan | ArchiveAudit | SnapshotResearch | RestoreResearch, Field(discriminator="action")]
+ArtifactRequest = Annotated[ProjectRecovery | ListTargets | ConfigureArchive | SourceBatch | ReceiveResearch | IntakeStatus | RegisterReport | AdoptArchive | ImportHistoricalEvidence | AttachEvidence | Authorize | Revoke | Deliver | DeliveryStatus | Reindex | BindContext | SubmitReport | ArchiveTask | ArchiveStatus | RetryArchive | RebindReportOutput | PlanArchiveLayout | ApplyArchiveLayout | OrphanReportScan | ArchiveAudit | SnapshotResearch | RestoreResearch, Field(discriminator="action")]
 
 
 def identity(path):
@@ -185,8 +185,10 @@ class DeliveryStore:
             changed=c.execute('UPDATE grants SET active=0 WHERE id=?',(grant_id,)).rowcount
         return {"status":"revoked" if changed else "not_found","grant_id":grant_id}
 
-    def _grant(self, request):
-        with self.connection() as c:
+    def _grant(self, request, *, read_only=False):
+        connection = (closing(sqlite3.connect(self.db.resolve().as_uri()+'?mode=ro', uri=True))
+                      if read_only else self.connection())
+        with connection as c:
             row=c.execute('SELECT root,identity,project,active FROM grants WHERE id=?',(request.grant_id,)).fetchone()
         if not row or not row[3] or canonical_project_id(row[2]) != canonical_project_id(request.project_id):raise ValueError('destination_not_authorized')
         root=Path(row[0])
@@ -383,6 +385,8 @@ class DeliveryStore:
 
 def execute(request, store=None):
     store=store or DeliveryStore()
+    if isinstance(request, ListTargets):
+        return ResearchIntake(store).list_targets(request.project_id)
     if isinstance(request, ConfigureArchive):
         return ResearchIntake(store).configure(request)
     if isinstance(request, SourceBatch):

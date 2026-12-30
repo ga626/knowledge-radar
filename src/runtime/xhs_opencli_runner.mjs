@@ -2,7 +2,7 @@
 import { pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import {repairFilterEvaluation,evaluateSearchNavigation,insertSearchQuery} from './xhs_search_filters.mjs';
+import {runSearch} from './xhs_search_filters.mjs';
 import {waitForBoundBrowser,presentOwnedPage,requireOfficialExtension,extensionSupported,attentionController,officialWindowController,ensureOwnedViewport,navigateOwnedPage} from './opencli_readiness.mjs';
 let input = '';
 for await (const chunk of process.stdin) input += chunk;
@@ -19,7 +19,7 @@ let stage = 'connect';
 const session = 'kr:xiaohongshu';
 const stop = code => { throw Object.assign(new Error(code), {code}); };
 const timings = {};
-let searchNavigation;
+let searchNavigation, cardRecovery;
 const runnerStarted = performance.now();
 const measure = async (name, action) => {
   const started = performance.now();
@@ -135,19 +135,10 @@ try {
       data = {tabs:await client.sendCommand('tabs',{op:'list',session,surface:'adapter',contextId:request.contextId})};
       data.tabs = data.tabs.map(tab => ({id:tab.id,page:tab.page,title:tab.title,url:String(tab.url || '').split('?')[0]}));
     } else if (request.operation === 'search') {
-      const {command} = await load('clis/xiaohongshu/search.js');
-      const evaluate = page.evaluate.bind(page);
-      page.evaluate = async expression => {
-        const execute=()=>evaluateSearchNavigation(evaluate,text=>insertSearchQuery(page,text),
-          repairFilterEvaluation(expression),request.keyword);
-        const result = typeof expression==='string' && expression.includes('ambiguous_or_missing_search_button')
-          ? await attention.withNativeInput(execute) : await execute();
-        if (result?.navigation) searchNavigation = result.navigation;
-        return result;
-      };
-      data = await measure('search_s', () => command.func(page,{query:request.keyword,limit:request.limit,sort:'comprehensive',
-        'note-type':['image','video'].includes(request.search_type)?request.search_type:'all',
-        'publish-time':'anytime',scope:'all',location:'all'}));
+      const search = await measure('search_s',()=>runSearch(page,attention,request));
+      data=search.rows;
+      searchNavigation=search.navigation;
+      cardRecovery=search.recovery;
       const state = await signals();
       if (state.login) stop('AUTH_REQUIRED');
       await page.evaluate(`(() => {
@@ -327,7 +318,7 @@ try {
     finally {try{await bridge?.close();}catch{cleanupWarnings.push('bridge_close_failed');}}
   }
 }
-output.metadata={...output.metadata,...(attention?{attention:attention.metadata()}:{}),work_page_closed:workClosed,work_session:session,
+output.metadata={...output.metadata,...(cardRecovery?{card_recovery:cardRecovery}:{}),...(attention?{attention:attention.metadata()}:{}),work_page_closed:workClosed,work_session:session,
   ...(searchNavigation?{search_navigation:searchNavigation}:{}),
   retained_for_interaction:retainedForInteraction,
   ...(retainedForInteraction?{retention_max_s:request.idleTimeoutS ?? 120,automatic_retry:false}:{}),

@@ -223,6 +223,8 @@ def test_link_only_and_uncited_observed_text_survive_delivery(workspace):
         assert result["status"] == "delivered"
     files = [p.read_text("utf-8") for p in vault.rglob("*.md") if p.name != "资料导航.md"]
     assert len(files) == 3
+    excerpt, = [p for p in vault.rglob("*.md") if "未引用的反证原文。" in p.read_text("utf-8")]
+    assert "摘录" in excerpt.name and "摘录（非全文）" in excerpt.read_text("utf-8")
     assert sum("未引用的反证原文。" in body for body in files) == 1
     assert any("出处（仅链接）" in body and "https://example.com/only" in body for body in files)
     with pytest.raises(ValueError, match="source_text_required"):
@@ -354,3 +356,49 @@ def test_byte_bounds_and_invalid_role_reuse():
         ReceiveResearch.model_validate({**data,'content':request.content+'x'})
     with pytest.raises(ValueError,match='distinct_agents'):
         DeliveryOptions(result_state='partial',findings=[dict(role=r,agent_id='one',phase='plan',observation='test') for r in ['reviewer','check']])
+
+
+def test_list_targets_scoped_without_side_effects(tmp_path):
+    store = DeliveryStore(tmp_path)
+    assert dispatch(store, 'list_targets')['status'] == 'project_required'
+    assert dispatch(store, 'list_targets', project_id='other')['status'] == 'not_configured'
+    assert not store.db.exists()
+
+
+def test_list_targets_detects_revocation_and_never_replays(workspace):
+    store, local, vault, settings = workspace
+    waiting = dispatch(store, 'receive_research', **fields())
+    assert waiting['status'] == 'waiting_project'
+    assert waiting['next_action'] == 'configure_research_archive_with_authorized_targets'
+    assert waiting['archive']['project_id'] == 'p'
+    assert 'project_id' not in waiting['archive']['missing_fields']
+    dispatch(store, 'configure_research_archive', **settings)
+    result = dispatch(store, 'list_targets', project_id=' Ｐ ')
+    assert result['status'] == 'configured' and result['project_id'] == 'p'
+    assert settings['vault_grant_id'] not in str(result) and str(vault) not in str(result)
+    assert dispatch(store, 'list_targets', project_id='different')['status'] == 'not_configured'
+    assert dispatch(store, 'list_targets')['status'] == 'project_required'
+    pending = ResearchIntake(store).status(waiting['receipt_id'])
+    assert pending['status'] == 'waiting_project'
+    assert pending['next_action'] == 'await_original_delivery'
+    assert pending['archive']['missing_fields'] == []
+    assert not list(local.iterdir()) and not list(vault.iterdir())
+    store.revoke(settings['vault_grant_id'])
+    result = dispatch(store, 'list_targets', project_id='p')
+    assert result['status'] == 'unavailable' and result['unavailable'] == ['vault']
+
+
+def test_target_check_reads_config_without_creating_or_repairing_directories(workspace, monkeypatch):
+    store, _, vault, settings = workspace
+    leaf = vault / settings['vault_project_dir']
+    leaf.write_text('unrelated file', encoding='utf-8')
+    with pytest.raises(ValueError, match='vault_project_directory_occupied'):
+        dispatch(store, 'configure_research_archive', **settings)
+    leaf.unlink()
+    dispatch(store, 'configure_research_archive', **settings)
+    monkeypatch.setattr(store, 'connection', lambda: pytest.fail('opened writable connection'))
+    assert dispatch(store, 'list_targets', project_id='p')['status'] == 'configured'
+    assert not leaf.exists()
+    leaf.write_text('user file', encoding='utf-8')
+    assert dispatch(store, 'list_targets', project_id='p')['unavailable'] == ['vault']
+    assert leaf.read_text('utf-8') == 'user file'

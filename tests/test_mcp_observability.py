@@ -183,3 +183,19 @@ def test_fallback_server_exit_marks_record_terminal_and_bounds_history(tmp_path,
     bounded = observability.snapshot(transport="stdio", tool_names=["native"])
     assert len(bounded["fallback_processes"]) == observability.FALLBACK_HISTORY_LIMIT
     assert all(item["status"] == "stopped" for item in bounded["fallback_processes"].values())
+
+
+def test_observation_does_not_retain_old_timestamp_or_fail_on_brief_windows_contention(tmp_path,monkeypatch):
+    monkeypatch.setattr(observability, 'runtime_state_dir', lambda:tmp_path)
+    original = observability.os.replace
+    attempts=[]
+    def replace(source, target):
+        attempts.append(target)
+        if len(attempts)==1:
+            raise PermissionError('reader still open')
+        original(source,target)
+    monkeypatch.setattr(observability.os,'replace',replace)
+    observability._write({'updated_at':'old','events':[{'kind':'observed'}]})
+    state=observability._read()
+    assert state['updated_at']!='old' and state['events']==[{'kind':'observed'}]
+    assert len(attempts)==2 and not list(tmp_path.glob('*.tmp'))

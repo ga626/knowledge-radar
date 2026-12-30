@@ -8,6 +8,7 @@ class XiaohongshuAdapter:
     platform = "小红书"
     capabilities = PlatformCapability(platform=platform, search=True, detail=True,
         comments=True, media_extract=True, login_required=True,
+        depths=["discovery", "detail", "body", "comments", "media", "ocr", "transcript"],
         strategies=["opencli_browser_bridge", "borrowed_daily_browser", "stop_on_first_challenge", "budgeted_paid_fallback"],
         notes="固定日常浏览器单账号；评论有上限；KR管理自有会话，用户浏览器不被关闭。")
 

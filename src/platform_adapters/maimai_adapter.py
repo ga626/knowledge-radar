@@ -7,7 +7,8 @@ class MaimaiAdapter(BorrowedSearchAdapter):
     platform='脉脉'
     collector_module='maimai'
     capabilities=PlatformCapability(platform=platform,search=True,detail=True,comments=True,
-        media_extract=False,login_required=True,strategies=['public_http_detail', 'borrowed_daily_browser', 'browser_link_native'],
+        media_extract=False,login_required=True,depths=['discovery', 'detail', 'body', 'comments'],
+        strategies=['public_http_detail', 'borrowed_daily_browser', 'browser_link_native'],
         notes='本人可见社区讨论和可见评论，公开分享HTTP优先；不承诺全量。')
 
     def __init__(self,search_func=None):

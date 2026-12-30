@@ -235,3 +235,17 @@ def test_stale_not_configured_breaker_allows_reprobe_when_provider_now_available
     assert _stale_config_breaker_can_probe(_AvailableProvider(), breaker) is True
     assert _stale_config_breaker_can_probe(_UnavailableProvider(), breaker) is False
     assert _stale_config_breaker_can_probe(_AvailableProvider(), {"open": True, "last_reason": "connection refused"}) is False
+
+
+def test_auto_search_prefers_keyless_provider_when_no_anysearch_key(monkeypatch):
+    monkeypatch.delenv("ANYSEARCH_API_KEY", raising=False)
+    monkeypatch.delenv("KR_WEB_SEARCH_MODE", raising=False)
+    from search_providers.planner import auto_search_plan
+    plan=auto_search_plan({"ddgs":{"available":True},"anysearch":{"available":True}})
+    assert plan.waves[0]==["ddgs"] and plan.mode=="keyless_first"
+
+def test_configured_first_mode_keeps_configured_provider_first(monkeypatch):
+    monkeypatch.delenv("ANYSEARCH_API_KEY", raising=False); monkeypatch.setenv("KR_WEB_SEARCH_MODE","configured_first")
+    from search_providers.planner import auto_search_plan
+    plan=auto_search_plan({"ddgs":{"available":True},"anysearch":{"available":True}})
+    assert plan.waves[0]==["anysearch"] and plan.mode=="configured_first"

@@ -141,7 +141,8 @@ def connection_status():
     from runtime.opencli_bridge import bound_readiness
     context = setting("KR_XHS_OPENCLI_CONTEXT_ID")
     root = Path(setting("KR_XHS_OPENCLI_ROOT") or ".")
-    configured = bool(context and (root / "package.json").is_file())
+    installed = bool(setting("KR_XHS_OPENCLI_ROOT") and (root / "package.json").is_file())
+    configured = bool(context and installed)
     status = {}
     if configured:
         try:
@@ -162,6 +163,7 @@ def connection_status():
         'extension_reconnecting' if not status.get('extensionConnected') else 'extension_identity_mismatch')
     return {"status": "ok" if connected else "not_connected", "configured": configured,
         "connected": connected, "backend": "opencli", "ownership": "borrowed",
+        "dependency_present": installed, "profile_bound": bool(context),
         "connection_reason": reason, "observed_version": readiness.get("observed_version") if isinstance(readiness, dict) else None, "execution_prepares_daemon": True,
         "auth_state": "not_probed", "risk_stopped": bool(_stop_gate()),
         "login": _json(state_dir() / "login.json"), "single_account": True,
@@ -254,6 +256,9 @@ def _run(operation, **kwargs):
         pending = _json(state_dir() / "login.json")
         if pending.get("expires_at", 0) > time.time():
             kwargs["idleTimeoutS"] = max(1, int(pending["expires_at"] - time.time()))
+    if operation == 'search':
+        from runtime.xhs_candidates import xhs_search_state_items_js
+        kwargs['searchCardState'] = xhs_search_state_items_js()
     payload = {"pythonExecutable": sys.executable, "root": str(root), "operation": operation, "contextId": context, **kwargs}
     import uuid
     run_id = 'kr-' + uuid.uuid4().hex
@@ -532,6 +537,9 @@ def search(keyword, limit, search_type, *, options=None):
                 "observed_note_types": sorted(observed_types),
                 "filter_verification": ("verified" if verified_count == len(items) and not filter_mismatch else
                                         "partial" if verified_count else "unverified") if typed_request else "not_requested"}
+    if metadata.get('card_recovery'):
+        metadata['coverage'] = 'visible_cards_only'
+        metadata['complete'] = False
     if filter_mismatch:
         metadata['filter_mismatch_observed'] = True
     return {"items":items,"total":len(items),"platform":"小红书","metadata":metadata}

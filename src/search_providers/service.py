@@ -136,7 +136,7 @@ def _request_payload(request: WebSearchRequest) -> Dict[str, object]:
         "language": request.language,
         "provider": request.provider,
         "include_raw_content": request.include_raw_content,
-        "options": dict(request.options or {}),
+        "options": {k:v for k,v in (request.options or {}).items() if not k.startswith("_")},
     }
 
 
@@ -164,6 +164,7 @@ def _search_provider(request: WebSearchRequest, provider: BaseSearchProvider) ->
     if not provider.available():
         return provider_name, [], {
             "provider": provider_name,
+            "execution_state": "not_sent",
             "type": str(provider_state.get("status") or "not_configured"),
             "message": str(provider_state.get("notes") or "provider is not configured or unavailable"),
             "retryable": False,
@@ -209,7 +210,7 @@ def _search_provider(request: WebSearchRequest, provider: BaseSearchProvider) ->
         deadline = float(request.options.get('_deadline') or time.monotonic()+30)
         provider.timeout = min(float(getattr(provider, 'timeout', 15)), max(.01,deadline-time.monotonic()))
         if time.monotonic() >= deadline:
-            return provider_name, [], {'provider':provider_name, 'type':'deadline_exceeded', 'retryable':False}
+            return provider_name, [], {'provider':provider_name, 'type':'deadline_exceeded', 'execution_state':'not_sent', 'retryable':False}
         with sending_provider(provider_name, deadline):
             if provider_name not in {'ddgs', 'anysearch', 'brave', 'exa', 'tavily'}:
                 request.options.setdefault('_sent_providers', []).append(provider_name)
@@ -238,10 +239,10 @@ def _search_provider(request: WebSearchRequest, provider: BaseSearchProvider) ->
         policy.record_degradation(
             "search_provider",
             breaker_key,
-            str(exc),
+            type(exc).__name__,
             {"provider": provider_name, "query": request.query, "limit": request.limit},
         )
-        return provider_name, [], {"provider": provider_name, "type": "unknown", "message": str(exc), "elapsed_ms": round((time.perf_counter() - started) * 1000, 3)}
+        return provider_name, [], {"provider": provider_name, "type": "unknown", "message": type(exc).__name__, "elapsed_ms": round((time.perf_counter() - started) * 1000, 3)}
     if items:
         return provider_name, items, None
     expected_empty = bool(provider_state.get("degraded_ok"))
@@ -270,6 +271,10 @@ def _run_wave(
     provider_status_rows: Dict[str, Dict[str, object]] | None = None,
     profiles: Dict[str, object] | None = None,
 ) -> tuple[Dict[str, List[SearchProviderResult]], List[dict], List[str], dict]:
+    # Bound the entire wave (queue, lock and transport), not just each HTTP read.
+    if request.provider in ('auto', ''):
+        request = replace(request, options={**request.options, '_deadline': min(
+            float(request.options.get('_deadline', float('inf'))), time.monotonic() + 5.0)})
     results: Dict[str, List[SearchProviderResult]] = {}
     errors: List[dict] = []
     attempted: List[str] = []
@@ -287,7 +292,7 @@ def _run_wave(
             from runtime.execution_context import check_execution
             check_execution()
             if time.monotonic() >= float(request.options.get('_deadline') or float('inf')):
-                errors.append({'provider':name,'type':'deadline_exceeded','retryable':False})
+                errors.append({'provider':name,'type':'deadline_exceeded','execution_state':'not_sent','retryable':False})
                 break
             provider = providers.get(name)
             attempted.append(name)
@@ -308,7 +313,8 @@ def _run_wave(
                                    'retryable':False, 'late_results':'retained_in_research_candidates_if_task_bound_and_not_cancelled',
                                    'message':'No new send; running request may still finish within its network timeout.'})
                 break
-            done, pending = wait(pending, timeout=.1, return_when=FIRST_COMPLETED)
+            remaining = float(request.options.get('_deadline') or float('inf')) - time.monotonic()
+            done, pending = wait(pending, timeout=max(0, min(.1, remaining)), return_when=FIRST_COMPLETED)
             if not done:
                 continue
             for future in done:
@@ -317,7 +323,18 @@ def _run_wave(
         for future in futures:
             future.cancel()
         executor.shutdown(wait=False, cancel_futures=True)
-    return results, errors, attempted, concurrency
+    skipped = _not_sent(errors)
+    return results, errors, [name for name in attempted if name not in skipped], concurrency
+
+
+def _not_sent(errors):
+    preflight = {'disabled_or_unauthorized', 'unsupported_constraint', 'unknown_provider',
+                 'not_configured', 'component_missing', 'quota_exhausted', 'circuit_open',
+                 'challenge_cooldown', 'provider_busy', 'invalid_backend', 'disabled', 'missing_key'}
+    for error in errors:
+        if error.get('type') in preflight:
+            error.setdefault('execution_state', 'not_sent')
+    return {e['provider'] for e in errors if e.get('execution_state') == 'not_sent' and e.get('provider')}
 
 
 def _observed_search_provider(request, provider):
@@ -369,6 +386,35 @@ def _consume_future(future, request, results, errors):
 
 def _empty_response(request: WebSearchRequest, attempted: List[str], errors: List[dict], metadata: Dict[str, object]) -> WebSearchResponse:
     expected_degraded = bool(errors) and all(bool(error.get("expected_degraded")) for error in errors)
+    challenge = next((row for row in errors if row.get('provider') == 'ddgs'
+                      and row.get('type') in ('upstream_challenge', 'challenge_cooldown')), None)
+    guidance = {}
+    routes = request.options.get('_proxy_routes', {})
+    failed_routes = {}
+    for error in errors:
+        name = error.get('provider')
+        if name in routes and error.get('type') in {'transport_error', 'timeout_unknown_outcome', 'deadline_exceeded'}:
+            failed_routes.setdefault(routes[name], set()).add(name)
+    if any(len(names) > 1 for names in failed_routes.values()):
+        guidance = {'message': '多个来源经同一代理连接失败或超时。请检查当前网络和代理出口，暂不能判定来源故障。',
+                    'shared_route_failure': True}
+    if errors and not attempted and not challenge:
+        reason = errors[0].get('type')
+        guidance = {'message': '该来源未启用或未授权，本次未发送查询。' if reason == 'disabled_or_unauthorized'
+                    else '本次没有发出查询，请核对来源配置和可用条件。',
+                    'blocked_source': {'provider': errors[0].get('provider'), 'reason': reason, 'sent': False},
+                    'next_action': '在配置中心检查来源，或使用其他已授权搜索工具。'}
+    elif not errors:
+        guidance = {'message': '当前没有可自动调用的搜索来源。请检查配置，或改用宿主搜索。'}
+    if challenge:
+        paused = challenge['type'] == 'challenge_cooldown'
+        guidance = {
+            'message': ('DuckDuckGo 仍在验证冷却期，本次未向它发送搜索。' if paused else
+                        'DuckDuckGo 要求人工验证，已暂停该来源。') + '没有取得候选，不能据此判断没有相关内容。',
+            'blocked_source': {'provider': 'ddgs', 'reason': challenge['type'],
+                               'retry_after': challenge.get('retry_after'), 'sent': not paused},
+            'next_action': '可改用宿主搜索或其他已授权来源；不要立即重试该来源。',
+        }
     get_degradation_policy().record_dead_letter(
         "search_provider",
         request.provider or "auto",
@@ -387,6 +433,7 @@ def _empty_response(request: WebSearchRequest, attempted: List[str], errors: Lis
             "message": "No configured search provider returned results",
             "details": errors,
             "expected_degraded": expected_degraded,
+            **guidance,
         },
         metadata={**metadata, "expected_degraded": expected_degraded},
     )
@@ -425,7 +472,6 @@ def _search_explicit(request: WebSearchRequest, providers: Dict[str, BaseSearchP
     errors: List[dict] = []
     plan = explicit_provider_plan(provider_name)
     if provider_name in {"github", "gh"}:
-        attempted.append(provider_name)
         errors.append({
             "provider": provider_name,
             "type": "deprecated_provider_alias",
@@ -435,13 +481,13 @@ def _search_explicit(request: WebSearchRequest, providers: Dict[str, BaseSearchP
         return _empty_response(request, attempted, errors, {"plan": plan.to_dict(), "errors": errors, "preferred_tool": "search_github_repositories"})
     provider = providers.get(provider_name)
     if provider is None:
-        attempted.append(provider_name)
         errors.append({"provider": provider_name, "type": "unknown_provider", "message": "Unknown provider. Read the available capability catalog and select a registered connection."})
         return _empty_response(request, attempted, errors, {"plan": plan.to_dict(), "errors": errors})
     name, items, error = _search_provider(request, provider)
-    attempted.append(name)
     if error:
         errors.append(error)
+    if name not in _not_sent(errors):
+        attempted.append(name)
     _record_provider_attempt_receipts(
         wave_index=0,
         attempted=attempted,
@@ -466,14 +512,23 @@ def _search_explicit(request: WebSearchRequest, providers: Dict[str, BaseSearchP
 
 def search_web(request: WebSearchRequest) -> WebSearchResponse:
     from runtime.search_configuration import configuration_scope
-    from .constraints import prepare_request
+    from .constraints import prepare_request, constraint_report
+    from .catalog import SEARCH_CATALOG
     with configuration_scope() as config:
         request = prepare_request(request)
         request = replace(request, options={**request.options,
-            '_deadline': time.monotonic()+min(120,max(1,float(request.options.get('timeout_s') or 30)))})
+            '_sent_providers': [], '_filtered_providers': [], '_proxy_routes': {},
+            '_deadline': time.monotonic()+min(120,max(1,float(request.options.get('timeout_s') or
+                (12 if request.provider in ('auto', '') else 30))))})
         response = _search_web(request)
         response.metadata['configuration_generation'] = config.generation
-        response.metadata['constraint_application'] = {name: __import__('search_providers.constraints', fromlist=['constraint_report']).constraint_report(request,name,sent=name in request.options.get('_sent_providers', []),filtered=name in request.options.get('_filtered_providers', [])) for name in response.attempted_providers}
+        skipped = [e['provider'] for e in response.metadata.get('errors', [])
+                   if e.get('provider') in SEARCH_CATALOG and e.get('execution_state') == 'not_sent']
+        response.metadata['skipped_providers'] = list(dict.fromkeys(skipped))
+        response.metadata['constraint_application'] = {
+            name: constraint_report(request, name, sent=name in request.options['_sent_providers'],
+                                    filtered=name in request.options['_filtered_providers'])
+            for name in dict.fromkeys([*response.attempted_providers, *skipped])}
         return response
 
 
@@ -541,7 +596,8 @@ def _search_web(request: WebSearchRequest) -> WebSearchResponse:
     # An old or ambiguous date alone must not trigger an additional metered provider.
     allow_supplement = any(t in {'unique_results_below_threshold', 'no_successful_free_or_quality_provider',
                                  'domain_diversity_low', 'freshness_required_missing'} for t in coverage.triggers)
-    if (allow_supplement and tavily_supplement_available(statuses) and "tavily" not in attempted
+    planned = {name for wave in plan.waves for name in wave}
+    if (allow_supplement and tavily_supplement_available(statuses) and "tavily" not in planned
             and time.monotonic() < request.options['_deadline']):
         wave_items, wave_errors, wave_attempted, concurrency = _run_wave(
             request,

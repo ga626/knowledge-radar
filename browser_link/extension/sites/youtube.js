@@ -14,7 +14,7 @@
     login: /登录|sign in/i.test(clean(document.body?.innerText).slice(0, 600)) && !!document.querySelector('tp-yt-paper-dialog,[role="dialog"]'),
     authenticated_ui: !!document.querySelector('ytd-masthead #avatar-btn,yt-img-shadow#avatar')});
   const transcriptButton = () => [...document.querySelectorAll('button,[role="button"],ytd-menu-service-item-renderer')]
-    .find(e => visible(e) && /^(Show transcript|显示文字记录|显示转录|显示转录文稿|Transcript)$/i.test(clean(e.innerText || e.getAttribute('aria-label'))));
+    .find(e => visible(e) && /^(Show transcript|显示文字记录|显示转录|显示转录文稿|显示转写文稿|顯示文字稿|Transcript)$/i.test(clean(e.innerText || e.getAttribute('aria-label'))));
   async function transcript(payload, signal, progress) {
     signal.throwIfAborted();
     const current = target(location.href), wanted = target(payload.url);

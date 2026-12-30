@@ -289,6 +289,13 @@ def test_freezer_rejects_stale_wheelhouse_without_rewriting_manifest(tmp_path):
         wheel.writestr('fixture-2.0.dist-info/METADATA', 'Name: fixture\nVersion: 2.0\n')
     digest = hashlib.sha256(correct.read_bytes()).hexdigest()
     (tmp_path/'config/runtime-win-py312.lock').write_text('fixture==2.0 --hash=sha256:'+digest+'\n', encoding='utf-8')
+    notice = tmp_path / 'THIRD_PARTY_NOTICES.md'
+    tail = '## Source credit\nKeep this.\n\n## Second source\nKeep that.\n'
+    notice.write_text('# Old inventory\n## 按需安装的本地处理组件\nOld text.\n\n' + tail, encoding='utf-8')
     freezer.freeze(tmp_path, wheels)
+    generated = notice.read_text(encoding='utf-8')
+    assert generated.endswith(tail) and 'Old text.' not in generated
+    freezer.freeze(tmp_path, wheels)
+    assert notice.read_text(encoding='utf-8') == generated
     frozen = json.loads(manifest.read_text(encoding='utf-8'))
     assert [row['file'] for row in frozen['wheels']] == [correct.name]

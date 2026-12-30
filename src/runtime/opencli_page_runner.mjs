@@ -110,7 +110,11 @@ try {
       windowControl=await officialWindowController(load,page,request.pythonExecutable,
         {initialBackground:!['login','attention'].includes(request.operation)});
       attention=attentionController(page,windowControl);
-      const captureEnabled = request.capturePattern ? await page.startNetworkCapture(request.capturePattern) : false;
+      let captureEnabled = false;
+      if (request.capturePattern) {
+        try { captureEnabled = await page.startNetworkCapture(request.capturePattern); }
+        catch (error) { if (request.session !== 'kr:boss') throw error; }
+      }
       if (request.url) {
         await navigate(request.url);
         // 上游无网络旁听时会在navigate中detach，导致导航前的布局覆盖丢失。
@@ -149,11 +153,17 @@ try {
       }
       // 仅旁听页面自己产生的响应；不重发接口、不导出请求头或Cookie。
       if (captureEnabled && request.networkExpression && !state.risk && !state.login) {
-        const rows = await page.readNetworkCapture({retainIncomplete:false});
-        const safe = rows.filter(r => String(r.url || '').includes(request.capturePattern))
-          .slice(-10).map(r => ({url:r.url,status:r.status,responsePreview:r.responsePreview,
-            responseBodyTruncated:r.responseBodyTruncated}));
-        state = {...state,...await page.evaluate(`(${request.networkExpression})(${JSON.stringify(safe)})`)};
+        try {
+          const rows = await page.readNetworkCapture({retainIncomplete:false});
+          const safe = rows.filter(r => String(r.url || '').includes(request.capturePattern))
+            .slice(-10).map(r => ({url:r.url,status:r.responseStatus ?? r.status,responsePreview:r.responsePreview,
+              responseBodyTruncated:r.responseBodyTruncated}));
+          const args = request.session === 'kr:boss' ? [safe,state] : [safe];
+          state = {...state,...await page.evaluate(`(${request.networkExpression})(...${JSON.stringify(args)})`)};
+        } catch (error) {
+          if (request.session !== 'kr:boss') throw error;
+          state.list_observation = 'preview_unavailable';
+        }
       }
       if (request.operation === 'login' && !state.risk && !state.authenticated_ui && request.loginExpression) {
         await page.evaluate(request.loginExpression);

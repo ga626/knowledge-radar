@@ -22,7 +22,7 @@
 | cryptography | 48.0.0 | Apache-2.0 OR BSD-3-Clause | 3 |
 | cssselect | 1.4.0 | BSD-3-Clause | 2 |
 | dateparser | 1.4.0 | BSD | 2 |
-| ddgs | 9.16.1 | MIT | 1 |
+| ddgs | 9.16.3 | MIT | 1 |
 | defusedxml | 0.7.1 | PSFL | 1 |
 | greenlet | 3.5.1 | MIT AND PSF-2.0 | 2 |
 | h11 | 0.16.0 | MIT | 1 |

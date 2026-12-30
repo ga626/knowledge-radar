@@ -2,7 +2,7 @@
 
 由 scripts/generate_tool_manual.py 从同一生态声明和工具合同生成；禁止手改。
 目录仅帮助Agent选择来源；注册、启用、账号就绪和真实验收分开，来源数量不决定证据饱和。
-工具合同指纹：`9bfdb982dbde9a701d29ad1ac1db20bf67e224a8717b6121533dc77c6fc624f8`
+工具合同指纹：`58ffaf8af33addac27cd0b20b19ca281a41b8c0a7239b543c1f4ff8c8097c2d0`
 
 ## 微信公众号公开文章生态
 

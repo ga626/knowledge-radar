@@ -7,7 +7,7 @@ let ownershipReady=Promise.resolve(), persistWrite=Promise.resolve();
 const HOST='com.knowledgeradar.browser_link';
 const SITES=globalThis.KRSiteRoutes;
 const OPS=new Set(['search','detail','comments','transcript','login','attention','probe','auth_verify','release','release_login']);
-const BUILD_ID='link-session-20261229-1';
+const BUILD_ID='link-session-20261230-1';
 // Session-only, bounded diagnostics: no page text, query, account or credentials.
 let diagnosticEvents=[],diagnosticWrite=Promise.resolve();
 function record(p,stage,{code='',host=''}={}) {
@@ -130,7 +130,7 @@ async function release(platform,force=false,reason='idle_cleanup',requestOwnsLoc
 function finish(p,ok,data={},code='',notify=true) {
   if(pending.get(p.id)!==p)return;
   pending.delete(p.id);locks.delete(p.platform);clearTimeout(p.timer);clearTimeout(p.settleTimer);
-  if(!ok && p.tabId!=null)void chrome.tabs.sendMessage(p.tabId,{kind:'cancel',request_id:p.id},{frameId:0}).catch(()=>{});
+  if(!ok && p.tabId!=null && owned.get(p.platform)?.id===p.tabId)void chrome.tabs.sendMessage(p.tabId,{kind:'cancel',request_id:p.id},{frameId:0}).catch(()=>{});
   record(p,'request_finished',{code:code || data.failure_type || (ok?'ok':'operation_failed')});
   const item=owned.get(p.platform);if(item){
     item.lastUsed=Date.now();
@@ -188,9 +188,9 @@ async function connect(){
       contract_version:1,build_id:BUILD_ID,operations:[...OPS]});
   }catch(error){native=null;setStatus('disconnected',error.message);reconnect();}
 }
-// On a replacement login page, a redirect can race document_idle. Wait before
+// On a community SPA, redirects can race document_idle. Wait before
 // the first dispatch only; neither navigation nor a missing result retries it.
-function settleVerification(p) {
+function settleDocument(p) {
   clearTimeout(p.settleTimer);
   if(!p.documentReady || p.dispatched)return;
   p.settleTimer=setTimeout(async()=>{
@@ -202,7 +202,7 @@ function settleVerification(p) {
     if(!tab || tab.id!==p.tabId || owned.get(p.platform)!==item || !target(p.platform,tab.url))
       return finish(p,false,{},'work_tab_unavailable');
     if(tab.status!=='loading')await dispatch(p);
-  },500);
+  },1200);
 }
 async function dispatch(p) {
   if(pending.get(p.id)!==p || p.dispatched)return;
@@ -274,7 +274,7 @@ async function execute(message,port) {
     let passive=['probe','attention','auth_verify'].includes(p.operation);
     let tab=await tabFor(p,passive);
     if(!tab && pending.get(id)===p && p.operation==='auth_verify' && p.payload.allow_verification_page===true && platform==='maimai'){
-      passive=false;p.replacementVerify=true;
+      passive=false;p.settleBeforeDispatch=true;
       tab=await tabFor(p,false);
     }
     if(pending.get(id)!==p)return;
@@ -301,9 +301,12 @@ async function execute(message,port) {
     // Probe cannot create, navigate or refresh. Same-URL work reuses the loaded document.
     if(!passive && url && tab.url!==url){
       item.url=url;await persist();if(pending.get(id)!==p)return;
+      if(platform==='maimai' && p.operation==='search')p.settleBeforeDispatch=true;
       p.navigated=true;p.lastStage='navigation_requested';record(p,p.lastStage);await chrome.tabs.update(tab.id,{url});
     }
-    else await dispatch(p);
+    else if(platform==='maimai' && ['search','auth_verify'].includes(p.operation)){
+      p.settleBeforeDispatch=true;p.documentReady=true;settleDocument(p);
+    }else await dispatch(p);
   }catch(error){finish(p,false,{},error.message || 'native_command_failed');}
 }
 chrome.runtime.onMessage.addListener((message,sender,respond)=>{
@@ -337,7 +340,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
       }
       p.documentId=sender.documentId || p.documentId;
       p.lastStage='content_ready';record(p,p.lastStage);
-      if(p.replacementVerify && !p.dispatched){p.documentReady=true;settleVerification(p);continue;}
+      if(p.settleBeforeDispatch && !p.dispatched){p.documentReady=true;settleDocument(p);continue;}
       let expected=false;
       try{const actual=new URL(message.url),expectedUrl=new URL(p.target);expected=actual.pathname===expectedUrl.pathname && actual.search===expectedUrl.search;}catch{}
       // Redirects are observed by the site parser; never re-navigate to defeat a wall.
@@ -375,10 +378,22 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
     } else done();
   }
 });
-function relinquish(id){
+function youtubeVerification(url, original) {
+  try {
+    const page=new URL(url), watch=new URL(original);
+    if(page.origin!=='https://www.google.com' || !page.pathname.startsWith('/sorry/'))return false;
+    const dest=new URL(page.searchParams.get('continue'));
+    return dest.origin===watch.origin && dest.pathname===watch.pathname &&
+      !!watch.searchParams.get('v') && dest.searchParams.get('v')===watch.searchParams.get('v');
+  }catch{return false;}
+}
+function relinquish(id,redirect=''){
   for(const [site,item] of owned)if(item.id===id){
     owned.delete(site);void persist();
-    for(const p of [...pending.values()])if(p.tabId===id)finish(p,false,{},p.dispatched?'COMMAND_RESULT_UNKNOWN':'user_took_work_window');
+    for(const p of [...pending.values()])if(p.tabId===id){
+      const verify=p.platform==='youtube' && p.operation==='transcript' && youtubeVerification(redirect,p.payload.url);
+      finish(p,false,{},verify?'verification_required':p.dispatched?'COMMAND_RESULT_UNKNOWN':'user_took_work_window');
+    }
   }
 }
 chrome.tabs.onDetached?.addListener(relinquish);
@@ -390,15 +405,15 @@ chrome.tabs.onUpdated.addListener((id,change,tab)=>{
       const callback=site==='maimai' && (item.manual || item.autoAttention?.manual) &&
         target(site,change.url) && new URL(change.url).pathname==='/community/home/recommended' && !item.returned;
       if(callback){item.url=change.url;item.returned=true;void persist();}
-      else if(!locks.has(site) || !target(site,change.url))relinquish(id);
+      else if(!locks.has(site) || !target(site,change.url))relinquish(id,change.url);
     }
   }
   for(const p of pending.values())if(p.tabId===id && change.status){
     let host='';try{host=new URL(tab.url).hostname;}catch{}
     record(p,change.status==='complete'?'navigation_complete':'navigation_loading',{host});
-    if(p.replacementVerify && !p.dispatched){
-      if(change.status==='loading'){clearTimeout(p.settleTimer);p.settleTimer=null;continue;}
-      settleVerification(p);
+    if(p.settleBeforeDispatch && !p.dispatched){
+      if(change.status==='loading'){clearTimeout(p.settleTimer);p.settleTimer=null;p.documentReady=false;p.documentId=null;continue;}
+      settleDocument(p);
     }
     if(change.status==='loading' && p.dispatched){
       if(p.operation==='login' && owned.get(p.platform)?.returned)finish(p,true,{manual_wait:true});

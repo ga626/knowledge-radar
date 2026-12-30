@@ -25,21 +25,22 @@
       if (!visible(a)) continue;
       const href = new URL(a.getAttribute('href'), location.href);
       if (!/^\/job_detail\/[^/?]+\.html$/.test(href.pathname)) continue;
-      if (!['www.zhipin.com', 'zhipin.com'].includes(href.hostname) || seen.has(href.href)) continue;
-      seen.add(href.href);
+      if (!['www.zhipin.com', 'zhipin.com'].includes(href.hostname) || seen.has(href.pathname)) continue;
+      seen.add(href.pathname);
       const card = a.closest('.job-card-wrapper,.job-card-box,.job-primary,li') || a;
       const take = (selectors) => txt(card, selectors);
+      const salary = take(['.salary','.job-salary']);
       items.push({
         id: (href.pathname.match(/\/job_detail\/([^/.]+)/) || [])[1] || '',
         title: take(['.job-name','.job-title']) || (a.innerText || '').trim().split('\n')[0],
         url: href.href,
         company: take(['.company-name','.company-text a','.company-title','a[href*="/gongsi/"]','a[href*="/gongsir/"]','.boss-name .company-name']),
-        salary: take(['.salary','.job-salary']),
+        salary,
         city: take(['.job-area','.company-location']),
         experience: take(['.tag-list li:nth-child(1)','.job-limit .tag-list li']),
         education: take(['.tag-list li:nth-child(2)']),
         desc: (card.innerText || '').trim(),
-        salary_status: /[\uE000-\uF8FF]/u.test((card.innerText || '')) ? 'obfuscated_dom' : 'readable_dom',
+        salary_status: /[\uE000-\uF8FF]/u.test(salary) ? 'obfuscated_dom' : (salary ? 'readable_dom' : 'missing'),
         platform: 'BOSS直聘', content_type: 'recruitment_job_candidate'
       });
     }
@@ -70,8 +71,55 @@
       content_type: 'recruitment_job_detail', platform: 'BOSS直聘'
     };
   };
+// A late response, a recommendation or another city must never become a hit.
+// Keep only fields from rows joined to this query's rendered job IDs.
+const enrich = (rows, state) => {
+  if (!state?.items?.length || !state.query || state.url !== location.href) return {};
+  const params = new URL(state.url).searchParams;
+  const byId = new Map();
+  let observation = 'no_list_response';
+  for (const row of rows) {
+    try {
+      const url = new URL(row.url);
+      observation = 'nonmatching_list';
+      if (url.origin !== 'https://www.zhipin.com' || url.pathname !== '/wapi/zpgeek/search/joblist.json' ||
+          row.status !== 200 || (url.searchParams.has('query') && url.searchParams.get('query') !== state.query) ||
+          (params.has('city') && url.searchParams.has('city') && url.searchParams.get('city') !== params.get('city'))) continue;
+      observation = row.responseBodyTruncated?'truncated':'invalid_response';
+      if (row.responseBodyTruncated) continue;
+      const body = typeof row.responsePreview==='string'?JSON.parse(row.responsePreview):row.responsePreview;
+      if (body?.code !== 0 || !Array.isArray(body.zpData?.jobList)) continue;
+      observation = 'no_matching_id';
+      for (const job of body.zpData.jobList) if (job?.encryptJobId) byId.set(job.encryptJobId,job);
+    } catch { /* Invalid previews leave the visible result intact. */ }
+  }
+  let matched_jobs = 0;
+  const items = state.items.map(item => {
+    const job = byId.get(item.id);
+    if (!job) return item;
+    matched_jobs++;
+    const clean = value => typeof value === 'string' ? value.trim() : '';
+    const city = clean(job.cityName);
+    return {...item, title:item.title || clean(job.jobName), company:item.company || clean(job.brandName),
+      city:city || item.city, rendered_location:item.city, location_source:city?'job_list':'dom',
+      salary:item.salary || clean(job.salaryDesc), salary_source:item.salary?'dom':'job_list'};
+  });
+  return {items, matched_jobs, list_observation:matched_jobs?'joined':observation};
+};
 return {
- extract: async (operation) => operation === 'search' ? extractSearch() : operation === 'probe' || operation === 'auth_verify' ? pageState() : extractDetail(),
- ready: (d, op) => op === 'search' ? !!(d.items?.length || d.empty) : op === 'probe' || op === 'auth_verify' ? !!d.authenticated_ui : (d.content || '').length >= 40,
+ enrich,
+ extract: async operation => {
+   if (operation === 'search') return extractSearch();
+   if (operation === 'probe') return pageState();
+   if (operation !== 'auth_verify') return extractDetail();
+   let state = pageState();
+   for (let i=0; i<12 && !state.risk && !state.authenticated_ui; i++) {
+     if (state.login && i>=2) break;
+     await new Promise(resolve=>setTimeout(resolve,200));
+     state = pageState();
+   }
+   return {...state,auth_loading:!state.risk && !state.login && !state.authenticated_ui};
+ },
+ ready: (d, op) => op === 'search' ? !!(d.items?.length || d.empty) : op === 'probe' || op === 'auth_verify' ? !!d.authenticated_ui : !!(d.title && d.content && (d.company || d.content.length >= 40)),
 };
 })();

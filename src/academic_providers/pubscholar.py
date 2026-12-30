@@ -115,7 +115,10 @@ class PubScholarProvider(ChineseOpenAccessProvider):
             record_trace_child('collector_phase', metadata={'collector':'pubscholar', 'phase':'search_http',
                 'status':'failed', 'exception_type':type(exc).__name__,
                 'http_status':getattr(getattr(exc, 'response', None), 'status_code', None)})
+            from .chinese_open_access import OpenAccessResults, _fetch_diagnostic
             check_execution()
+            if getattr(getattr(exc,'response',None),'status_code',None) in {401,403,429}:
+                return OpenAccessResults([], [_fetch_diagnostic(exc)])
             try:
                 data = self._search_with_browser(query=query, limit=fetch_limit)
             except ExecutionStopped:

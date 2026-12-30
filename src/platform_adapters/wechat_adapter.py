@@ -16,7 +16,8 @@ class WechatAdapter:
         comments=False,
         media_extract=True,
         login_required=False,
-        strategies=["public_http", "explicit_opencli", "shared_media"],
+        depths=["discovery", "detail", "body", "media", "ocr", "transcript"],
+        strategies=["public_http", "bound_opencli_supplement", "shared_media"],
         notes="公开公众号文章、公共搜索/微信读书候选与公共媒体；验证停交人工，不承诺全历史；读者留言已暂停，显式请求返回暂停缺口。",
     )
     matches_url = staticmethod(wechat.matches_url)

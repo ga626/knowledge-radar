@@ -66,9 +66,9 @@ python scripts\product_install.py capability-apply --capability browser --confir
 
 ## 已选组件随更新保留
 
-KnowledgeRadar Browser Link（KR 浏览器连接器）是招聘浏览器通道的标配组件，知乎、BOSS、猎聘动态页、脉脉共用一个 Native Host；小红书使用 KR OpenCLI Bridge；V2EX 与可读公开页面继续走 HTTP。Host 源码随产品交付，安装器在用户级 HKCU 注册版本化可执行文件，更新先停止接收、等待已有任务结束，再切换注册；失败恢复注册和设置。仅回收 KR 的工作标签，不关闭日常 Chrome，不复制账号。
+KnowledgeRadar Browser Link（KR 浏览器连接器）服务知乎、猎聘动态页和脉脉等 Browser Link 合同；BOSS 当前代码使用 KR OpenCLI 通道；小红书使用 KR OpenCLI Bridge；V2EX 与可读公开页面继续走 HTTP。Host 源码随产品交付，安装器在用户级 HKCU 注册版本化可执行文件，更新先停止接收、等待已有任务结束，再切换注册；失败恢复注册和设置。仅回收 KR 的工作标签，不关闭日常 Chrome，不复制账号。
 
-个人 Chrome 使用开发者模式加载随包扩展，首次需本人确认，更新后在扩展管理页重新加载。安装器保持加载路径和 ID，校验内容清单；文件准备完成不等于扩展已连接，连接也不等于站点登录。未知注册通过明确 Host 交接计划处理。
+个人 Chrome 使用开发者模式加载随包扩展，首次需本人确认，更新后在扩展管理页重新加载。控制台按平台合同显示需要 Browser Link 还是 OpenCLI，不再让用户根据“招聘平台”名称猜测通道。安装器保持加载路径和 ID，校验内容清单；文件准备完成不等于扩展已连接，连接也不等于站点登录。未知注册通过明确 Host 交接计划处理。
 
 更新前已安装并登记的媒体下载器、转写运行时与 Playwright Chromium，会在新版本运行时中恢复后再切换安装身份。未选择的组件和模型不会自动下载；缓存与账号资料留在数据根。FFmpeg 统一按显式配置、数据根工具目录与系统安装解析。组件准备失败时保留已有 active。
 

@@ -1,6 +1,6 @@
 """MCP与CLI共用的文档/评论请求窗口；合法参数由schema生成说明。"""
 
-from typing import Literal
+from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
@@ -46,8 +46,31 @@ class MediaReadOptions(BaseModel):
         return value
 
 
+class BiliReplyPosition(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    root: str = Field(pattern=r'^[0-9]{1,24}$')
+    total: int = Field(ge=1, le=2147483647)
+    page: int = Field(ge=1, le=100000)
+    offset: int = Field(ge=0, le=19)
+    read: int = Field(ge=0, le=100)
+
+
+class BiliPosition(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    bvid: str = Field(max_length=32)
+    order: Literal['relevance','time']
+    prior_count: int = Field(ge=0)
+    next_root: int | None = Field(ge=0, le=2**63-1)
+    pending: list[BiliReplyPosition] = Field(max_length=100)
+    # A separate pinned thread may fill the last slot before any regular root.
+    pinned_ids: list[Annotated[str, Field(pattern=r'^[0-9]{1,24}$')]] = Field(default_factory=list, max_length=100)
+    page_ids: list[Annotated[str, Field(pattern=r'^[0-9]{1,24}$')]] = Field(default_factory=list, max_length=100)
+    page_size: int | None = Field(default=None, ge=1, le=20)
+
+
 class CommentReadOptions(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+    bilibili_continue: BiliPosition | None = Field(default=None, description='仅B站，原样传回同视频同排序的 comments_metadata.continuation。只返回下一窗口，按评论ID合并。')
     root_limit: int = Field(default=20, ge=1, le=100)
     reply_limit: int = Field(default=10, ge=0, le=100)
     total_limit: int = Field(default=100, ge=1, le=500)

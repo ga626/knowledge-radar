@@ -93,7 +93,13 @@ def execute(query, *, cache, record_evidence, limit=10, freshness="", account_hi
                     continue
                 key = wechat.article_identity(url) if resolved else "weread:"+str(item["candidate_ref"])
                 provider = item.get("source_provider") or ("web" if name == "web" else "weread_sosou")
+                title = str(item.get('title') or '').strip()
+                if not title or title.lower().startswith(('https://','http://')):
+                    item = {**item, 'title':'', 'title_status':'awaiting_article_body'}
                 if key in seen:
+                    if not seen[key].get('title') and item.get('title'):
+                        seen[key].update(title=item['title'], title_status='observed_in_other_source')
+                        seen[key]['relevance_status'] = relevance(seen[key],clean)
                     seen[key]["discovery_sources"] = list(dict.fromkeys([*seen[key]["discovery_sources"],provider]))
                     continue
                 seen[key] = {**item,"platform":"微信","source_type":"wechat_public_account_article",
@@ -120,6 +126,12 @@ def execute(query, *, cache, record_evidence, limit=10, freshness="", account_hi
                 "deadline_reached":time.monotonic()>=deadline,"deadline_policy":"cooperative_bounded_inflight_cleanup",
                 "continuations":{r["source"]:r["metadata"].get("continuation") for r in outcomes}}}
         if not all_items and incomplete:
-            result["error"] = {"type":"search_sources_failed","retryable":False,"sources":incomplete}
+            if len(incomplete) == 1 and incomplete[0]['status'] == 'waiting_for_user':
+                # Only the browser needs attention. Preserve the login/verification handoff.
+                error = incomplete[0]['error'] or {'type': 'needs_interaction'}
+                result.update(status='waiting_for_user', manual_action_required=True,
+                              error={**error, 'retryable': False, 'sources': incomplete})
+            else:
+                result["error"] = {"type":"search_sources_failed","retryable":False,"sources":incomplete}
     record_evidence("微信",clean,result)
     return result

@@ -6,7 +6,8 @@ class ZhihuAdapter(BorrowedSearchAdapter):
     platform = '知乎'
     collector_module = 'zhihu'
     capabilities = PlatformCapability(platform=platform, search=True, detail=True, comments=True,
-        media_extract=True, login_required=False, strategies=['browser_link_native', 'borrowed_daily_browser', 'staged_public_ocr'],
+        media_extract=True, login_required=False, depths=['discovery', 'detail', 'body', 'comments', 'media', 'ocr'],
+        strategies=['browser_link_native', 'borrowed_daily_browser', 'staged_public_ocr'],
         notes='读取获准可见内容；回答按ID，问题返回有界回答目录；评论保留可见回复关系；视频仅页面说明，不承诺转写。')
 
     def __init__(self, search_func=None): self._search_func = search_func or search_from_request

@@ -936,7 +936,11 @@ def _task_status_compact_from_summary(summary: Dict, stale: List[Dict]) -> Dict:
 
 _RESEARCH_MODE_VALUES = {"plan_only", "first_wave", "deep_route"}
 _RESEARCH_BUDGET_VALUES = {"fast", "balanced", "deep", "diagnostic"}
+from runtime.capability_routing import PUBLIC_INDEX, discovery_route
+
 _FIRST_WAVE_SAFE_ECOLOGIES = {
+    *PUBLIC_INDEX,
+    "bilibili_video_ecology",
     "generic_web_ecology",
     "academic_literature_ecology",
     "github_repository_ecology",
@@ -1086,6 +1090,9 @@ def _research_route_plan(
                 "purpose": "Find candidate evidence; upgrade strength only after detail extraction or cross-source validation.",
                 "status": "candidate",
                 "first_wave_allowed": ecology_id in _FIRST_WAVE_SAFE_ECOLOGIES,
+                **({'first_wave_tool': 'kr_web_search', 'scope': 'public_index_candidates_only',
+                    'domains': list(PUBLIC_INDEX[ecology_id]), 'browser': False}
+                   if ecology_id in PUBLIC_INDEX else {}),
             }
         )
         if ecology_id == "generic_web_ecology":
@@ -1161,6 +1168,8 @@ def _research_first_wave(plan: Dict, limit: int, research_task_id: str = "") -> 
                 index.query(research_task_id, {**family, "reason":"explicit_platform_action_required"}, status="skipped")
                 results.append({"source_ecology":ecology,"status":"skipped","reason":"explicit_platform_action_required","family_id":family["family_id"]})
                 continue
+            if ecology in PUBLIC_INDEX:
+                family['discovery_scope'] = 'public_index_candidates_only'
             # Scope is this wave only; never share an execution between projects or later requests.
             request_key = (ecology, family['query'], family.get('language'), limit)
             if request_key in submitted:
@@ -1172,6 +1181,8 @@ def _research_first_wave(plan: Dict, limit: int, research_task_id: str = "") -> 
             try:
                 task = service.submit("research_query", {"family":family,"limit":max(1,min(limit,8)),"research_task_id":research_task_id}, scope={"research_task_id":research_task_id})
                 entry = {"source_ecology":ecology,"status":task["status"],"family_id":family["family_id"],"task":compact_task_ref(task)}
+                if ecology in PUBLIC_INDEX:
+                    entry.update(scope='public_index_candidates_only', tool='kr_web_search')
                 results.append(entry)
                 submitted[request_key] = entry
             except Exception as exc:
@@ -1202,6 +1213,16 @@ def execute_research_query(payload):
             result = search_youtube(keyword=query,limit=limit,research_task_id=tid)
         elif ecology == "wechat_public_article_ecology":
             result = search_wechat_articles(query=query,limit=limit,research_task_id=tid)
+        elif ecology in PUBLIC_INDEX:
+            route = discovery_route(ecology, query)
+            result = kr_web_search(**route, limit=limit, provider='auto', research_task_id=tid,
+                                   language='' if family.get('language') == 'unknown' else family.get('language', ''))
+            result = {**result, 'discovery_scope': 'public_index_candidates_only',
+                      'platform_read': False, 'requested_ecology': ecology,
+                      'next_tools': ['search_xiaohongshu', 'get_content_detail'] if ecology.startswith('xiaohongshu')
+                                    else ['search_recruitment', 'get_content_detail']}
+        elif ecology == 'bilibili_video_ecology':
+            result = search_bilibili(keyword=query, page_size=limit, research_task_id=tid)
         elif ecology == "generic_web_ecology":
             result = kr_web_search(query=query,limit=limit,provider="auto",language='' if family.get('language') == 'unknown' else family.get('language', ''),research_task_id=tid)
         else:
@@ -1490,7 +1511,7 @@ def kr_web_search(
     query: Annotated[str, Field(description="开放 Web 搜索查询词。返回候选网页、新闻、博客、文档、项目主页等 URL 和摘要。")],
     limit: Annotated[int, Field(description="返回候选结果数量。", ge=1, le=20)] = 5,
     freshness: Annotated[Literal["", "day", "week", "month", "year"], Field(description="时间过滤范围。空字符串表示不限制时间。")] = "",
-    provider: Annotated[SearchProviderName, Field(description="搜索后端。auto 优先 AnySearch，按缺口使用已授权补源；DDGS 无需独立服务；codex_web_search/codex_builtin_web_search 仅在对应 host capability card 有已验证调用契约时可用；youtube/yt/github/gh 为兼容旧调用的别名。")] = "auto",
+    provider: Annotated[SearchProviderName, Field(description="搜索后端。auto 在已配置且允许时优先 AnySearch，否则先试 DDGS；可在配置中心调整优先级，按缺口使用已授权补源；DDGS 无需独立服务；codex_web_search/codex_builtin_web_search 仅在对应 host capability card 有已验证调用契约时可用；youtube/yt/github/gh 为兼容旧调用的别名。")] = "auto",
     include_raw_content: Annotated[bool, Field(description="是否请求后端返回原始正文。可能增加响应体积和耗时。")] = False,
     research_task_id: Annotated[str, Field(description="可选的 kr_research 任务 ID；提供后返回可供账本绑定的 research_receipt。")]= "",
     language: Annotated[str, Field(description='搜索语言提示；支持情况随回执返回。')] = '',
@@ -1798,6 +1819,7 @@ def search_xiaohongshu(
     """小红书笔记搜索。
 
     返回笔记标题、URL、作者、摘要、图文/视频类型和平台元数据。
+    这是站内搜索。只找公开候选时可用 kr_web_search 配合 include_domains=["xiaohongshu.com"]，无须浏览器。
     依赖可用登录态和平台页面状态；验证、冷却或反爬会导致降级、跳过或结果为空。
     """
     probe_mode = search_type in {"force", "probe", "force_probe"}
@@ -2265,6 +2287,14 @@ def get_capabilities(
     from runtime.agent_contracts import catalog
     if tool_name or summary:
         result = catalog(tool_name)
+        if not tool_name or tool_name in {'kr_research', 'get_content_detail'}:
+            from runtime.capability_routing import compact_routes
+            result['read_routes'] = compact_routes(registry)
+        from runtime.platform_diagnostics import operation_routes
+        routes = operation_routes(tool_name)
+        if routes:
+            result['platform_routes'] = routes
+            result['platform_routes_scope'] = 'declared_routes_not_live_probes'
         if tool_name in {'get_content_detail','process_local_evidence','control_task','search_bilibili','search_youtube','search_xiaohongshu'}:
             from runtime.cost_latency import acquisition_limits_catalog
             result['effective_acquisition_limits'] = acquisition_limits_catalog(xhs_max_limit=XHS_DEFAULT_SEARCH_LIMIT)
@@ -2273,6 +2303,9 @@ def get_capabilities(
         decision_log_path=DECISION_LOG_PATH,
         provider_status=provider_status,
     )
+    from runtime.platform_diagnostics import operation_routes
+    result["platform_routes"] = operation_routes()
+    result["platform_routes_scope"] = "declared_routes_not_live_probes"
     result["mcp_observability"] = mcp_observability_snapshot(
         transport=MCP_TRANSPORT,
         tool_names=ACTUAL_MCP_TOOLS,
@@ -2889,7 +2922,7 @@ def get_content_detail(
     academic_refresh: Annotated[bool, Field(description="学术全文显式要求重新核验来源；默认允许复用一天内同文献卡、同处理版本的固定证据，并说明未重新联网核验。")]=False,
     github: Annotated[GitHubReadOptions | None, Field(description="GitHub对象范围；普通URL可不填。主页默认目录概览，kind=readme读说明，file/tree配path；非默认分支URL用ref消歧。评论默认每流一页，按next_page续读。异步任务沿固定commit和已完成页恢复。")]=None,
     xhs: Annotated[XhsReadOptions | None, Field(description="小红书请求窗口：OCR默认全部内容图片，image_indexes可选原始零基索引；执行上限导致未完成时返回缺口。评论按根窗口和总条数预算读取。只要正文请显式关闭OCR和转写，不下载媒体。")]=None,
-    wechat: Annotated[WechatReadOptions | None, Field(description="微信读取窗口：默认HTTP；明确transport=opencli借用获准日常浏览器，不自动绕过验证。image_indexes为零基图片范围，include_attachments取公开PDF；增强在持久任务中执行。")]=None,
+    wechat: Annotated[WechatReadOptions | None, Field(description="微信读取窗口：默认先HTTP，仅正文结构缺失且已绑定时用浏览器补读；http禁用浏览器，opencli明确借用，不绕过验证。image_indexes为零基图片范围，include_attachments取公开PDF；增强在持久任务中执行。")]=None,
     document: DocumentReadOptions | None = None,
     comments: CommentReadOptions | None = None,
     task_limits: TaskLimitOptions | None = None,
@@ -2998,7 +3031,7 @@ def read_knowledge(request: ReadRequest) -> ReadResult:
 
 @application_tool( group="delivery")
 def manage_research_artifacts(request: ArtifactRequest) -> Dict:
-    """授权目标、交付固定报告及全部有效来源正文。新任务按动态项目/年/月/日/时间任务归档，最终报告命名总报告.md；未引用和反证同样保留，报告与来源完成分别回读。晚绑定补交历史固定版本；旧布局用plan_archive_layout检查归属/身份/哈希，再以同plan_id调用apply_archive_layout。历史固定证据用plan_evidence_import/apply_evidence_import保留原ID接入；已有报告用plan_adopt_archive/apply_adopt_archive核对后原地登记。选取只生成链接并复用正文；人改、移动或删除受保护，命名不调用模型。"""
+    """用 list_targets 和宿主稳定 project_id 只读检查项目默认归档目标；不授予权限、不列出其他项目。授权目标、交付固定报告及全部有效来源正文。新任务按动态项目/年/月/日/时间任务归档，最终报告命名总报告.md；未引用和反证同样保留，报告与来源完成分别回读。晚绑定补交历史固定版本；旧布局用plan_archive_layout检查归属/身份/哈希，再以同plan_id调用apply_archive_layout。历史固定证据用plan_evidence_import/apply_evidence_import保留原ID接入；已有报告用plan_adopt_archive/apply_adopt_archive核对后原地登记。选取只生成链接并复用正文；人改、移动或删除受保护，命名不调用模型。"""
     from runtime.knowledge_delivery import execute
     return execute(request)
 

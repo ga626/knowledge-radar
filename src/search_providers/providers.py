@@ -118,7 +118,7 @@ class TavilySearchProvider(BaseSearchProvider):
         return {
             "configured": bool(self.api_key),
             "available": bool(self.api_key),
-            "endpoint": self.endpoint,
+            "endpoint_configured": bool(self.endpoint),
         }
 
     def search(self, request: WebSearchRequest) -> List[SearchProviderResult]:
@@ -201,7 +201,7 @@ class BraveSearchProvider(BaseSearchProvider):
         return {
             "configured": configured,
             "available": configured,
-            "endpoint": self.endpoint,
+            "endpoint_configured": bool(self.endpoint),
             "status": "available" if configured else "not_configured_optional",
             "role": "optional_quality_provider",
             "degraded_ok": not configured,
@@ -273,7 +273,7 @@ class ExaSearchProvider(BaseSearchProvider):
         return {
             "configured": configured,
             "available": configured,
-            "endpoint": self.endpoint,
+            "endpoint_configured": bool(self.endpoint),
             "status": "available" if configured else "not_configured_optional",
             "role": "optional_quality_provider",
             "degraded_ok": not configured,
@@ -361,7 +361,7 @@ class AnySearchProvider(BaseSearchProvider):
         return {
             "configured": configured,
             "available": configured,
-            "endpoint": self.endpoint,
+            "endpoint_configured": bool(self.endpoint),
             "anonymous_access": not bool(self.api_key),
             "status": "configured_unverified" if configured else "not_configured_optional",
             "role": "preferred",
@@ -560,7 +560,12 @@ class DdgsSearchProvider(BaseSearchProvider):
         from runtime.degradation import get_degradation_policy
         if config_value('DDGS_BACKENDS', 'duckduckgo') != 'duckduckgo':
             return {}
-        state = get_degradation_policy().is_open(_DDG_BREAKER)
+        # Rendering the console should not initialize a database on a fresh install.
+        from pathlib import Path
+        policy = get_degradation_policy()
+        if not Path(policy.db_path).is_file():
+            return {}
+        state = policy.is_open(_DDG_BREAKER)
         if not state['open']:
             return {}
         return {'usable_for_routing': False, 'status': 'challenge_cooldown',
@@ -575,6 +580,9 @@ class DdgsSearchProvider(BaseSearchProvider):
         from runtime.execution_context import ExecutionStopped
         try:
             route = httpx_options(engine_type.search_url, adapter='ddgs')
+            if route.get('proxy'):
+                from runtime.tool_trace import privacy_fingerprint
+                request.options.setdefault('_proxy_routes', {})['ddgs'] = privacy_fingerprint(route['proxy'])
         except ValueError as exc:
             raise SearchProviderError(self.name, 'Proxy route unavailable; request not sent.',
                                       error_type='proxy_configuration_error') from exc

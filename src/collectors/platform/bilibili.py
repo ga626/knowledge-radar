@@ -65,7 +65,7 @@ def legacy_search_bilibili(keyword: str, page_size: int = 10, page: int = 1) -> 
         raise ValueError('invalid_bilibili_page')
     page_size = max(1, min(int(page_size), 30))
     log.info("search_bilibili: request received; page_size=%s", page_size)
-    trace = CollectionTrace("B站", ["http_api", "wbi_signature"])
+    trace = CollectionTrace("B站", ["http_api"])
     try:
         resp = _routed_get(
             "https://api.bilibili.com/x/web-interface/search/all/v2",
@@ -532,72 +532,146 @@ def collect_comments(bvid, *, options=None):
             'is_reply': bool(root), 'relationship_confidence': 'native_parent' if root else 'root',
             'images': [picture.get('img_src') for picture in content.get('pictures') or [] if picture.get('img_src')],
             'media_observation': 'content.pictures; unobserved_audio_video_not_asserted'})
+    resume = scope.get('bilibili_continue')
+    if resume and (resume['bvid'] != bvid or resume['order'] != scope['order']):
+        raise ValueError('bilibili_comment_cursor_target_mismatch')
+    cursor = resume['next_root'] if resume else 0
+    replies = list(resume['pending']) if resume else []
+    reply_coverage, reported, continuation = [], None, None
+    exhausted = cursor is None
+    pinned = set(resume['pinned_ids']) if resume else set()
+    page_ids = set(resume['page_ids']) if resume else set()
+    page_size = resume['page_size'] if resume else None
+    seen.update(pinned | page_ids)
+
+    def read_replies():
+        nonlocal reply_pages
+        # Keep pn/ps stable. A smaller final ps otherwise shifts the starting
+        # index backwards, duplicates earlier replies and loses unread ones.
+        while replies:
+            pos = replies[0]
+            root, total = pos['root'], pos['total']
+            target = min(total, scope['reply_limit'])
+            while pos['read'] < target:
+                if len(rows) >= scope['total_limit']:
+                    raise ValueError('comment_total_budget')
+                page = pos['page']
+                data = get('/x/v2/reply/reply', {'oid':aid,'type':1,'root':root,'pn':page,'ps':20})
+                reply_pages += 1
+                before = len(seen)
+                batch = data.get('replies') or []
+                for item in batch[pos['offset']:]:
+                    if pos['read'] >= target or len(rows) >= scope['total_limit']:
+                        break
+                    count = len(seen)
+                    add(item, root)
+                    pos['read'] += len(seen)-count
+                    pos['offset'] += 1
+                page_observations.append({'kind':'replies','root_comment_id':root,'page':page,
+                    'raw_count':len(batch),'new_ids':len(seen)-before})
+                if len(seen) == before:
+                    gaps.append({'reason':'reply_pagination_unconfirmed','root_comment_id':root})
+                    break
+                if pos['offset'] >= min(20,len(batch)):
+                    pos.update(page=page+1,offset=0)
+            reply_coverage.append({'root_comment_id':root,'observed_total':total,'returned':pos['read'],
+                'requested_window_complete':pos['read']>=target,'exhausted':pos['read']>=total})
+            replies.pop(0)
     try:
         info = get('/x/web-interface/view', {'bvid': bvid}, comment_page=False)
         aid = info['aid']
-        while roots < scope['root_limit'] and len(rows) < scope['total_limit']:
+        reported = (info.get('stat') or {}).get('reply')
+        read_replies()
+        while not exhausted and roots < scope['root_limit'] and len(rows) < scope['total_limit']:
+            if replies and scope['reply_limit'] and pages >= (scope['max_pages']+1)//2:
+                read_replies()  # Spend remaining pages on roots if all replies fit.
+                if len(rows) >= scope['total_limit']:
+                    break
+            size = page_size or min(20, scope['root_limit']-roots, scope['total_limit']-len(rows))
             data = get('/x/v2/reply/main', {'oid': aid, 'type': 1, 'mode': 3 if scope['order']=='relevance' else 2,
-                'next': cursor, 'ps': min(20, scope['root_limit']-roots, scope['total_limit']-len(rows))})
+                'next': cursor, 'ps': size})
             root_pages += 1
             previous = len(seen)
-            for item in data.get('replies') or []:
-                if roots >= scope['root_limit'] or len(rows) >= scope['total_limit']:
-                    break
+            # Pinned threads live outside the regular page size. Keep the same
+            # page cursor and size if the budget runs out mid-page.
+            pins = data.get('top_replies') or []
+            batch = data.get('replies') or []
+            if not isinstance(pins, list) or not isinstance(batch, list):
+                raise ValueError('invalid_root_page')
+            was_partial = bool(page_ids or page_size)
+            interrupted = False
+            for index, item in enumerate(pins + batch):
                 identifier = str(item.get('rpid_str') or item['rpid'])
-                if identifier not in seen:
-                    add(item); roots += 1
-                    if item.get('rcount'):
-                        replies.append((identifier, int(item['rcount'])))
+                is_pin = index < len(pins)
+                if identifier in seen:
+                    if is_pin:
+                        pinned.add(identifier)
+                    continue
+                if roots >= scope['root_limit'] or len(rows) >= scope['total_limit']:
+                    interrupted = True
+                    break
+                add(item)
+                roots += 1
+                rows[-1]['is_pinned'] = is_pin
+                if is_pin:
+                    pinned.add(identifier)
+                else:
+                    page_ids.add(identifier)
+                if int(item.get('rcount') or 0)>0:
+                    replies.append(dict(root=identifier,total=int(item['rcount']),read=0,page=1,offset=0))
             state = data.get('cursor') or {}
-            exhausted = state.get('is_end') is True
+            exhausted = state.get('is_end') is True and not interrupted
             next_cursor = state.get('next')
             page_observations.append({'kind':'roots','request_cursor':cursor,'next_cursor':next_cursor,
-                'raw_count':len(data.get('replies') or []),'new_ids':len(seen)-previous,
-                'returned_roots':roots,'source_end_observed':exhausted})
-            if roots >= scope['root_limit']:
-                cursor = next_cursor
+                'raw_count':len(batch),'raw_pinned_count':len(pins),'new_ids':len(seen)-previous,
+                'returned_roots':roots,'source_end_observed':exhausted,'page_partial':interrupted})
+            if interrupted:
+                page_size = size
                 break
+            page_ids.clear()
+            page_size = None
             if exhausted:
+                cursor = None
                 break
-            if next_cursor is None or next_cursor == cursor or previous == len(seen):
-                gaps.append({'reason': 'root_pagination_unconfirmed', 'boundary':
-                    'missing_next_cursor' if next_cursor is None else 'cursor_not_advanced' if next_cursor==cursor else 'no_new_ids'}); break
-            cursor = next_cursor
-        reply_coverage = []
-        for root, total in replies:
-            got, page = 0, 1
-            while got < min(total, scope['reply_limit']) and len(rows) < scope['total_limit']:
-                data = get('/x/v2/reply/reply', {'oid':aid,'type':1,'root':root,'pn':page,
-                    'ps':min(20,scope['reply_limit']-got,scope['total_limit']-len(rows))})
-                reply_pages += 1
-                before = len(seen)
-                for item in data.get('replies') or []:
-                    if got + len(seen)-before >= min(total,scope['reply_limit']) or len(rows)>=scope['total_limit']:
-                        break
-                    add(item, root)
-                got += len(seen)-before; page += 1
-                page_observations.append({'kind':'replies','root_comment_id':root,'page':page-1,
-                    'raw_count':len(data.get('replies') or []),'new_ids':len(seen)-before})
-                if len(seen) == before:
-                    break
-            reply_coverage.append({'root_comment_id':root,'observed_total':total,'returned':got,
-                'requested_window_complete':got>=min(total,scope['reply_limit']),'exhausted':got>=total})
+            if next_cursor is None or next_cursor == cursor or (previous == len(seen) and not was_partial and not (batch and all(
+                    str(r.get('rpid_str') or r.get('rpid')) in pinned for r in batch))):
+                if roots < scope['root_limit']:
+                    gaps.append({'reason': 'root_pagination_unconfirmed', 'boundary':
+                        'missing_next_cursor' if next_cursor is None else 'cursor_not_advanced' if next_cursor==cursor else 'no_new_ids'})
+                cursor = None
+                break
+            cursor = int(next_cursor)
+        read_replies()
+        if not exhausted and roots < scope['root_limit'] and not gaps:
+            gaps.append({'reason':'comment_total_budget' if len(rows)>=scope['total_limit'] else
+                         'comment_page_budget' if pages>=scope['max_pages'] else 'reply_pages_reserved'})
         satisfied = not gaps and (roots >= scope['root_limit'] or exhausted) and all(r['requested_window_complete'] for r in reply_coverage)
-        source_done = exhausted and all(r['exhausted'] for r in reply_coverage)
+        source_done = exhausted and not gaps and all(r['exhausted'] for r in reply_coverage)
     except ExecutionStopped:
         raise
     except Exception as exc:
         gaps.append({'reason':str(exc) if isinstance(exc,ValueError) else type(exc).__name__, 'automatic_retry':False})
         satisfied, source_done = False, False
-        reply_coverage = locals().get('reply_coverage', [])
+    if (cursor is not None or replies) and all(g['reason'] in {
+            'comment_page_budget','comment_total_budget','reply_pages_reserved'} for g in gaps):
+        continuation = dict(bvid=bvid,order=scope['order'],next_root=cursor,pending=replies,
+                            pinned_ids=sorted(pinned),page_ids=sorted(page_ids),page_size=page_size)
+    cumulative = (resume['prior_count'] if resume else 0) + len(rows)
+    if continuation:
+        continuation['prior_count'] = cumulative
+    discrepancy = isinstance(reported,int) and source_done and reported != cumulative
+    if resume or discrepancy:
+        source_done = False  # A continuation alone cannot prove whole-video coverage.
     return {'comments':rows,'comments_complete':satisfied,'comments_exhausted':source_done,
         'comments_empty_confirmed':source_done and not rows,
         'comments_coverage':'observed_zero_comments' if source_done and not rows else 'bounded_api_window',
         'comments_metadata':{'pages':pages,'metadata_requests':metadata_requests,
             'requests':pages+metadata_requests,'actual_order':scope['order'],
-            'returned_roots':roots,'reply_coverage':reply_coverage,'gaps':gaps,
+            'returned_roots':roots,'pinned_roots':sum(bool(r.get('is_pinned')) for r in rows),'reply_coverage':reply_coverage,'gaps':gaps,
             'root_pages':root_pages,'reply_pages':reply_pages,'page_budget':scope['max_pages'],
             'page_observations':page_observations,
+            'platform_reported_count':reported,'window_sum_before_cross_window_dedup':cumulative,'count_discrepancy':discrepancy,
+            'continuation':continuation,'continued_window':bool(resume),'window_end_observed':exhausted and not replies,
             'next_root_cursor':cursor,'stop_reason':gaps[0]['reason'] if gaps else 'source_exhausted' if source_done else 'requested_window'}}
 
 

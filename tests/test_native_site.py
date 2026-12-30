@@ -137,3 +137,43 @@ def test_relinquished_login_page_is_not_a_closed_page(tmp_path, monkeypatch):
     assert site.complete_login()['status'] == 'ok'
     assert site.state()['cleanup_intent']['status'] == 'completed'
     assert site.cancel_login()['work_page_closed'] is False
+
+
+def test_maimai_separates_new_reads_only_after_terminal_receipt(tmp_path, monkeypatch):
+    from runtime.native_site import NativeSite
+    from runtime.state_file import write_state
+    site = NativeSite('maimai', '脉脉', '', '', bool)
+    path = tmp_path/'interaction.json'
+    monkeypatch.setattr(site, 'state_path', lambda: path)
+    calls = []
+    class Bridge:
+        status = 'pending'
+        def request(self, op, payload, **kwargs):
+            calls.append(payload['request_id'])
+            return {'ok':True}
+        def receipt(self, key):
+            return {'status':self.status, 'request_id':key, 'generation':'g',
+                    'result':{'ok':False, 'code':'COMMAND_RESULT_UNKNOWN', 'request_id':key}}
+    bridge = Bridge()
+    monkeypatch.setattr(site, 'bridge', lambda: bridge)
+    old = dict(operation_id='old', operation='auth_verify', unknown_outcome=True,
+               expires_at=1, recovery_attempted=True, cleanup_intent={'status':'completed'},
+               operation_generation='g', reason='COMMAND_RESULT_UNKNOWN', retry_at=1)
+    write_state(path, old)
+    assert not site.invoke('search', keyword='fresh')['ok'] and not calls
+    bridge.status = 'recorded'
+    assert not site.invoke('submit')['ok'] and not calls
+    write_state(path, {**old, 'operation_generation':'other'})
+    assert not site.invoke('detail')['ok'] and not calls
+    write_state(path, old)
+    assert site.invoke('search', keyword='fresh')['ok'] and len(calls)==1 and 'old' not in calls
+    assert site.reconcile_outcome(operation_id='old')['automatic_replay'] is False
+    assert not site.invoke('submit')['ok'] and len(calls)==1
+    bridge.status = 'unknown'
+    assert site.invoke('detail')['ok'] and len(calls)==2
+    assert site.reconcile_outcome(operation_id='old', resolution='accept_result')['status']=='conflict'
+    assert site.reconcile_outcome(operation_id='old', resolution='abandon')['status']=='resolved'
+    assert site.reconcile_outcome(operation_id='old')['resolution']=='abandon'
+    assert not site.state()['isolated_reads'] and len(calls)==2
+    write_state(path, {**old, 'operation':'post'})
+    assert not site.invoke('search')['ok'] and len(calls)==2

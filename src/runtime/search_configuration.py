@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 import os
@@ -17,7 +17,8 @@ _PROVIDER = ContextVar('kr_sending_search_provider', default='')
 _DEADLINE = ContextVar('kr_search_deadline', default=float('inf'))
 CONFIG_KEYS = {row['key'] for row in SEARCH_CATALOG.values() if row['key']} | {
     'KR_WEB_SEARCH_PROVIDERS', 'KR_SEARCH_POLICY', 'DDGS_BACKENDS', 'DDGS_REGION',
-    'ANYSEARCH_SEARCH_ENDPOINT', 'TAVILY_SEARCH_ENDPOINT', 'BRAVE_SEARCH_ENDPOINT', 'EXA_SEARCH_ENDPOINT'}
+    'ANYSEARCH_SEARCH_ENDPOINT', 'TAVILY_SEARCH_ENDPOINT', 'BRAVE_SEARCH_ENDPOINT', 'EXA_SEARCH_ENDPOINT',
+    'KR_WEB_SEARCH_MODE'}
 
 
 def config_path():
@@ -38,8 +39,13 @@ def read_env(path):
 @dataclass(frozen=True)
 class SearchConfiguration:
     generation: str
-    values: dict
-    policy: dict
+    values: dict = field(repr=False)
+    policy: dict = field(repr=False)
+
+    @property
+    def web_search_mode(self):
+        raw = self.values.get('KR_WEB_SEARCH_MODE', '').strip().lower()
+        return raw if raw in {'keyless_first', 'configured_first'} else 'auto'
 
     def allowed(self, name):
         if name == 'searxng' or name.startswith('searxng:'):
