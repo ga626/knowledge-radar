@@ -1,8 +1,8 @@
 {
   "schema": "knowledgeradar-runtime-artifacts/v1",
   "target": "win_amd64-cpython-3.12",
-  "lock_sha256": "36baf83b1a961f013725166151cf9fd2aad7042cb3b9700587194243a74c15dc",
-  "pyproject_sha256": "512eff30182425708db7559b20dcb69c7834d42d890f2057bb741681e9702217",
+  "lock_sha256": "cdb0e340e2ff9eadc8c39697cf3e44dbbc91a23be495cee81f74a15ce80e7b90",
+  "pyproject_sha256": "8fd54b794a0acb2769cb8a6803e8e66ebab72a66aa8fa9077375ff69a9a17305",
   "wheels": [
     {
       "file": "aiofiles-23.2.1-py3-none-any.whl",
@@ -300,16 +300,16 @@
       ]
     },
     {
-      "file": "ddgs-9.16.1-py3-none-any.whl",
-      "sha256": "9ac0b3c19d865a9bfbf7bc7cc8090bd43d1e7adfb083a017bbece360a22e21b6",
-      "size": 47695,
+      "file": "ddgs-9.16.3-py3-none-any.whl",
+      "sha256": "b3dba38c508da982f90e2a071a7bac3287e5fd703e70a5c87a45d6081b3e5912",
+      "size": 47942,
       "name": "ddgs",
-      "version": "9.16.1",
+      "version": "9.16.3",
       "license_expression": "MIT",
       "license_metadata": "",
       "license_files": [
         {
-          "path": "ddgs-9.16.1.dist-info/licenses/LICENSE.md",
+          "path": "ddgs-9.16.3.dist-info/licenses/LICENSE.md",
           "sha256": "767a763769d3c3dcd2b8947e4bdc57f04151f7ea4adbc0bf13e052c77e600427"
         }
       ]

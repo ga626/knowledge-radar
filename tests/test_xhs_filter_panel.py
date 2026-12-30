@@ -163,3 +163,28 @@ await assert.rejects(()=>evaluateSearchNavigation(evaluate,async()=>{},expressio
     result = silent_subprocess_run([node, '--input-type=module'], input=script,
         capture_output=True, encoding='utf-8', timeout=10)
     assert result.returncode == 0, result.stderr
+
+
+def test_same_page_card_recovery_requires_exact_query_visible_signed_and_proven_type():
+    from runtime.process import silent_subprocess_run
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('node required')
+    module=(Path(__file__).parents[1]/'src/runtime/xhs_search_filters.mjs').as_uri()
+    source="import {visibleSearchCards} from '"+module+"';"+r"""
+    const location = new URL('https://www.xiaohongshu.com/search_result?keyword=AI');
+    const card = (n,type,w=100,signed=true) => {
+      const id=String(n).padStart(24,'0');
+      const href=location.origin+'/search_result/'+id+(signed?'?xsec_token=test':'');
+      const getBoundingClientRect=()=>({width:w,height:w});
+      const root={getBoundingClientRect,querySelector:s=>s.includes('.title')?{innerText:'Test'+n}:null,
+        getAttribute:()=>type, classList:{contains:()=>false}};
+      return {href,getBoundingClientRect,closest:()=>root};
+    };
+    const doc={querySelectorAll:()=>[card(1,'video'),card(1,'video'),card(2,'image'),card(3,''),card(4,'image',0),card(5,'image',100,false)]};
+    const typed=visibleSearchCards(doc,location,'AI','image',10,[{noteId:'3'.padStart(24,'0'),noteType:'normal'}]);
+    if(typed.length!==2 || typed[1].title!=='Test3')throw Error('type not bound to visible card');
+    console.log(JSON.stringify(['all','video','image','other'].map(t=>visibleSearchCards(doc,location,t==='other'?'old':'AI',t,10).map(r=>r.title))));
+    """
+    r=silent_subprocess_run([node,'--input-type=module','-e',source],capture_output=True,text=True,check=True)
+    assert json.loads(r.stdout)==[['Test1','Test2','Test3'],['Test1'],['Test2'],[]]

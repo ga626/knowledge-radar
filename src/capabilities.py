@@ -109,7 +109,7 @@ def validation_semantics_manifest(web_provider_status: Dict[str, Any], academic_
             "native_media_requires_provider_downloadable_url": "native_media is valid only when direct_media_probe.provider_downloadability.allow_native_media=true; provider-blocked URLs must use derived_text or sampled_media_with_text",
             "xiaohongshu_image_ocr_background": "Xiaohongshu OCR may exceed the sync window; scoped TaskStore fan-in plus get_task_status is the expected completion path",
             "semantic_scholar_without_key": "anonymous explicit calls may be rate limited; automatic supplement requires an API key and no cooldown",
-            "ddgs_keyless_baseline": "DDGS is the bundled keyless baseline for generic web discovery; upstream refusal remains an explicit gap while other authorized sources can continue",
+            "ddgs_keyless_supplement": "DDGS is a bundled optional keyless source for generic web discovery; upstream refusal remains an explicit gap while other authorized sources can continue",
         },
         "bilibili_multimodal_acceptance": {
             "native_video_url_provider_blocked": "EXPECTED_DEGRADED",

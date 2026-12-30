@@ -37,6 +37,13 @@ def identity(item, ecology=""):
 
 def query_outcome(result):
     """仅按适配器明确结果分类，技术失败永不解释为零命中。"""
+    status = result.get('status')
+    if status == 'waiting_for_user':
+        return status
+    if status == 'partial':
+        return 'partial'
+    if status in {'blocked', 'failed', 'error'} or result.get('failure_type'):
+        return 'failed'
     error = result.get("error")
     details = error.get("details", []) if isinstance(error,dict) else []
     if error:
@@ -543,7 +550,7 @@ class ResearchIndex:
                     if x.get('tool') != 'kr_research' and not (x.get('research_action') or {}).get('action_id') and not (x.get('research_action') or {}).get('exploration_id') and not any(a.get('receipt_id') == x['receipt_id'] for a in groups.get('action', []))
                     and not any(q.get('receipt_id') == x['receipt_id'] for q in queries)],
                 "unresolved_counterevidence": [l["record_id"] for l in [*links, *assessments] if l.get("relation") == "contradicts" or l.get('counterevidence_refs')],
-                "query_outcomes": {s: sum(q.get("status") == s for q in queries) for s in ("planned", "running", "ok", "partial", "failed", "skipped", "shared")},
+                "query_outcomes": {s: sum(q.get("status") == s for q in queries) for s in ("planned", "running", "ok", "partial", "waiting_for_user", "failed", "skipped", "shared")},
                 "zero_result_queries": sum(q.get("status") == "ok" and q.get("returned_count") == 0 for q in queries),
                 "origin_relations": relation_counts, "origin_independence": "not_inferred_from_domain_or_receipt_count",
                 "stop_decision": "agent_owned", "semantic_saturation": "not_computed"}

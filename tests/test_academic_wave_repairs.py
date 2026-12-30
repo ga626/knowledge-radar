@@ -97,8 +97,8 @@ def test_legacy_download_denial_cannot_be_lost_in_doi_merge():
 
 def test_ntur_prefers_record_handle_over_rest_resource(monkeypatch):
     from academic_providers.ntur import NturProvider
+    monkeypatch.setenv('KR_PROXY_MODE', 'off')  # Never route a MockTransport via a real proxy.
     client = httpx.Client
-    monkeypatch.setattr('runtime.proxy_config.get_httpx_proxy', lambda: None)
     def respond(req):
         item = {'name': 'Machine learning', 'uuid': 'example-uuid', 'metadata': {
             'dc.identifier.uri': [{'value': 'https://scholars.lib.ntu.edu.tw/handle/123456789/1'}]}}
@@ -114,8 +114,8 @@ def test_ntur_prefers_record_handle_over_rest_resource(monkeypatch):
 
 def test_ntur_missing_public_identifier_is_unparsed_not_fake_article(monkeypatch):
     from academic_providers.ntur import NturProvider
+    monkeypatch.setenv('KR_PROXY_MODE', 'off')  # Never route a MockTransport via a real proxy.
     client = httpx.Client
-    monkeypatch.setattr('runtime.proxy_config.get_httpx_proxy', lambda: None)
     row = {'_embedded': {'indexableObject': {'name': 'Machine learning', 'uuid': 'u1'}},
            '_links': {'indexableObject': {'href': 'https://scholars.lib.ntu.edu.tw/server/api/core/items/u1'}}}
     monkeypatch.setattr(httpx, 'Client', lambda **kw: client(transport=httpx.MockTransport(
@@ -143,8 +143,8 @@ def test_chinaxiv_identifier_link_does_not_consume_title_or_result_limit():
 def test_wanfang_payment_failure_is_not_login_failure_and_leaks_no_account(monkeypatch):
     monkeypatch.setenv('WFDATA_ENABLED', 'true')
     monkeypatch.setenv('WFDATA_APP_KEY', 'never-echo-this')
+    monkeypatch.setenv('KR_PROXY_MODE', 'off')  # Never route a MockTransport via a real proxy.
     client = httpx.Client
-    monkeypatch.setattr('runtime.proxy_config.get_httpx_proxy', lambda: None)
     payload = {'code': 'AUTH_PAYMENT_FAILED', 'app_key': 'never-echo-this', 'app_id': 'private',
                'billing': {'pending_amount': 0.01, 'billing_mode': 'postpaid'}}
     monkeypatch.setattr(httpx, 'Client', lambda **kw: client(transport=httpx.MockTransport(
@@ -174,6 +174,7 @@ def test_wanfang_protobuf_fields_and_exact_document_identity(monkeypatch):
 
 def test_crossref_doi_uses_identity_endpoint_and_validates_returned_doi(monkeypatch):
     seen = []
+    monkeypatch.setenv('KR_PROXY_MODE', 'off')  # Never route a MockTransport via a real proxy.
     client = httpx.Client
     def respond(req):
         seen.append(str(req.url))
@@ -507,3 +508,16 @@ def test_academic_empty_requires_explicit_response(monkeypatch, name, case):
     kinds=[d['type'] for d in getattr(rows,'diagnostics',[])]
     if case=='zero': assert not kinds or kinds==['no_match']
     else: assert kinds==['upstream_pending' if case=='pending' else 'search_response_unparsed']
+
+
+def test_pubscholar_access_denial_is_not_a_browser_timeout(monkeypatch):
+    from types import SimpleNamespace
+    import httpx
+    from academic_providers.pubscholar import PubScholarProvider
+    provider = object.__new__(PubScholarProvider)
+    def denied(**kwargs):
+        httpx.Response(403, request=httpx.Request('GET','https://example.org')).raise_for_status()
+    monkeypatch.setattr(provider,'_search_with_httpx',denied)
+    monkeypatch.setattr(provider,'_search_with_browser',lambda **kw:pytest.fail('do not retry a denial'))
+    result=provider.search(SimpleNamespace(query='论文',options={},limit=2))
+    assert result.diagnostics[0]['type']=='access_denied' and result.diagnostics[0]['http_status']==403

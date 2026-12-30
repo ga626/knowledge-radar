@@ -87,6 +87,7 @@ test('protocol mismatch remains terminal without reconnect or task replay',async
 });
 test('different sites share port and use bounded per-site tabs',async()=>{
  const s=await setup();s.command('a');s.command('b','maimai');s.command('c','liepin');await tick();
+ [...s.timers.values()].at(-1)();await tick();
  assert.equal(s.created.length,2);assert.equal(s.counts().connections,1);
  assert.equal(s.sent.find(m=>m.request_id==='c').code,'browser_busy');
  s.command('d');await tick();assert.equal(s.sent.find(m=>m.request_id==='d').code,'browser_busy');
@@ -455,6 +456,7 @@ test('maimai login callback remains verifiable without a persistent group',async
  const tab=s.tabsById.get(7);tab.url='https://maimai.cn/community/home/recommended';
  s.chrome.tabs.onUpdated.emit(7,{url:tab.url},tab);await tick();
  s.command('v','maimai','auth_verify',{url:tab.url});await tick();
+ [...s.timers.values()].at(-1)();await tick();
  assert.ok(s.content.some(m=>m.request_id==='v'));assert.equal(s.groups.size,0);assert.equal(s.created.length,1);
 });
 
@@ -497,4 +499,28 @@ test('maimai verification stops when a user takes the replacement window',async(
  assert.equal(s.sent.find(m=>m.type==='result').code,'user_took_work_window');
  assert.equal(s.content.some(m=>m.kind==='extract'),false);
  assert.equal(s.removed.length,0);assert.equal(s.timers.size,0);
+});
+
+
+test('YouTube verification redirect is not attributed to the user', async()=>{
+ const s=await setup();
+ const url='https://www.youtube.com/watch?v=abc12345678';
+ s.command('check','youtube','transcript',{url});await tick();
+ const redirect='https://www.google.com/sorry/index?continue='+encodeURIComponent(url);
+ s.chrome.tabs.onUpdated.emit(7,{url:redirect},{id:7,url:redirect});await tick();
+ assert.equal(s.sent.find(x=>x.type==='result'&&x.request_id==='check').code,'verification_required');
+ assert.deepEqual(s.removed,[]);
+});
+
+
+test('maimai search waits through an immediate document reload before the first API dispatch',async()=>{
+ const s=await setup(),url='https://maimai.cn/community/home/recommended';
+ s.command('new','maimai','search',{url,keyword:'杭州'});await tick();
+ const tab=s.tabsById.get(7), count=()=>s.content.filter(m=>m.kind==='extract').length;
+ assert.equal(count(),0);
+ s.chrome.tabs.onUpdated.emit(7,{status:'loading'},tab);
+ s.runtime.onMessage.emit({kind:'content-ready',url,platform:'maimai'},{id:'ext',frameId:0,documentId:'stable',tab},()=>{});
+ s.chrome.tabs.onUpdated.emit(7,{status:'complete'},tab);await tick();
+ [...s.timers.values()].at(-1)();await tick();
+ assert.equal(count(),1);assert.equal(s.content.at(-1).target.documentId,'stable');
 });

@@ -3023,7 +3023,7 @@ def read_knowledge(request: ReadRequest) -> ReadResult:
 
 @application_tool( group="delivery")
 def manage_research_artifacts(request: ArtifactRequest) -> Dict:
-    """授权目标、交付固定报告及全部有效来源正文。新任务按动态项目/年/月/日/时间任务归档，最终报告命名总报告.md；未引用和反证同样保留，报告与来源完成分别回读。晚绑定补交历史固定版本；旧布局用plan_archive_layout检查归属/身份/哈希，再以同plan_id调用apply_archive_layout。历史固定证据用plan_evidence_import/apply_evidence_import保留原ID接入；已有报告用plan_adopt_archive/apply_adopt_archive核对后原地登记。选取只生成链接并复用正文；人改、移动或删除受保护，命名不调用模型。"""
+    """用 list_targets 和宿主稳定 project_id 只读检查项目默认归档目标；不授予权限、不列出其他项目。授权目标、交付固定报告及全部有效来源正文。新任务按动态项目/年/月/日/时间任务归档，最终报告命名总报告.md；未引用和反证同样保留，报告与来源完成分别回读。晚绑定补交历史固定版本；旧布局用plan_archive_layout检查归属/身份/哈希，再以同plan_id调用apply_archive_layout。历史固定证据用plan_evidence_import/apply_evidence_import保留原ID接入；已有报告用plan_adopt_archive/apply_adopt_archive核对后原地登记。选取只生成链接并复用正文；人改、移动或删除受保护，命名不调用模型。"""
     from runtime.knowledge_delivery import execute
     return execute(request)
 

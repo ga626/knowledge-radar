@@ -199,4 +199,16 @@ def execute_detail_request(request: DetailRequest, *, failure_cache, handle, bin
             if typed_key != failure_cache_key:
                 failure_cache.set(typed_key, result)
     record_evidence(str(result.get("platform") or request.platform), request.url, result)
+    # Record coverage, never the URL, text, account or exception message.
+    from runtime.tool_trace import record_trace_child
+    coverage = result['content_coverage']
+    gaps = coverage.get('required_gaps') or []
+    reason = result.get('failure_type') or result.get('error_type')
+    if reason not in ('login_required','anti_bot_verification','rate_limited_or_ip_blocked',
+                      'browser_channel_not_connected','empty_detail','request_outcome_unknown'):
+        reason = next((x for x in gaps if x in ('comments','content','transcript','images','media')), 'partial')
+    satisfied = coverage.get('request_satisfied') is True and not result.get('error')
+    record_trace_child('read_outcome', tool_name='get_content_detail', metadata={
+        'platform': request.platform, 'outcome': 'acquired' if satisfied else reason,
+        'status': 'ok' if satisfied else 'degraded'})
     return result

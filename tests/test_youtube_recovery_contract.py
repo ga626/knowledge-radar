@@ -218,3 +218,15 @@ def test_browser_fallback_and_429_survive_media_read_and_evidence(monkeypatch):
         'content_id': 'abc12345678', 'transcript_metadata': meta})
     assert response.data['transcript_metadata'] == meta
     assert '429' in str(response.evidence)
+
+
+def test_verification_after_rate_limit_keeps_both_diagnostics(monkeypatch):
+    from collectors.platform import youtube
+    monkeypatch.setattr(youtube, 'fetch_youtube_transcript',lambda *a,**k: {
+        'status':'failed','failure_type':'rate_limited_or_ip_blocked','observed_http_status':429,'text':''})
+    monkeypatch.setattr('runtime.youtube_browser.fetch_browser_transcript',lambda *a,**k: {
+        'status':'unavailable','failure_type':'verification_required','text':''})
+    meta=youtube._resolve_youtube_transcript('abc12345678',include=True,language=None,browser_fallback=True)
+    assert meta['failure_type']=='verification_required' and not meta['automatic_retry']
+    assert meta['attempts'][0]['observed_http_status']==429
+    assert meta['notices'][-1]['user_action']=='manual_verification'

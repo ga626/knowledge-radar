@@ -788,3 +788,74 @@ def test_host_missing_payload_not_counted_as_empty(monkeypatch):
     with pytest.raises(SearchProviderError) as caught:
         provider.search(WebSearchRequest('docs'))
     assert caught.value.error_type=='upstream_parse_error'
+
+
+def test_search_repr_and_legacy_permissions_are_safe(monkeypatch):
+    from onboarding.configuration import public_snapshot
+    from search_providers.service import search_web
+    monkeypatch.setenv('KR_WEB_SEARCH_PROVIDERS','anysearch,tavily,searxng')
+    monkeypatch.setenv('ANYSEARCH_API_KEY','sentinel-private-key')
+    assert 'sentinel-private-key' not in repr(current_configuration().allowed)
+    snap = public_snapshot()
+    assert snap['retired_sources'] and snap['ddgs_state']=='legacy_excluded'
+    r = search_web(WebSearchRequest('example',provider='ddgs'))
+    assert not r.attempted_providers and r.error['blocked_source']['sent'] is False
+    apply_updates({'DDGS_BACKENDS':'yahoo'})
+    assert not current_configuration().allowed('ddgs')
+    assert public_snapshot()['ddgs_backend']=='yahoo'
+    with pytest.raises(ValueError):
+        apply_updates({'DDGS_BACKENDS':'auto'})
+
+
+def test_automatic_route_not_implied_by_manual_or_paused_library(monkeypatch):
+    from onboarding.configuration import public_snapshot
+    from search_providers.providers import DdgsSearchProvider
+    apply_updates({'BRAVE_SEARCH_API_KEY':'fixture'},provider_updates={'brave':{'enabled':True,'authorized':True}})
+    monkeypatch.setattr(DdgsSearchProvider,'cooldown_status',lambda: {'status':'challenge_cooldown','retry_after':'23'})
+    assert public_snapshot()['search_ready_sources']==[]
+    monkeypatch.setenv('ANYSEARCH_SEARCH_ENDPOINT','https://example.org/search')
+    assert public_snapshot()['search_ready_sources']==['anysearch']
+
+
+def test_auto_provider_budget_reserves_time_and_keeps_partial(monkeypatch):
+    from search_providers import service
+    seen=[]
+    def sample(self, request):
+        seen.append((self.timeout,request.options['_deadline']-time.monotonic()))
+        return [SearchProviderResult(title='kept',url='https://example.org/a',source_provider='anysearch',snippet='ok')]
+    monkeypatch.setenv('KR_WEB_SEARCH_PROVIDERS','anysearch')
+    monkeypatch.setenv('ANYSEARCH_API_KEY','fixture')
+    monkeypatch.setattr(service.AnySearchProvider,'search',sample)
+    r=service.search_web(WebSearchRequest('example'))
+    assert r.items and 0 < seen[0][0] <= 5 and seen[0][1] <= 5
+
+
+@pytest.mark.parametrize('same', [True, False])
+def test_shared_transport_diagnosis_requires_two_providers_on_same_route(same):
+    from search_providers.service import _empty_response
+    req = WebSearchRequest('example',options={'_proxy_routes':{'anysearch':'one','tavily':'one' if same else 'two'}})
+    errors = [{'provider':n,'type':'transport_error'} for n in ['anysearch','tavily']]
+    r = _empty_response(req,['anysearch','tavily'],errors,{})
+    assert bool(r.error.get('shared_route_failure')) == same
+    assert '_proxy_routes' not in json.dumps(r.to_mcp_dict())
+
+
+def test_partial_results_survive_one_slow_provider(monkeypatch):
+    from search_providers import service
+    monkeypatch.setenv('KR_WEB_SEARCH_PROVIDERS','anysearch,ddgs')
+    monkeypatch.setenv('ANYSEARCH_API_KEY','fixture')
+    gate=threading.Event()
+    def late(self,request):
+        gate.wait(4)
+        return []
+    monkeypatch.setattr(service.DdgsSearchProvider,'search',late)
+    monkeypatch.setattr(service.AnySearchProvider,'search',lambda self,req:[SearchProviderResult(
+        title='kept',url='https://example.org/a',source_provider='anysearch',snippet='ok')])
+    monkeypatch.setattr(service, 'compute_wave_concurrency',lambda *a,**kw:{'selected_workers':2})
+    try:
+        start=time.monotonic()
+        r=service.search_web(WebSearchRequest('example',options={'timeout_s':1,'complementary_providers':['ddgs','anysearch']}))
+        assert time.monotonic()-start < 2.5 and [i.title for i in r.items]==['kept']
+        assert r.metadata['errors'][0]['type']=='deadline_exceeded'
+    finally:
+        gate.set()

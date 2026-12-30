@@ -43,5 +43,6 @@ def fetch_browser_transcript(video_id_or_url: str, *, timeout_s: float = 25.0,
     code = data.get('failure_type') or response.get('failure_type') or response.get('code') or 'browser_transcript_unavailable'
     return {**common, 'status': 'unavailable', 'failure_type': code, 'text': '', 'source': 'browser_link',
             'failure_phase': diagnostics.get('last_stage') or diagnostics.get('last_confirmed_stage') or 'browser_readiness',
-            'automatic_retry': False, 'next_action': 'continue_other_features_or_use_authorized_local_asr',
+            'automatic_retry': False, 'next_action': ('complete_browser_verification_or_supply_authorized_local_audio'
+                if code=='verification_required' else 'continue_other_features_or_use_authorized_local_asr'),
             'retryable': False}

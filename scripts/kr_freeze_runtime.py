@@ -81,7 +81,14 @@ def freeze(root: Path, wheelhouse: Path):
     notices += ["", "## 按需安装的本地处理组件", "",
                 "本地转写采用 Qwen3-ASR 0.6B 与 sherpa-onnx 2.0.1 CPU INT8，代码和模型顶层许可为 Apache-2.0；转换权重来自 sherpa-onnx 官方 asr-models 资产，固定归档及文件 SHA，仅接受中文、英文及中英混合音频。默认扫描件 OCR 调用硅基流动 PaddleOCR-VL 1.5，PDFium 只在本地渲染页面，不加载 OCR 模型。Office 转换采用 MIT 许可的 docling-slim，仅启用 format-office、format-web、convert-core；与 ASR 在同一解释器执行，不安装 Docling 推理、PDF OCR 或语音模型。具体职责和固定权重 revision 由 `src/runtime/model_roles.py` 统一声明。", "",
                 "本地模型组件不放入核心安装包，也不在推理时自动下载。显式准备使用随包全量 wheel 版本及 SHA 锁，生成 `wheel-inventory.json` 和独立安装回执。顶层许可记录与传递依赖元数据清单不等于完整法律审查；正式分发可选依赖或权重前须按其实际清单履行许可义务。云端 OCR 和媒体理解调用用户配置的硅基流动与百炼服务，不分发云模型权重。"]
-    (root / "THIRD_PARTY_NOTICES.md").write_text("\n".join(notices) + "\n", encoding="utf-8")
+    # Only the wheel inventory and local component section are generated here.
+    notice_path = root / "THIRD_PARTY_NOTICES.md"
+    previous = notice_path.read_text(encoding="utf-8") if notice_path.is_file() else ""
+    local_section = previous.partition("\n## 按需安装的本地处理组件\n")[2]
+    tail = re.search(r"^## ", local_section, re.MULTILINE)
+    if tail:
+        notices.extend(["", local_section[tail.start():].rstrip("\n")])
+    notice_path.write_text("\n".join(notices) + "\n", encoding="utf-8")
     print(json.dumps({"wheels": len(rows), "bytes": sum(r["size"] for r in rows), "lock_sha256": payload["lock_sha256"]}))
 
 

@@ -311,6 +311,11 @@ def test_human_edits_never_overwritten(archive,kind):
 def test_move_then_delete_never_recreates_old_path(archive):
     engine,*_=archive;evidence(engine);result=submit(engine)
     report=Path(result['vault']['path']);moved=report.with_name('人改名字.md');report.rename(moved)
+    observed=engine.status('task-a')
+    assert observed['completion']=='incomplete' and observed['summary']!='delivered'
+    assert observed['delivery_gap']=='vault_destination_missing'
+    assert not report.exists() and moved.is_file()
+    assert engine._context('task-a')['vault']['path']==str(report)
     result=engine.run('task-a',retry=True)
     assert result['vault']['path']==str(moved) and not report.exists()
     moved.unlink()

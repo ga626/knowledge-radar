@@ -85,13 +85,15 @@ def failure(code, *, url="", message="", **extra):
         "body_verified": False,
         "body_complete": False,
         "failure_type": code,
+        "resume_url": url if manual and article_url(url) else "",
+        "automatic_retry": False if manual else code in {"rate_limited", "network_error"},
         "manual_action_required": manual,
         "error": {
             "type": code,
             "message": message or code,
             "retryable": code in {"rate_limited", "network_error"},
             "manual_action_required": manual,
-            "next_action": "请在正常页面处理后显式继续；不自动换通道重试。"
+            "next_action": "保留原文链接，继续其他文章；在正常页面处理后显式续读本篇，微信读书登录不能代替文章验证。"
             if manual
             else "检查来源回执或选择另一篇资料。",
         },

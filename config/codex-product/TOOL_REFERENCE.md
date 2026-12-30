@@ -3,7 +3,7 @@
 来源：入口中立的类型化应用合同。禁止手改；MCP可能包result，表中是解包后的业务合同。
 错误信封独立列出；CLI按需暴露同源能力。
 
-合同指纹：`690836b9648b3061691c947640b38086230616e525a27599d8f91bb55f21d9b5`
+合同指纹：`d13949c252d374807b63672bb4bc17f535603e94d6e71821fe68f9c43e97495e`
 
 ## advance_research_candidate
 
@@ -2223,9 +2223,117 @@
   },
   "input": {
     "$defs": {
+      "BiliPosition": {
+        "additionalProperties": false,
+        "properties": {
+          "bvid": {
+            "maxLength": 32,
+            "title": "Bvid",
+            "type": "string"
+          },
+          "next_root": {
+            "anyOf": [
+              {
+                "maximum": 9223372036854775807,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Root"
+          },
+          "order": {
+            "enum": [
+              "relevance",
+              "time"
+            ],
+            "title": "Order",
+            "type": "string"
+          },
+          "pending": {
+            "items": {
+              "$ref": "#/$defs/BiliReplyPosition"
+            },
+            "maxItems": 100,
+            "title": "Pending",
+            "type": "array"
+          },
+          "prior_count": {
+            "minimum": 0,
+            "title": "Prior Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "bvid",
+          "order",
+          "prior_count",
+          "next_root",
+          "pending"
+        ],
+        "title": "BiliPosition",
+        "type": "object"
+      },
+      "BiliReplyPosition": {
+        "additionalProperties": false,
+        "properties": {
+          "offset": {
+            "maximum": 19,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "page": {
+            "maximum": 100000,
+            "minimum": 1,
+            "title": "Page",
+            "type": "integer"
+          },
+          "read": {
+            "maximum": 100,
+            "minimum": 0,
+            "title": "Read",
+            "type": "integer"
+          },
+          "root": {
+            "pattern": "^[0-9]{1,24}$",
+            "title": "Root",
+            "type": "string"
+          },
+          "total": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "root",
+          "total",
+          "page",
+          "offset",
+          "read"
+        ],
+        "title": "BiliReplyPosition",
+        "type": "object"
+      },
       "CommentReadOptions": {
         "additionalProperties": false,
         "properties": {
+          "bilibili_continue": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BiliPosition"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "仅B站，原样传回同视频同排序的 comments_metadata.continuation。只返回下一窗口，按评论ID合并。"
+          },
           "include_images": {
             "default": true,
             "title": "Include Images",
@@ -4760,7 +4868,7 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
 
 ## manage_research_artifacts
 
-授权目标、交付固定报告及全部有效来源正文。新任务按动态项目/年/月/日/时间任务归档，最终报告命名总报告.md；未引用和反证同样保留，报告与来源完成分别回读。晚绑定补交历史固定版本；旧布局用plan_archive_layout检查归属/身份/哈希，再以同plan_id调用apply_archive_layout。历史固定证据用plan_evidence_import/apply_evidence_import保留原ID接入；已有报告用plan_adopt_archive/apply_adopt_archive核对后原地登记。选取只生成链接并复用正文；人改、移动或删除受保护，命名不调用模型。
+用 list_targets 和宿主稳定 project_id 只读检查项目默认归档目标；不授予权限、不列出其他项目。授权目标、交付固定报告及全部有效来源正文。新任务按动态项目/年/月/日/时间任务归档，最终报告命名总报告.md；未引用和反证同样保留，报告与来源完成分别回读。晚绑定补交历史固定版本；旧布局用plan_archive_layout检查归属/身份/哈希，再以同plan_id调用apply_archive_layout。历史固定证据用plan_evidence_import/apply_evidence_import保留原ID接入；已有报告用plan_adopt_archive/apply_adopt_archive核对后原地登记。选取只生成链接并复用正文；人改、移动或删除受保护，命名不调用模型。
 
 ```json
 {
@@ -5530,6 +5638,28 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
         "title": "IntakeStatus",
         "type": "object"
       },
+      "ListTargets": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "list_targets",
+            "title": "Action",
+            "type": "string"
+          },
+          "project_id": {
+            "default": "",
+            "description": "宿主明确提供的稳定项目 ID。省略只返回提示，不列出其他项目。",
+            "maxLength": 200,
+            "title": "Project Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "ListTargets",
+        "type": "object"
+      },
       "OrphanReportScan": {
         "additionalProperties": false,
         "properties": {
@@ -6221,6 +6351,7 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
             "configure_research_archive": "#/$defs/ConfigureArchive",
             "deliver": "#/$defs/Deliver",
             "delivery_status": "#/$defs/DeliveryStatus",
+            "list_targets": "#/$defs/ListTargets",
             "plan_adopt_archive": "#/$defs/AdoptArchive",
             "plan_archive_layout": "#/$defs/PlanArchiveLayout",
             "plan_evidence_import": "#/$defs/ImportHistoricalEvidence",
@@ -6243,6 +6374,9 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
         "oneOf": [
           {
             "$ref": "#/$defs/ProjectRecovery"
+          },
+          {
+            "$ref": "#/$defs/ListTargets"
           },
           {
             "$ref": "#/$defs/ConfigureArchive"

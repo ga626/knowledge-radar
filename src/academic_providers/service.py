@@ -273,6 +273,17 @@ def search_academic_metadata(request: AcademicSearchRequest) -> AcademicSearchRe
     provider_outcomes.extend({'provider': name, 'outcome': 'request_failed',
         'diagnostics': [error for error in errors if error.get('provider') == name]}
         for name in attempted if name not in known)
+    from runtime.tool_trace import record_trace_child
+    for row in provider_outcomes:
+        outcome = row['outcome']
+        if row.get('matching_count', 0):
+            outcome = 'usable_results'
+        elif outcome == 'request_failed':
+            outcome = next((e.get('type') for e in row['diagnostics'] if e.get('type') in
+                            {'rate_limited','auth_required','timeout','transport_error'}), outcome)
+        record_trace_child('academic_outcome', tool_name='search_academic', metadata={
+            'provider_id': row['provider'], 'outcome': outcome,
+            'status': 'ok' if outcome == 'usable_results' else 'degraded'})
     if not deduped:
         return AcademicSearchResponse(
             query=request.query,

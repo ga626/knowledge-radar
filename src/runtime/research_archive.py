@@ -429,6 +429,8 @@ def readable_asset(assets, row):
 
 
 def _presentation_kind(row, meta):
+    if meta.get('extractor') == 'research-intake/v1:excerpt':
+        return 'excerpt'
     kind=meta.get('original_kind') or row['kind']
     return meta.get('source_role') if kind=='content' and meta.get('source_role') in {'transcript','ocr_text','abstract','index','description'} else kind
 
@@ -463,7 +465,7 @@ def asset_header(row, *, include_title=False):
     if isinstance(original,(int,float)):
         original=datetime.fromtimestamp(original,timezone.utc).isoformat()
     kind=_presentation_kind(row,meta)
-    labels={'host_snapshot':'宿主可见文字','content':'正文','video_description':'视频简介','description':'简介','abstract':'摘要','index':'目录','transcript':'转写或字幕','ocr_text':'识图文字','comments':'评论','tables':'表格','pdf_text':'文档正文','document_text':'文档正文','academic_fulltext':'论文正文','readable_text':'整理正文'}
+    labels={'excerpt':'摘录（非全文）','host_snapshot':'宿主可见文字','content':'正文','video_description':'视频简介','description':'简介','abstract':'摘要','index':'目录','transcript':'转写或字幕','ocr_text':'识图文字','comments':'评论','tables':'表格','pdf_text':'文档正文','document_text':'文档正文','academic_fulltext':'论文正文','readable_text':'整理正文'}
     coverage={'host_visible_excerpt':'宿主可见摘录（非全文）','host_visible_page_text':'宿主可见页面文字（不保证全文）','complete':'完整','partial':'部分','unknown':'未核验','complete_selectable_text':'完整可选文字'}
     observed_coverage=meta.get('coverage')
     if isinstance(observed_coverage,dict):
@@ -767,6 +769,26 @@ class ResearchArchive:
             item.update(project_id=request.project_id,project_name=request.project_name,report_obligation='required')
             ledger._write(item)
 
+    def _report_path_gap(self, context):
+        """Check only pinned report endpoints; relocation and repair require an explicit operation."""
+        from types import SimpleNamespace
+        from runtime.knowledge_delivery import identity
+        for side in ('local', 'vault'):
+            record = context.get(side) or {}
+            if record.get('status') != 'local_committed':
+                continue
+            grant = SimpleNamespace(grant_id=context.get(side + '_grant_id'), project_id=context['project_id'])
+            try:
+                root = self.store._grant(grant, read_only=True)
+                path = guarded_path(root, Path(record.get('path') or ''))
+                if not path.is_file():
+                    return side + '_destination_missing'
+                if record.get('identity') and identity(path) != record['identity']:
+                    return side + '_destination_replaced'
+            except (OSError, ValueError, sqlite3.Error):
+                return side + '_destination_unverified'
+        return ''
+
     def status(self, task):
         context=self._context(task)
         if context is None:
@@ -789,6 +811,11 @@ class ResearchArchive:
                 item=json.loads(row[1]);rounds.append({'round_id':row[0],**{key:item.get(key) for key in ('status','count','path','watermark','navigation','skipped_assets','skipped_asset_samples')}})
         pending+=int(self._content_watermark(context)>context['last_watermark'])
         complete=context.get('summary') in {'delivered','local_only'} and not pending and not conversion_gaps and not gap and not context.get('error_code')
+        endpoint_gap = self._report_path_gap(context) if context['summary'] in ('delivered', 'local_only') else ''
+        if endpoint_gap:
+            gap = endpoint_gap
+            context['summary'] = 'registered'
+            complete = False
         fixed_review=(context.get('report') or {}).get('review_snapshot')
         current_review=None
         review_stale=False
@@ -814,7 +841,7 @@ class ResearchArchive:
             'review_projection_stale':review_stale,'current_review':current_review,
             'source_delivery':{'status':'pending' if pending else 'incomplete' if conversion_gaps else 'vault_committed' if context.get('vault_grant_id') else 'retained_in_kr','pending_rounds':pending,'conversion_gaps':conversion_gaps},
             'retryable':bool(context.get('error_code') and context.get('failure_kind')=='retryable'),
-            'next_action':('bind_context_with_explicit_vault_grant' if gap else 'resolve_lock_or_space_then_retry_archive_same_fixed_version' if context.get('failure_kind')=='retryable' else 'preserve_user_files_inspect_conflict_then_explicitly_rebind_report_output' if context.get('error_code') else 'submit_new_report_id_and_explicit_local_path_for_updated_review' if review_stale else 'submit_report' if context['summary']=='summary_pending' else 'read_fixed_report_or_continue_research'),
+            'next_action':('inspect_original_report_destination_without_recreation' if endpoint_gap else 'bind_context_with_explicit_vault_grant' if gap else 'resolve_lock_or_space_then_retry_archive_same_fixed_version' if context.get('failure_kind')=='retryable' else 'preserve_user_files_inspect_conflict_then_explicitly_rebind_report_output' if context.get('error_code') else 'submit_new_report_id_and_explicit_local_path_for_updated_review' if review_stale else 'submit_report' if context['summary']=='summary_pending' else 'read_fixed_report_or_continue_research'),
             'new_evidence_after_report':bool(context.get('report') and self._content_watermark(context)>context['report'].get('source_watermark',0)),'read_only':True}
 
     def _wake(self):
@@ -1230,7 +1257,7 @@ class ResearchArchive:
                     volume+=1
                     subject=display_subject(readable)
                     presentation=_presentation_kind(readable,json.loads(readable['metadata']))
-                    type_label={'transcript':'转写','comments':'评论','description':'简介','video_description':'视频简介','index':'目录','abstract':'摘要','content':'正文','document_text':'文档正文','pdf_text':'PDF正文','academic_fulltext':'论文正文','readable_text':'整理正文','ocr_text':'画面文字','tables':'表格'}.get(presentation,'资料')
+                    type_label={'excerpt':'摘录','transcript':'转写','comments':'评论','description':'简介','video_description':'视频简介','index':'目录','abstract':'摘要','content':'正文','document_text':'文档正文','pdf_text':'PDF正文','academic_fulltext':'论文正文','readable_text':'整理正文','ocr_text':'画面文字','tables':'表格'}.get(presentation,'资料')
                     detailed=len(row['title'])>48 or presentation not in {'content','report'}
                     name_subject=(type_label+' '+subject[:22]+' · '+version[:6]) if detailed else subject
                     title=(label+' - 资料汇编') if batch else ('总报告' if row['kind']=='report' else label+' - '+name_subject)

@@ -80,6 +80,9 @@ def compact_evidence(value):
                 'view': 'strategy_trees', 'projection_only': True}
             result['metadata'] = metadata
     acquired = result.get('acquired_items')
+    # Collectors may expose the same catalog in metadata and at the top level.
+    if isinstance(acquired, list) and isinstance(metadata, dict) and metadata.get('acquired_items') == acquired:
+        result['metadata'] = {k: v for k, v in metadata.items() if k != 'acquired_items'}
     association = (result.get('research_receipt') or {}).get('candidate_association') or {}
     if isinstance(acquired, list) and association.get('association') == 'discovery_candidates':
         result.pop('acquired_items', None)

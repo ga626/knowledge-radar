@@ -55,6 +55,11 @@ class NstrsProvider(ChineseOpenAccessProvider):
             diagnostic = _fetch_diagnostic(exc)
             diagnostic["type"] = "browser_search_timeout" if "Timeout" in type(exc).__name__ else "browser_search_failed"
             return OpenAccessResults([], [diagnostic])
+        if 'http_failure' in payload:
+            status = payload['http_failure']
+            return OpenAccessResults([], [{'type':'access_denied' if status in {401,403} else
+                'rate_limited' if status == 429 else 'provider_http_error', 'http_status':status,
+                'retryable':status >= 500, 'backoff_suggested':status == 429}])
         result = payload.get('RESULT')
         rows = result.get('list') if isinstance(result, dict) else payload.get('list')
         if not isinstance(rows, list):
@@ -98,5 +103,5 @@ class NstrsProvider(ChineseOpenAccessProvider):
                 page.goto(url, wait_until='domcontentloaded', timeout=20000)
             response = observed.value
             if not response.ok:
-                raise RuntimeError(f'NSTRS HTTP {response.status}')
+                return {'http_failure':response.status}
             return response.json()

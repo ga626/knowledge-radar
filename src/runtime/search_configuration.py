@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 import os
@@ -39,8 +39,8 @@ def read_env(path):
 @dataclass(frozen=True)
 class SearchConfiguration:
     generation: str
-    values: dict
-    policy: dict
+    values: dict = field(repr=False)
+    policy: dict = field(repr=False)
 
     @property
     def web_search_mode(self):

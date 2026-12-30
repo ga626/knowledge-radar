@@ -113,7 +113,7 @@ def _transaction() -> Iterable[None]:
 def _write(payload: dict[str, Any]) -> dict[str, Any]:
     path = state_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = {"schema": SCHEMA, "updated_at": _now(), **payload}
+    data = {**payload, "schema": SCHEMA, "updated_at": _now()}
     temporary_path = Path(
         tempfile.NamedTemporaryFile(
             mode="w",
@@ -126,7 +126,16 @@ def _write(payload: dict[str, Any]) -> dict[str, Any]:
     )
     try:
         temporary_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        os.replace(temporary_path, path)
+        # A Windows reader can briefly deny replace. Never restart the server
+        # or reissue a tool call for contention on this observation file.
+        for delay in (0.02, 0.05, 0.1, None):
+            try:
+                os.replace(temporary_path, path)
+                break
+            except PermissionError:
+                if delay is None:
+                    raise
+                time.sleep(delay)
     finally:
         try:
             temporary_path.unlink(missing_ok=True)

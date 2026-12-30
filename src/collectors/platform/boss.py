@@ -60,7 +60,8 @@ class BossOpenCLI:
         source = Path(__file__).with_name('boss_dom.js').read_text(encoding='utf-8').rstrip().rstrip(';')
         expression = '(async()=>{const site=' + source + ';return await site.extract(' + json.dumps(operation) + ');})()'
         return invoke_page(session='kr:boss', operation=operation, request_id=payload.get('request_id'), url=url, expression=expression,
-            wait_selector='.job-card-wrapper,.job-sec-text,.sign-dialog,.sign-form,.geetest_panel,.verify-wrap,.job-empty-wrapper',
+            wait_selector=('.nav-figure img,.user-name,.sign-dialog,.sign-form,.geetest_panel,.verify-wrap' if operation == 'auth_verify' else
+                           '.job-card-wrapper,.job-sec-text,.sign-dialog,.sign-form,.geetest_panel,.verify-wrap,.job-empty-wrapper'),
             passive_manual_login=True, isolated_work=True,
             capture_region_field='salary_capture' if operation == 'detail' else '')
 
@@ -147,11 +148,13 @@ def _map_response(response: dict, *, operation: str):
         normalized = []
         for item in items:
             item = dict(item)
-            raw = str(item.get('salary_raw') or item.get('salary') or '')
-            if any('\ue000' <= c <= '\uf8ff' for c in raw):
+            salary = str(item.get('salary') or '').strip()
+            raw = str(item.get('salary_raw') or salary)
+            if item.get('salary_status') == 'obfuscated_dom' or any('\ue000' <= c <= '\uf8ff' for c in raw + salary):
                 item.update(salary='', salary_raw=raw, salary_status='obfuscated_dom', salary_claim_allowed=False)
             else:
-                item.update(salary_raw=raw, salary_claim_allowed=bool(raw))
+                item.update(salary=salary, salary_raw=raw, salary_claim_allowed=bool(salary),
+                            salary_status='readable_dom' if salary else 'missing')
             item['missing_fields'] = [key for key in ('title', 'company', 'salary') if not item.get(key)]
             normalized.append(item)
         return {

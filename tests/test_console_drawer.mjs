@@ -118,3 +118,16 @@ test('search preference commits only ordering and restores prior selection on co
     assert.equal(input.disabled,false);
   }
 });
+
+test('DDGS site selection does not authorize an excluded source, and conflicts restore selection',async()=>{
+  for(const failure of ['', '配置已被其他窗口修改']){
+    const {context,calls,node}=providerHarness({}, {failure});
+    runInNewContext(source.slice(source.indexOf('function searchOrder('),source.indexOf('function renderCapabilityCatalog(')),context);
+    context.searchOrder('auto','v1',{ddgs_backend:'duckduckgo',ddgs_state:'legacy_excluded'});
+    assert.match(node('#source-note').textContent,/旧配置未启用/);
+    const input=node('#ddgs-backend');input.value='yahoo';await input.onchange();
+    assert.equal(JSON.stringify(calls[0].payload),JSON.stringify({values:{DDGS_BACKENDS:'yahoo'},expected_generation:'v1'}));
+    assert.equal(input.value,failure?'duckduckgo':'yahoo');
+    assert.equal(input.disabled,false);
+  }
+});

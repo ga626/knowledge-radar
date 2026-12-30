@@ -46,7 +46,7 @@ def auto_search_plan(provider_status: Dict[str, dict], host_provider_names: List
     config = current_configuration()
     host_names = list(host_provider_names or [])
     mode = config.web_search_mode
-    has_anysearch_key = bool(str(config.values.get('ANYSEARCH_API_KEY') or '').strip())
+    has_anysearch_key = bool(config.values.get('ANYSEARCH_API_KEY') or config.values.get('ANYSEARCH_SEARCH_ENDPOINT'))
     keyless_first = mode == 'keyless_first' or (mode == 'auto' and not (has_anysearch_key and config.allowed('anysearch')))
     order = (['ddgs', 'anysearch'] if keyless_first else ['anysearch', 'ddgs']) + host_names
     eligible = [name for name in dict.fromkeys(order) if config.allowed(name) and _can_attempt(name, provider_status)]

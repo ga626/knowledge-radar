@@ -211,7 +211,13 @@ def record_trace_child(
         failure_tags=list(payload.pop("failure_tags", []) or []),
         metadata=payload,
     )
-    return get_tool_trace_recorder().record(event)
+    try:
+        return get_tool_trace_recorder().record(event)
+    except OSError:
+        # A failed diagnostic write cannot invalidate content already acquired.
+        if event_type not in {"provider_attempt", "read_outcome", "academic_outcome"}:
+            raise
+        return {"status": "degraded", "failure_code": "observation_write_failed"}
 
 
 def infer_strategy(result: Any, fallback: str = "") -> str:

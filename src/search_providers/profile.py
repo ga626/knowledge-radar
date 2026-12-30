@@ -69,7 +69,7 @@ def provider_profiles() -> Dict[str, Dict[str, Any]]:
             id=name, runtime={'speed':'medium','timeout_s':12,'stability':'unverified'})).to_dict()
         row.update(capabilities=descriptor['capabilities'], role=descriptor['role'],
                    default_enabled=descriptor['default_enabled'],
-                   default_wave={'preferred':'preferred','paid_fallback':'paid_supplement','optional':'explicit_optional','baseline':'keyless_baseline'}[descriptor['role']])
+                   default_wave={'preferred':'preferred','paid_fallback':'paid_supplement','optional':'explicit_optional','supplement':'keyless_supplement'}[descriptor['role']])
         out[name] = row
     return out
 

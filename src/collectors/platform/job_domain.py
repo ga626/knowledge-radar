@@ -11,14 +11,19 @@ def job_detail_quality(text: str, *, extraction_source: str = "", title: str = "
     negative = [token for token in negative_tokens if token in content[:500]]
     semantic = re.findall(r"负责|熟悉|经验|本科|学历|技能|开发|设计|responsibilit\w*|experience|qualification\w*|proficien\w*|develop\w*|degree", content, re.I)
     trusted_body = extraction_source in {"jobposting_jsonld", "job_intro_primary"} and bool(title.strip()) and len(set(s.lower() for s in semantic)) >= 2
+    short_primary = (extraction_source == 'job_intro_primary' and bool(title.strip())
+                     and 100 <= len(content) < 180 and not negative
+                     and any(t in content for t in ('岗位职责','工作内容','职责描述','职位描述'))
+                     and any(t in content for t in ('任职要求','岗位要求'))
+                     and len(set(re.sub(r'岗位职责|职责描述|工作内容|职位描述|任职要求|岗位要求|\s', '', content))) >= 15)
     ok = len(content) >= (100 if trusted_body else 180) and (bool(positive) or trusted_body) and len(negative) < 2
     return {
-        "ok": ok,
+        "ok": ok or short_primary,
         "chars": len(content),
         "positive_tokens": positive,
         "negative_tokens": negative,
         "extraction_source": extraction_source or "unattributed",
-        "quality_reason": "usable_jd" if ok else "short_or_unattributed_job_body",
+        "quality_reason": "short_primary_jd" if short_primary else "usable_jd" if ok else "short_or_unattributed_job_body",
     }
 
 

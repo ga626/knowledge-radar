@@ -186,7 +186,11 @@ def execute_job(input_path, *, execution_input=None, stage="collection", executi
                 store.mark_waiting_cooldown(task_id,{**metadata,**cooldown,'phase':'waiting_cooldown'},result_path=str(destination))
         elif isinstance(result, dict) and result.get("resume_policy") != "stop_no_auto_resume" and (result.get("manual_action_required") or result.get("status") == "needs_interaction"):
             store.mark_waiting_for_user(task_id, {**metadata, "phase": "waiting_for_user", "resume_policy": "explicit_retry"}, result_path=str(destination))
-        elif isinstance(result, dict) and (result.get("error") or result.get("failure_type") or result.get("status") in {"failed", "error", "empty"} or result.get("blocking_tasks")):
+        # A search may have no matches; a requested detail cannot be empty.
+        elif isinstance(result, dict) and (result.get("error") or result.get("failure_type")
+                or result.get("status") in {"failed", "error"} or result.get("blocking_tasks")
+                or (operation == "research_query" and result.get("status") == "blocked")
+                or (result.get("status") == "empty" and operation != "research_query")):
             failure_code = result.get('failure_type') or ('dependency_pending' if result.get('blocking_tasks') else 'detail_failed')
             store.mark_failed(task_id, "detail returned structured error", result_path=str(destination),
                               error_code=str(failure_code),

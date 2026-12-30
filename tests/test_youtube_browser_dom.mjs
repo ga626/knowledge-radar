@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
-test('YouTube expands description, waits for rows, and does not forge completeness or language',async()=>{
+for(const label of ['Show transcript','显示转写文稿']) test(`YouTube reads ${label} without forging completeness or language`,async()=>{
  let expanded=false, requested=false, waits=0;
  const visible={getBoundingClientRect:()=>({width:100,height:20})};
  const more={...visible,click:()=>{expanded=true;}};
- const button={...visible,innerText:'Show transcript',click:()=>{requested=true;}};
+ const button={...visible,innerText:label,click:()=>{requested=true;}};
  const row=text=>({...visible,innerText:text,querySelector:()=>null});
  const document={readyState:'complete',body:{innerText:'video'},title:'Video',
    querySelector:s=>s.includes('#expand')?more:null,

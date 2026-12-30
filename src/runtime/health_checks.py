@@ -470,8 +470,8 @@ class HealthCheckService:
         quota = quota.get("providers", quota)
         tavily_quota = quota.get("tavily") if isinstance(quota.get("tavily"), dict) else {}
         configured = [name for name, item in provider_rows.items() if item.get("configured")]
-        available = [name for name, item in provider_rows.items() if item.get("available") and
-                     (name not in {"tavily", "brave", "exa"} or quota.get(name, {}).get("status") not in {"quota_exhausted", "quota_state_invalid", "disabled"})]
+        available = [name for name, item in provider_rows.items() if item.get("available") and item.get("usable_for_routing", True)
+                     and name not in {"brave", "exa"} and (name not in {"tavily", "brave", "exa"} or quota.get(name, {}).get("status") not in {"quota_exhausted", "quota_state_invalid", "disabled"})]
         unconfigured = [name for name, item in provider_rows.items() if not item.get("configured")]
         optional_degraded = [
             name
@@ -490,7 +490,7 @@ class HealthCheckService:
         if available:
             return {
                 "status": "ok",
-                "detail": f"通用联网搜索 provider 可用: {', '.join(available)}",
+                "detail": f"自动搜索来源通过本机检查，未验证查询结果: {', '.join(available)}",
                 "providers": available,
                 "configured_providers": configured,
                 "unconfigured_providers": unconfigured,

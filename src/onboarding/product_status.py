@@ -25,7 +25,7 @@ CAPABILITY_PACKS = (
     {
         "id": "core_web",
         "label": "网页发现",
-        "description": "自带 DDGS，免填密钥即可尝试搜索。可按需添加其他服务。",
+        "description": "默认优先尝试已配置的 AnySearch，DDGS 可免密钥补充。网站可能限制访问。",
         "fields": ("TAVILY_API_KEY", "ANYSEARCH_API_KEY", "BRAVE_SEARCH_API_KEY", "EXA_API_KEY"),
         "needs": "至少一条已配置并启用的网页发现路线；无需全部配置或部署 Docker",
         "boundary": "第三方额度、网络与来源可访问性仍会影响结果。",
@@ -191,6 +191,7 @@ def optional_capabilities() -> list[dict[str, Any]]:
     preview = os.environ.get('KR_CONSOLE_ROLE') == 'dev'
     disconnected = '预览未连接，请在正式控制台核对' if preview else '等待连接Chrome'
     opencli_status = {
+        'binding_missing': disconnected if preview else '尚未绑定 Chrome 配置，请先完成扩展连接',
         'daemon_identity_mismatch': 'OpenCLI 服务版本不兼容',
         'extension_identity_mismatch': 'OpenCLI 扩展版本不兼容',
         'bound_profile_disconnected': '已绑定的浏览器未连接',
@@ -200,6 +201,7 @@ def optional_capabilities() -> list[dict[str, Any]]:
     from runtime.browser_link import BrowserLink
     browser_link_health = BrowserLink().health()
     link_status = {
+        'native_host_unavailable': disconnected if preview else '浏览器本地主机未响应，请检查 Chrome 和连接器',
         'browser_extension_reload_required': '请重新加载 Browser Link 扩展',
         'browser_link_capability_mismatch': '握手不兼容，请重新加载 Browser Link 扩展',
         'browser_host_build_mismatch': '请核对 Browser Link 主机程序版本',
@@ -580,7 +582,7 @@ def _read_dashboard_rows(database: Path, query: str, parameters: tuple[Any, ...]
     if not database.is_file():
         return []
     try:
-        connection = sqlite3.connect(database, timeout=2)
+        connection = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
         connection.row_factory = sqlite3.Row
         try:
             return list(connection.execute(query, parameters).fetchall())
@@ -754,6 +756,20 @@ def _control_plane_capabilities(packs: list[dict[str, Any]], components: list[di
     return rows
 
 
+def _archive_attention():
+    """Read saved decisions only. Do not walk the user's vault or open a delivery job."""
+    from runtime.paths import runtime_state_dir
+    db = runtime_state_dir() / 'knowledge_delivery' / 'delivery.sqlite3'
+    counts = _read_dashboard_rows(db, """
+        SELECT (SELECT count(*) FROM intake_items WHERE state='waiting_project') AS waiting_project,
+          count(CASE WHEN json_extract(payload,'$.error_code')='destination_missing_preserved_no_recreation'
+                     THEN 1 END) AS missing_destination,
+          count(CASE WHEN json_extract(payload,'$.vault.status')='not_configured'
+                     AND json_extract(payload,'$.vault_required')=1 THEN 1 END) AS required_vault_missing
+        FROM research_context""")
+    return dict(counts[0]) if counts else None
+
+
 def dashboard_snapshot(*, window_days: int = 7) -> dict[str, Any]:
     """Return a bounded, redacted dashboard view from existing local records.
 
@@ -797,6 +813,7 @@ def dashboard_snapshot(*, window_days: int = 7) -> dict[str, Any]:
         "activity": {"tasks": task_activity, "tools": trace_activity, "usage": usage_activity},
         "pending": {
             "active_tasks": task_activity["active"],
+            "archive": _archive_attention(),
             "restart_required": any(
                 bool(item.get("restart_required")) and item.get("status") != "ready" for item in components
             ),
@@ -846,6 +863,10 @@ def console_configuration_snapshot() -> dict[str, Any]:
     return {
         "schema": "knowledgeradar-console-configuration/v2",
         "packs": packs,
+        "ddgs_backend": snapshot.get('ddgs_backend'),
+        "ddgs_state": snapshot.get('ddgs_state'),
+        "ddgs_retry_after": snapshot.get('ddgs_retry_after'),
+        "retired_sources": snapshot.get('retired_sources', []),
         "web_search_mode": snapshot.get('web_search_mode', 'auto'),
         "configuration_generation": snapshot.get('configuration_generation'),
         "providers": public_provider_guides(),

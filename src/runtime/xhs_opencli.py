@@ -256,6 +256,9 @@ def _run(operation, **kwargs):
         pending = _json(state_dir() / "login.json")
         if pending.get("expires_at", 0) > time.time():
             kwargs["idleTimeoutS"] = max(1, int(pending["expires_at"] - time.time()))
+    if operation == 'search':
+        from runtime.xhs_candidates import xhs_search_state_items_js
+        kwargs['searchCardState'] = xhs_search_state_items_js()
     payload = {"pythonExecutable": sys.executable, "root": str(root), "operation": operation, "contextId": context, **kwargs}
     import uuid
     run_id = 'kr-' + uuid.uuid4().hex
@@ -534,6 +537,9 @@ def search(keyword, limit, search_type, *, options=None):
                 "observed_note_types": sorted(observed_types),
                 "filter_verification": ("verified" if verified_count == len(items) and not filter_mismatch else
                                         "partial" if verified_count else "unverified") if typed_request else "not_requested"}
+    if metadata.get('card_recovery'):
+        metadata['coverage'] = 'visible_cards_only'
+        metadata['complete'] = False
     if filter_mismatch:
         metadata['filter_mismatch_observed'] = True
     return {"items":items,"total":len(items),"platform":"小红书","metadata":metadata}

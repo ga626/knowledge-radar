@@ -362,3 +362,37 @@ def test_component_labels_show_live_mismatch_and_separate_preview(monkeypatch):
     for item in product_status.optional_capabilities():
         if item['id'] in ('xhs_bridge','browser_link'):
             assert '预览' in item['status_label'] and '正式' in item['status_label']
+
+
+def test_provider_history_keeps_success_and_failure_without_private_payload(tmp_path):
+    import json, time
+    from datetime import datetime, timezone
+    from runtime.activity_index import trace_activity
+    trace = tmp_path / 'events.jsonl'
+    db = tmp_path / 'activity.db'
+    now = int(time.time())
+    for at, outcome in [(now-10, 'usable_results'), (now, 'rate_limited')]:
+        with trace.open('a',encoding='utf8') as stream:
+            stream.write(json.dumps({'timestamp':datetime.fromtimestamp(at,timezone.utc).isoformat(),
+                'event_type':'provider_attempt','parent_trace_id':'child','metadata':{
+                'provider_id':'ddgs','outcome':outcome,'query':'private-sentinel'}})+'\n')
+        summary=trace_activity(trace,now-60,database=db)
+    assert summary['observations']==[{'label':'DDGS · 候选','at':now,'outcome':'rate_limited','success':now-10}]
+    assert not summary['successful'] and b'private-sentinel' not in db.read_bytes()
+    assert not trace_activity(trace,now-5,database=db)['observations'][0]['success']
+
+
+def test_archive_attention_never_confuses_optional_vault_with_missing(tmp_path,monkeypatch):
+    import sqlite3
+    from onboarding.product_status import _archive_attention
+    monkeypatch.setenv('KR_STATE_DIR',str(tmp_path))
+    assert _archive_attention() is None
+    folder=tmp_path/'knowledge_delivery'
+    folder.mkdir()
+    with sqlite3.connect(folder/'delivery.sqlite3') as db:
+        db.executescript('''CREATE TABLE intake_items(state TEXT); INSERT INTO intake_items VALUES ('waiting_project');
+            CREATE TABLE research_context(payload TEXT);
+            INSERT INTO research_context VALUES ('{"vault":{"status":"not_configured"},"vault_required":false}'),
+            ('{"vault":{"status":"not_configured"},"vault_required":true}'),
+            ('{"error_code":"destination_missing_preserved_no_recreation"}');''')
+    assert _archive_attention()==dict(waiting_project=1,required_vault_missing=1,missing_destination=1)

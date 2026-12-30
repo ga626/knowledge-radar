@@ -336,11 +336,17 @@ def test_compact_catalog_only_after_persistent_association(research):
     from runtime.agent_contracts import compact_evidence
     tid,index,_=research
     all_items=[{'url':f'https://a.test/{i}','title':str(i)} for i in range(130)]
-    result={'items':all_items[:2],'acquired_items':all_items}
-    assert 'acquired_items' in compact_evidence(result)
+    result={'items':all_items[:2],'acquired_items':all_items,
+            'metadata':{'acquired_items':list(all_items),'continuation':{'page':1}}}
+    preview=compact_evidence(result)
+    assert preview['acquired_items']==all_items and preview['metadata']=={'continuation':{'page':1}}
+    assert result['metadata']['acquired_items']==all_items
+    other=compact_evidence({**result,'metadata':{'acquired_items':all_items[1:]}})
+    assert other['metadata']['acquired_items']==all_items[1:]
     receipt=submit_tool_result(task_id=tid,trace_id='retained',tool='kr_web_search',status='ok',result=result)
     result['research_receipt']={'research_task_id':tid,'candidate_association':receipt['candidate_association']}
     view=compact_evidence(result)
+    assert view['metadata']=={'continuation':{'page':1}}
     assert 'acquired_items' not in view and view['candidate_catalog']['acquired_count']==130
     seen=[];page=index.read(tid,limit=100,max_chars=24000)
     while True:
@@ -462,3 +468,35 @@ def test_judge_metrics_preserve_nonresponses_and_detect_wrong_corrections():
     assert row['corrected']['count']==row['regressed']['count']==1
     with pytest.raises(ValueError,match='unique_trial'):
         score_research_judges({**exam,'trials':[trial,trial]})
+
+
+@pytest.mark.parametrize('status,task_state,outcome,zero', [
+    ('empty', 'completed', 'ok', 1), ('waiting_for_user', 'waiting_for_user', 'waiting_for_user', 0),
+    ('partial', 'completed', 'partial', 0), ('failed', 'failed', 'failed', 0),
+    ('blocked', 'failed', 'failed', 0),
+])
+def test_background_search_preserves_source_outcome(research, monkeypatch, tmp_path, status, task_state, outcome, zero):
+    from runtime import composition, task_service
+    from runtime.task_process import execute_job
+    from runtime.tasks import TaskStore
+    tid, index, _ = research
+    monkeypatch.setattr(task_service._MONITORS, 'submit', lambda *a, **k: None)
+    monkeypatch.setattr(task_service.TaskService, 'start_maintenance', lambda self: None)
+    service = task_service.TaskService(TaskStore(str(tmp_path / 'tasks.sqlite3')))
+    result = {'items': [], 'status': status}
+    if status == 'waiting_for_user':
+        result.update(manual_action_required=True, error={'type': 'authentication_required'})
+    if status == 'failed':
+        result.update(error={'type': 'timeout'})
+    if status == 'partial':
+        result['items'] = [{'url': 'https://mp.weixin.qq.com/s/example'}]
+    monkeypatch.setattr(composition, 'search_wechat_articles', lambda **kw: result)
+    family = {'family_id': 'wx', 'source_ecology': 'wechat_public_article_ecology', 'query': '研究'}
+    task = service.submit('research_query', {'family': family, 'limit': 1, 'research_task_id': tid},
+                          scope={'research_task_id': tid})['task_id']
+    execute_job(service.root / task / 'input.json')
+    assert service.record_completion(task)['status'] == task_state
+    feedback = index.read(tid, view='feedback')
+    assert feedback['query_outcomes'][outcome] == 1 and feedback['zero_result_queries'] == zero
+    if status == 'partial':
+        assert service.result(task)['partial_result']

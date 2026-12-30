@@ -79,6 +79,18 @@ def test_trace_child_receipt_links_to_active_execution_without_sensitive_payload
     assert "query" not in child["metadata"]
 
 
+def test_observation_write_failure_does_not_discard_results(monkeypatch):
+    import runtime.tool_trace as trace
+    recorder = ToolTraceRecorder('unused')
+    def fail(event):
+        raise OSError('fixture')
+    monkeypatch.setattr(recorder, 'record', fail)
+    monkeypatch.setattr(trace, 'get_tool_trace_recorder', lambda: recorder)
+    monkeypatch.setattr(trace, 'current_tool_trace', lambda: {'trace_id': 'root'})
+    for kind in ('read_outcome', 'academic_outcome', 'provider_attempt'):
+        assert trace.record_trace_child(kind)['failure_code'] == 'observation_write_failed'
+
+
 def test_provider_receipt_uses_wave_and_provider_without_query(monkeypatch) -> None:
     import search_providers.service as service
 
