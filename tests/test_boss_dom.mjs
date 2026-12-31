@@ -47,3 +47,26 @@ test('job list joins only the rendered id and exact search; failed previews leav
     assert.equal(site.enrich([{...preview,...change}],state).matched_jobs,0);
   }
 });
+
+test('same job can supply readable pay when rendered salary is obscured',()=>{
+ const url='https://www.zhipin.com/web/geek/jobs?query=AI&city=101210100';
+ const site=vm.runInNewContext(source,{location:{href:url},URL});
+ const state={url,query:'AI',items:[{id:'1',salary:'\ue000K',salary_status:'obfuscated_dom'}]};
+ const preview={url:url.replace('/web/geek/jobs','/wapi/zpgeek/search/joblist.json'),status:200,
+   responsePreview:{code:0,zpData:{jobList:[{encryptJobId:'1',salaryDesc:'12-16K'}]}}};
+ const row=site.enrich([preview],state).items[0];
+ assert.equal(row.salary,'12-16K');assert.equal(row.salary_source,'job_list');
+ const changed={...preview,responsePreview:{code:0,zpData:{jobList:[{encryptJobId:'1',salaryDesc:'22-26K'}]}}};
+ assert.equal(site.enrich([preview,changed],state).items[0].salary_conflict,true);
+ assert.notEqual(row.salary_status,'obfuscated_dom');
+});
+
+test('Liepin reads experience ranges from an actual card line',()=>{
+ const code=readFileSync(new URL('../browser_link/extension/sites/liepin.js',import.meta.url),'utf8');
+ const card={innerText:'产品经理\n3-5年',querySelector:()=>null};
+ const link={href:'https://www.liepin.com/job/123.shtml',innerText:'产品经理',closest:()=>card,getBoundingClientRect:()=>({width:1,height:1})};
+ const document={querySelectorAll:s=>s.startsWith('a[href')?[link]:[],querySelector:()=>null,createElement:()=>({textContent:''})};
+ const ctx={KRSites:{},URL,document,location:new URL('https://www.liepin.com/zhaopin/')};
+ vm.runInNewContext(code,ctx);
+ assert.equal(ctx.KRSites.liepin.extract().items[0].experience,'3-5年');
+});

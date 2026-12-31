@@ -479,10 +479,30 @@ def asset_header(row, *, include_title=False):
     provenance=meta.get('provenance') or {}
     attribution='；'.join(label+'：'+clean(provenance[key]) for key,label in
         (('publisher','发布者'),('author','署名'),('published_at','原文时间')) if provenance.get(key))
+    context = []
+    academic = provenance.get('academic')
+    if isinstance(academic,dict):
+        provenance = {**academic,**provenance}
+    if meta.get('source_platform') == 'academic' or kind == 'academic_fulltext' or provenance.get('doi') or academic:
+        context.extend(label+'：'+clean(provenance[key])[:160] for key,label in
+                       (('doi','DOI'),('year','年份'),('version','版本'),('location_provider','全文来源'))
+                       if provenance.get(key) and provenance[key] != 'unknown')
+    if kind == 'transcript':
+        if meta.get('transcript_source'):
+            context.append('字幕或转写来源：'+clean(meta['transcript_source'])[:100])
+        if meta.get('part_count'):
+            context.append('分P数：'+clean(meta['part_count']))
+        if meta.get('segment_count'):
+            context.append('分段数：'+clean(meta['segment_count']))
+    if kind == 'comments':
+        scope = provenance.get('comments_metadata') or {}
+        context.append('评论范围：'+('已读完请求窗口' if scope.get('request_window_complete') is True else '部分或未核实'))
+        context.append('不代表全站意见')
     salary = provenance.get('salary_observation') or {}
-    salary_source = {'page_dom':'原页可读文字','rendered_region_ocr':'同页薪资区域 OCR'}.get(salary.get('source'))
+    salary_source = {'primary_jsonld':'岗位结构化原文','page_dom':'原页可读文字','rendered_region_ocr':'同页薪资区域 OCR'}.get(salary.get('source'))
     return (title+'> [!info] 资料摘要\n'
             f'> 来源网站：{clean(site)} · [原文](<{row["source_url"].replace(">","%3E").replace(chr(10),"")}>)\n'
+            + ('> '+'；'.join(context)+'\n' if context else '')
             + (f'> {attribution}\n' if attribution else '')
             + (f'> 薪资：{clean(salary["text"])}（{salary_source}）\n' if salary_source and salary.get('text') else '') +
             f'> 处理方式：{clean(processing_description(row,meta))}\n'

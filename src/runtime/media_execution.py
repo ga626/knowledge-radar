@@ -91,6 +91,39 @@ def execute_media_lanes(lanes):
                 future.result()
 
 
+def _frame_refs(frames):
+    from runtime.media_cache import media_cache_subdir, record_media_cache_entry
+    from runtime.optional_media import file_sha
+    refs = []
+    from media_bundle import MediaRef, MediaLocationType
+    folder = media_cache_subdir('frames')
+    for frame in frames:
+        raw = base64.b64decode(frame['image_base64'], validate=True)
+        path = folder / (hashlib.sha256(raw).hexdigest() + '.jpg')
+        if not path.is_file():
+            from runtime.file_write_lock import file_write_lock
+            with file_write_lock(path):
+                if not path.is_file():
+                    import os
+                    import tempfile
+                    with tempfile.NamedTemporaryFile(dir=folder, suffix='.pending', delete=False) as stream:
+                        temporary = Path(stream.name)
+                        stream.write(raw)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    try:
+                        check_execution()
+                        temporary.replace(path)
+                    finally:
+                        temporary.unlink(missing_ok=True)
+        if path.is_symlink() or file_sha(path) != path.stem:
+            raise ValueError('frame_integrity_mismatch')
+        record_media_cache_entry(path, kind='frame', content_id=path.stem)
+        refs.append(MediaRef(MediaKind.IMAGE, str(path), location_type=MediaLocationType.LOCAL_PATH,
+            metadata={'sha256': path.stem, 'approved_input_root': str(folder), 'pts_s': frame['pts_s']}))
+    return refs
+
+
 def execute_media_plan(bundle: MediaBundle, plan: MediaActionPlan, *, language=None):
     from runtime.media_acquisition import acquire_media_ref
     from runtime.model_roles import ASR_COMPONENT, CLOUD_OCR_COMPONENT
@@ -102,6 +135,7 @@ def execute_media_plan(bundle: MediaBundle, plan: MediaActionPlan, *, language=N
     text = next((item for item in bundle.texts if item.kind in {TextKind.SUBTITLE, TextKind.TRANSCRIPT} and item.text.strip()), None)
     if text:
         result.update(transcript=text.text, transcript_metadata={'source': text.source, 'language': text.language, **text.metadata})
+    frame_refs = []
     operations = set(plan.operations)
     from runtime.operation_checkpoint import OperationCheckpoint
     from runtime.media_cache import media_cache_subdir
@@ -133,30 +167,7 @@ def execute_media_plan(bundle: MediaBundle, plan: MediaActionPlan, *, language=N
         if operation not in operations or (operation == MediaOperation.RUN_ASR and text):
             continue
         if operation == MediaOperation.RUN_OCR and not refs and result.get('frames'):
-            refs = []
-            from media_bundle import MediaRef, MediaLocationType
-            folder = media_cache_subdir('frames')
-            for frame in result['frames']:
-                raw = base64.b64decode(frame['image_base64'], validate=True)
-                path = folder / (hashlib.sha256(raw).hexdigest() + '.jpg')
-                if not path.is_file():
-                    from runtime.file_write_lock import file_write_lock
-                    with file_write_lock(path):
-                        if not path.is_file():
-                            import os
-                            import tempfile
-                            with tempfile.NamedTemporaryFile(dir=folder, suffix='.pending', delete=False) as stream:
-                                temporary = Path(stream.name)
-                                stream.write(raw)
-                                stream.flush()
-                                os.fsync(stream.fileno())
-                            try:
-                                check_execution()
-                                temporary.replace(path)
-                            finally:
-                                temporary.unlink(missing_ok=True)
-                refs.append(MediaRef(MediaKind.IMAGE, str(path), location_type=MediaLocationType.LOCAL_PATH,
-                    metadata={'sha256': file_sha(path), 'approved_input_root': str(folder), 'pts_s': frame['pts_s']}))
+            refs = frame_refs or _frame_refs(result['frames'])
         if not refs:
             result['status'] = 'partial'
             result['steps'].append({'operation': operation.value, 'status': 'failed', 'error_code': 'required_media_reference_missing'})
@@ -182,10 +193,15 @@ def execute_media_plan(bundle: MediaBundle, plan: MediaActionPlan, *, language=N
                 check_execution()
                 if operation == MediaOperation.SAMPLE_FRAMES:
                     frames = cached['frames'] if cached else sample_frames(asset['path'], max_frames=plan.budget.max_frames or 8,
-                        frame_times_s=plan.budget.metadata.get('frame_times_s'), image_max_side=plan.budget.metadata.get('image_max_side',640))
+                        frame_times_s=plan.budget.metadata.get('frame_times_s'), image_max_side=plan.budget.metadata.get('image_max_side',640),
+                        **({'sampling':'uniform'} if plan.budget.metadata.get('sampling') == 'uniform' else {}))
                     if not frames:
                         raise ValueError('no_usable_video_frames')
                     result['frames'] = frames
+                    if plan.budget.metadata.get('visual_output') in {'frames','both'}:
+                        frame_refs = _frame_refs(frames)
+                        result['host_frames'] = [{'path': ref.uri, 'sha256': ref.metadata['sha256'],
+                                                  'pts_s': ref.metadata['pts_s']} for ref in frame_refs]
                     persist(key, {'asset': asset, 'frames': frames})
                     detail = {'frame_count': len(frames), 'frame_pts_s': [frame['pts_s'] for frame in frames],
                               'coverage': 'sample_only', 'source_exhausted': False,

@@ -36,6 +36,14 @@ def discovery_url(url: str) -> str:
     safe = canonical_url(url)
     try:
         parsed = urlsplit(safe)
+        host = parsed.hostname or ''
+        if host == 'xiaohongshu.com' or host.endswith('.xiaohongshu.com'):
+            note = re.fullmatch(r'/(?:explore|discovery/item|search_result)/([a-fA-F0-9]{24})/?', parsed.path)
+            if note:
+                return 'https://www.xiaohongshu.com/explore/'+note[1].lower()
+        if host == 'zhipin.com' or host.endswith('.zhipin.com'):
+            if re.fullmatch(r'/job_detail/[A-Za-z0-9_-]+\.html', parsed.path):
+                return 'https://www.zhipin.com'+parsed.path
         query = [(k,v) for k,v in parse_qsl(parsed.query,keep_blank_values=True)
                  if not k.lower().startswith("utm_") and k.lower() not in {"gclid","fbclid","msclkid"}]
         return urlunsplit((parsed.scheme,parsed.netloc,parsed.path,urlencode(query),""))

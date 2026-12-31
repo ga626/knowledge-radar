@@ -3,7 +3,7 @@
 来源：入口中立的类型化应用合同。禁止手改；MCP可能包result，表中是解包后的业务合同。
 错误信封独立列出；CLI按需暴露同源能力。
 
-合同指纹：`58ffaf8af33addac27cd0b20b19ca281a41b8c0a7239b543c1f4ff8c8097c2d0`
+合同指纹：`aaca73bc2d2fa992562165853046edc27b365b79c2362049c60cb88ac7cc97d4`
 
 ## advance_research_candidate
 
@@ -2602,6 +2602,16 @@
             "title": "Max Frames",
             "type": "integer"
           },
+          "sampling": {
+            "default": "scene",
+            "description": "分时段优先画面变化或均匀抽样。明确秒点优先。",
+            "enum": [
+              "scene",
+              "uniform"
+            ],
+            "title": "Sampling",
+            "type": "string"
+          },
           "video_height": {
             "default": 480,
             "description": "明确需要细节时提高下载分辨率；下载大小保护不变。",
@@ -2609,6 +2619,17 @@
             "minimum": 480,
             "title": "Video Height",
             "type": "integer"
+          },
+          "visual_output": {
+            "default": "model",
+            "description": "frames 只交本地抽帧供宿主看图；both 另做模型分析；model 保留原分析策略。",
+            "enum": [
+              "model",
+              "frames",
+              "both"
+            ],
+            "title": "Visual Output",
+            "type": "string"
           }
         },
         "title": "MediaReadOptions",
@@ -4759,6 +4780,12 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
     },
     "additionalProperties": false,
     "properties": {
+      "candidates_only": {
+        "default": false,
+        "description": "仅保留小红书笔记、招聘岗位或脉脉讨论链接。须指定对应 include_domains。",
+        "title": "Candidates Only",
+        "type": "boolean"
+      },
       "complementary_providers": {
         "default": [],
         "description": "Agent明确选择的互补来源，最多六个已配置来源或实例；为空时按缺口顺序补查，不全源扇出。",
@@ -8964,6 +8991,19 @@ B站视频搜索。
     },
     "additionalProperties": false,
     "properties": {
+      "feed": {
+        "default": "keyword",
+        "description": "关键词、热门视频、相关视频、热搜词或时间弹幕。相关/弹幕传 BV 号或分P链接，热门/热搜传空字符串。",
+        "enum": [
+          "keyword",
+          "popular",
+          "related",
+          "trending",
+          "danmaku"
+        ],
+        "title": "Feed",
+        "type": "string"
+      },
       "keyword": {
         "description": "B站搜索关键词。返回视频标题、URL、UP 主、简介、播放/互动数据和发布时间等元数据。",
         "title": "Keyword",
@@ -9010,6 +9050,13 @@ B站视频搜索。
         "description": "可选的 kr_research 任务 ID；提供后返回 research_receipt。",
         "title": "Research Task Id",
         "type": "string"
+      },
+      "start_s": {
+        "default": 0,
+        "description": "弹幕样本的起始播放秒。",
+        "minimum": 0,
+        "title": "Start S",
+        "type": "number"
       }
     },
     "required": [
@@ -9490,6 +9537,12 @@ gh与REST是同一只读API的传输。身份在请求前冻结，错误/空结�
         "title": "Platform",
         "type": "string"
       },
+      "public_only": {
+        "default": false,
+        "description": "只查公开岗位或讨论线索，不启动站内登录。",
+        "title": "Public Only",
+        "type": "boolean"
+      },
       "request_id": {
         "default": "",
         "description": "可选的调用者动作ID。写动作重试必须沿用原ID；不同意图用新ID。查询旧回执用get_task_status(receipt_request_id=...)。",
@@ -9514,6 +9567,13 @@ gh与REST是同一只读API的传输。身份在请求前冻结，错误/空结�
         "default": "",
         "description": "所属 kr_research 任务 ID；提供后记录本次招聘调用与结果回执。",
         "title": "Research Task Id",
+        "type": "string"
+      },
+      "v2ex_node": {
+        "default": "jobs",
+        "description": "V2EX 默认 jobs；hot 热门，latest 最新，也可指定节点名。",
+        "pattern": "^[a-zA-Z0-9_]{1,40}$",
+        "title": "V2Ex Node",
         "type": "string"
       }
     },
@@ -10038,13 +10098,14 @@ gh与REST是同一只读API的传输。身份在请求前冻结，错误/空结�
       },
       "search_type": {
         "default": "all",
-        "description": "内容类型过滤。all/normal 为综合，image 为图文，video 为视频，force_probe 为低频诊断探测。",
+        "description": "public_index 仅公开笔记链接，不打开浏览器。内容类型过滤。all/normal 为综合，image 为图文，video 为视频，force_probe 为低频诊断探测。",
         "enum": [
           "all",
           "image",
           "video",
           "normal",
-          "force_probe"
+          "force_probe",
+          "public_index"
         ],
         "title": "Search Type",
         "type": "string"
@@ -10068,7 +10129,7 @@ gh与REST是同一只读API的传输。身份在请求前冻结，错误/空结�
 YouTube 公开视频搜索。
 
 返回视频标题、URL、频道、摘要、发布时间和平台元数据。
-需要 YouTube API 配置；不访问未公开、会员或地区受限内容。
+有密钥时使用官方 API，未配置时读取公开搜索首页的视频卡片；不访问未公开、会员或地区受限内容。
 
 ```json
 {
@@ -10265,6 +10326,12 @@ YouTube 公开视频搜索。
         "maxLength": 4096,
         "title": "Page Token",
         "type": "string"
+      },
+      "public_only": {
+        "default": false,
+        "description": "只搜公开首页，无需密钥，不接受 API 翻页令牌。",
+        "title": "Public Only",
+        "type": "boolean"
       },
       "request_id": {
         "default": "",

@@ -598,6 +598,21 @@ def _dedupe(items: List[AcademicWork]) -> List[AcademicWork]:
             links = list(dict.fromkeys(list(previous.raw.get('fulltext_candidate_urls') or []) +
                 _work_links(previous) + _work_links(item)))
             raw = {**item.raw, **previous.raw, 'source_records': records, 'fulltext_candidate_urls': links}
+            if doi and item.version not in ('unknown', '', None):
+                locations = {}
+                for source in (previous, item):
+                    for entry in source.raw.get('full_text_urls') or []:
+                        if not isinstance(entry, dict) or entry.get('availabilityCode') != 'OA':
+                            continue
+                        url = entry.get('url')
+                        if (not isinstance(url,str) or not url.startswith(('https://','http://')) or
+                                entry.get('version') not in (None,'',item.version)):
+                            continue
+                        locations.setdefault(url, {**entry, 'provider_id':entry.get('provider_id') or _work_provider_id(source),
+                                                   'version':item.version})
+                if locations:
+                    raw['full_text_urls'] = sorted(locations.values(), key=lambda e:
+                        str(e.get('documentStyle','')).lower() not in {'html','xml'})
             # 书目聚合不是版本核实或权限升级，任一明确禁止都不能被另一条记录覆盖。
             raw['edition_merge_verification'] = 'unverified' if item.version == 'unknown' else 'declared_version_match'
             for permission in ('read_allowed', 'download_allowed', 'cloud_processing_allowed', 'evidence_storage_allowed'):
@@ -626,7 +641,7 @@ def _work_links(work):
     primary = raw.get('primary_location') or {}
     links += [primary.get('pdf_url'), primary.get('landing_page_url')]
     links += [entry.get('url') for entry in raw.get('full_text_urls', [])
-              if isinstance(entry, dict) and entry.get('availabilityCode') == 'OA']
+              if isinstance(entry, dict) and entry.get('availabilityCode') == 'OA' and entry.get('version') in (None,'',work.version)]
     links += raw.get('source_fulltext_urls') or []
     return [value for value in links if isinstance(value, str) and value.startswith(('http://', 'https://'))]
 

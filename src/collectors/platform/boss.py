@@ -157,11 +157,15 @@ def _map_response(response: dict, *, operation: str):
             ids.add(job_id)
             salary = str(item.get('salary') or '').strip()
             raw = str(item.get('salary_raw') or salary)
-            if item.get('salary_status') == 'obfuscated_dom' or any('\ue000' <= c <= '\uf8ff' for c in raw + salary):
+            if item.get('salary_source') == 'job_list' and item.get('salary_status') == 'readable_list':
+                raw = salary
+            if item.get('salary_conflict'):
+                item.update(salary='', salary_raw=raw, salary_status='conflict', salary_claim_allowed=False)
+            elif item.get('salary_status') == 'obfuscated_dom' or any('\ue000' <= c <= '\uf8ff' for c in raw + salary):
                 item.update(salary='', salary_raw=raw, salary_status='obfuscated_dom', salary_claim_allowed=False)
             else:
                 item.update(salary=salary, salary_raw=raw, salary_claim_allowed=bool(salary),
-                            salary_status='readable_dom' if salary else 'missing')
+                            salary_status=('readable_list' if item.get('salary_source')=='job_list' else 'readable_dom') if salary else 'missing')
             item['missing_fields'] = [key for key in ('title', 'company', 'salary') if not item.get(key)]
             normalized.append(item)
         return {

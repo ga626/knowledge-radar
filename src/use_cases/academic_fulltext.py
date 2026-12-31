@@ -11,7 +11,8 @@ def _selected_location(work, url):
     if parsed.scheme == 'https' and parsed.hostname and not parsed.username and not parsed.password:
         for location in work.raw.get('full_text_urls') or []:
             if (isinstance(location, dict) and location.get('availabilityCode') == 'OA'
-                    and location.get('documentStyle') in {'html', 'xml', 'pdf'} and location.get('url') == url):
+                    and location.get('version') in (None,'',work.version)
+                    and str(location.get('documentStyle','')).lower() in {'html', 'xml', 'pdf'} and location.get('url') == url):
                 return url
     raise ValueError('academic_reference_url_mismatch')
 
@@ -162,7 +163,7 @@ def _execute(payload, processing_key):
         **({'exact_location':True} if selected_location else {}),
         timeout_s=float(payload.get('timeout_s', 600)), include_ocr=payload.get('include_ocr'))
     check_execution()
-    academic = {**work_identity(work), 'doi':work.doi, 'version':work.version,
+    academic = {**work_identity(work), 'doi':work.doi, 'version':work.version, 'year':work.year,
                 'license':work.license, 'license_scope':work.license_scope,
                 'document_type':work.document_type, 'provider_id':provider,
                 'bibliographic_source_url':work.url, 'verification_status':work.verification_status,

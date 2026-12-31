@@ -125,13 +125,13 @@ def probe_from_error(
 _ROUTES = {
     'boss': {'search': ['opencli_dom', 'matched_list_fields', 'public_index_candidates'],
              'detail': ['opencli_dom'], 'salary': ['visible_text', 'optional_region_ocr']},
-    'xiaohongshu': {'search': ['opencli_visible_cards'], 'detail': ['opencli_note'],
+    'xiaohongshu': {'search': ['opencli_visible_cards','public_index_candidates'], 'detail': ['opencli_note'],
                     'comments': ['opencli_thread'], 'media': ['note_media']},
-    'maimai': {'search': ['community_search'], 'detail': ['community_share'], 'comments': ['community_thread']},
+    'maimai': {'search': ['community_search','public_index_candidates'], 'detail': ['community_share'], 'comments': ['community_thread']},
     'wechat': {'search': ['public_index', 'weread'], 'detail': ['article_http', 'explicit_opencli']},
-    'bilibili': {'search': ['video_search'], 'detail': ['video_info'],
+    'bilibili': {'search': ['video_search', 'popular', 'related', 'trending', 'danmaku'], 'detail': ['video_info'],
                  'comments': ['roots_pins_replies'], 'transcript': ['subtitles', 'authorized_asr']},
-    'youtube': {'search': ['data_api'], 'detail': ['data_api'], 'comments': ['data_api'],
+    'youtube': {'search': ['data_api', 'public_video_cards'], 'detail': ['data_api'], 'comments': ['data_api'],
                 'transcript': ['subtitle_tracks', 'optional_browser_transcript', 'authorized_local_asr']},
 }
 _SEARCH = {'search_recruitment': ('boss', 'maimai'), 'search_xiaohongshu': ('xiaohongshu',),

@@ -833,7 +833,7 @@ def _reading_steps(snapshot: dict[str, Any]) -> dict[str, list[tuple[str, str]]]
     asr = component_plan(ASR_COMPONENT)
     return {
         'research_sources': [
-            ('YouTube 搜索、简介和评论', '已配置，实际权限和额度待核验' if 'YOUTUBE_API_KEY' in configured else '需配置 YouTube Data API'),
+            ('YouTube 搜索、简介和评论', '已配置，实际权限和额度待核验' if 'YOUTUBE_API_KEY' in configured else '可免密钥搜首页，官方分页、简介和评论需配置 YouTube Data API'),
             ('已知链接的字幕', '已检测到字幕组件，能否读取取决于视频' if captions else '未检测到字幕组件，浏览器补读受任务设置限制'),
             ('B 站视频', '搜索、简介、评论和字幕分别核验，不预先下载视频'),
             ('学术资料', '先查题录和摘要；按访问权限读全文，只对指定扫描页做 OCR'),

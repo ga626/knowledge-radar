@@ -77,6 +77,7 @@ const enrich = (rows, state) => {
   if (!state?.items?.length || !state.query || state.url !== location.href) return {};
   const params = new URL(state.url).searchParams;
   const byId = new Map();
+  const disputed = new Set();
   let observation = 'no_list_response';
   for (const row of rows) {
     try {
@@ -90,7 +91,13 @@ const enrich = (rows, state) => {
       const body = typeof row.responsePreview==='string'?JSON.parse(row.responsePreview):row.responsePreview;
       if (body?.code !== 0 || !Array.isArray(body.zpData?.jobList)) continue;
       observation = 'no_matching_id';
-      for (const job of body.zpData.jobList) if (job?.encryptJobId) byId.set(job.encryptJobId,job);
+      for (const job of body.zpData.jobList) {
+        const id = job?.encryptJobId;
+        if (!id) continue;
+        const prior = byId.get(id);
+        if (prior?.salaryDesc && job.salaryDesc && prior.salaryDesc !== job.salaryDesc) disputed.add(id);
+        byId.set(id,job);
+      }
     } catch { /* Invalid previews leave the visible result intact. */ }
   }
   let matched_jobs = 0;
@@ -100,9 +107,14 @@ const enrich = (rows, state) => {
     matched_jobs++;
     const clean = value => typeof value === 'string' ? value.trim() : '';
     const city = clean(job.cityName);
+    const listed = clean(job.salaryDesc);
+    const masked = /[\uE000-\uF8FF]/u.test(item.salary || '');
+    const useList = !disputed.has(item.id) && (!item.salary || masked) && /^(?:面议|\d+(?:\.\d+)?(?:[-~]\d+(?:\.\d+)?)?(?:[Kk万]|元)(?:[·•]\d+薪|\/[天月年时])?)$/.test(listed);
+    const conflict = !masked && item.salary && listed && !/[\uE000-\uF8FF]/u.test(listed) && item.salary !== listed;
     return {...item, title:item.title || clean(job.jobName), company:item.company || clean(job.brandName),
       city:city || item.city, rendered_location:item.city, location_source:city?'job_list':'dom',
-      salary:item.salary || clean(job.salaryDesc), salary_source:item.salary?'dom':'job_list'};
+      salary:useList?listed:item.salary, salary_source:useList?'job_list':'dom',
+      salary_status:useList?'readable_list':item.salary_status, salary_conflict:disputed.has(item.id) || Boolean(conflict)};
   });
   return {items, matched_jobs, list_observation:matched_jobs?'joined':observation};
 };

@@ -62,7 +62,7 @@ class VideoInfo:
 @dataclass
 class ProcessingResult:
     """视频处理完整结果"""
-    score: int
+    score: Optional[int]
     decision: str
     summary: str
     scoring_rationale: str
@@ -522,25 +522,30 @@ class VideoProcessor:
         else:
             self._log("层1-摘要", f"跳过摘要（{orig_chars} ≤ {SUMMARIZE_THRESHOLD_CHARS}）")
 
-        # ── 层2: 评分 ──
-        self._log("层2-评分", "调用 LLM...")
-        score, rationale, score_model = _score_density(
-            title=video.title,
-            description=video.description,
-            summary=summary,
-            comments=video.filtered_comments,
-            is_summarized=was_summarized,
-        )
-        adjusted_score, adjustment_reason = _visual_dependency_adjustment(video, score)
-        if adjusted_score != score:
-            self._log("层2-视觉校准", f"{score}/10 → {adjusted_score}/10 | {adjustment_reason}")
-            rationale = f"{rationale}；{adjustment_reason}"
-            score = adjusted_score
-        self._log("层2-评分完成", f"{score}/10 | 模型: {score_model} | {rationale[:50]}...")
+        if force_deep and not skip_deep:
+            # A separate text model must not block an already requested visual read.
+            score, rationale, score_model = None, '已指定画面分析，未评分', ''
+            decision = 'FULL_ANALYSIS'
+        else:
+            # ── 层2: 评分 ──
+            self._log("层2-评分", "调用 LLM...")
+            score, rationale, score_model = _score_density(
+                title=video.title,
+                description=video.description,
+                summary=summary,
+                comments=video.filtered_comments,
+                is_summarized=was_summarized,
+            )
+            adjusted_score, adjustment_reason = _visual_dependency_adjustment(video, score)
+            if adjusted_score != score:
+                self._log("层2-视觉校准", f"{score}/10 → {adjusted_score}/10 | {adjustment_reason}")
+                rationale = f"{rationale}；{adjustment_reason}"
+                score = adjusted_score
+            self._log("层2-评分完成", f"{score}/10 | 模型: {score_model} | {rationale[:50]}...")
 
-        # ── 层2: 决策 ──
-        decision = _decide(score)
-        self._log("层2-决策", f"评分 {score} → {decision}")
+            # ── 层2: 决策 ──
+            decision = _decide(score)
+            self._log("层2-决策", f"评分 {score} → {decision}")
 
         result = ProcessingResult(
             score=score,
@@ -555,7 +560,7 @@ class VideoProcessor:
 
         # ── 层3: 精品通道（仅在 FULL_ANALYSIS 时触发）──
         if (decision == "FULL_ANALYSIS" or force_deep) and not skip_deep:
-            self._log("层3-精品通道", "评分≥7，启动千问多模态深度分析...")
+            self._log("层3-精品通道", "启动千问多模态深度分析...")
             try:
                 deep_result = deep_analyze_video(video, summary)
                 result.deep_analysis = deep_result

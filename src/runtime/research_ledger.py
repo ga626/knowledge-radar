@@ -152,6 +152,17 @@ def _append_event(payload, kind, *, source_ecology='', tool='', language='', int
     return event
 
 
+def _candidate_source_key(url):
+    # Only collapse known platform aliases. A page query can otherwise identify a different document.
+    from generic_web.url_policy import canonical_url
+    from kr_core.source_urls import discovery_url
+    clean = canonical_url(url)
+    alias = discovery_url(url)
+    if re.fullmatch(r'https://www\.(?:xiaohongshu\.com/explore/[0-9a-f]{24}|zhipin\.com/job_detail/[a-zA-Z0-9_-]+\.html)', alias):
+        clean = alias
+    return hashlib.sha256(clean.encode()).hexdigest()
+
+
 def _candidate_identity(item: dict[str, Any], ecology: str) -> str:
     from .research_index import identity
     return identity(item, ecology)
@@ -204,8 +215,9 @@ def record_tool_receipt(
             receipt["elapsed_s"] = round(float(elapsed_s), 3)
         if isinstance(result, dict):
             from generic_web.url_policy import canonical_url
-            receipt['source_keys'] = sorted({hashlib.sha256(canonical_url(str(result[key])).encode()).hexdigest()
-                for key in ('url', 'source_url') if result.get(key)})
+            receipt['source_keys'] = sorted({digest for key in ('url', 'source_url') if result.get(key)
+                for digest in (_candidate_source_key(str(result[key])), hashlib.sha256(canonical_url(str(result[key])).encode()).hexdigest())
+                })
             # Only preserve server-produced fixed asset identities and task IDs;
             # raw queries, source text and account data remain outside the ledger.
             receipt["evidence_versions"] = [
@@ -499,7 +511,7 @@ def link_tool_result(*, task_id, tool, result, receipt):
                 repository_url = 'https://github.com/' + repository
     if not url:
         return {'association': 'ambiguous_no_source_identity'}
-    source_key = hashlib.sha256(canonical_url(url).encode()).hexdigest()
+    source_keys = {_candidate_source_key(url),hashlib.sha256(canonical_url(url).encode()).hexdigest()}
     with _ledger_guard(task_id):
         payload = _read(task_id)
         if receipt.get('receipt_kind') == 'background_completion' and receipt.get('status') == 'partial':
@@ -507,7 +519,7 @@ def link_tool_result(*, task_id, tool, result, receipt):
             if any(row.get('receipt_kind') == 'background_completion' and row.get('status') != 'partial'
                    and tasks.intersection(row.get('background_task_ids', [])) for row in payload.get('tool_receipts', [])):
                 return {'association': 'superseded_background_result'}
-        matches = [row for row in payload.get('candidate_pool', []) if row.get('source_key') == source_key]
+        matches = [row for row in payload.get('candidate_pool', []) if row.get('source_key') in source_keys]
         if not matches and repository_url:
             repository_key = hashlib.sha256(canonical_url(repository_url).encode()).hexdigest()
             matches = [row for row in payload.get('candidate_pool', []) if row.get('source_key') == repository_key]
@@ -562,8 +574,7 @@ def record_candidates(
                     "discovery_receipt_ids": [], "verification": "declared",
                 }
                 if item.get('url'):
-                    from generic_web.url_policy import canonical_url
-                    candidate['source_key'] = hashlib.sha256(canonical_url(str(item['url'])).encode()).hexdigest()
+                    candidate['source_key'] = _candidate_source_key(str(item['url']))
                 payload["candidate_pool"].append(candidate)
                 known[candidate_id] = candidate
                 changed = True

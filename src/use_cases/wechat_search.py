@@ -22,6 +22,17 @@ def relevance(item, query):
     return "metadata_match" if any(t in text for t in terms if t not in {"api","http","https","and","the"}) else "needs_detail_review"
 
 
+def relevant_candidate(row, query, account_hint):
+    title = str(row.get('title') or '').strip()
+    if not title or title.lower().startswith(('http://', 'https://')):
+        return False
+    text = ' '.join(str(row.get(k) or '') for k in ('title', 'snippet', 'summary', 'account', 'publisher')).casefold()
+    if account_hint.strip() and account_hint.strip().casefold() not in text:
+        return False
+    terms = query.casefold().split()
+    return bool(terms) and all(term in text for term in terms)
+
+
 def execute(query, *, cache, record_evidence, limit=10, freshness="", account_hint="", source="auto",
             page=1, timeout_s=40, web_execute=None, weread_execute=None):
     from use_cases.web_search import execute as public_execute
@@ -50,12 +61,19 @@ def execute(query, *, cache, record_evidence, limit=10, freshness="", account_hi
                 remaining = deadline-time.monotonic()
                 if remaining <= 0:
                     break
-                result = public(WebSearchRequest(query=q,limit=min(limit,10),freshness=freshness,
-                    options={"timeout_s":remaining,"wechat_contract":wechat.CONTRACT}), cache=cache,record_evidence=lambda *a:None)
+                try:
+                    result = public(WebSearchRequest(query=q,limit=min(limit,10),freshness=freshness,
+                        options={"timeout_s":remaining,"wechat_contract":wechat.CONTRACT}), cache=cache,record_evidence=lambda *a:None)
+                except ExecutionStopped:
+                    raise
+                except Exception as exc:
+                    result = {'error':{'type':'public_query_failed','exception_type':type(exc).__name__,'retryable':False}}
                 attempts.append({"query":q,"provider":result.get("provider"),"error":result.get("error"),
                                  "attempted_providers":result.get("attempted_providers",[]),"metadata":result.get("metadata",{})})
                 candidates.extend(result.get("acquired_items") or result.get("items") or [])
-                if sum(wechat.article_url(r.get("url","")) for r in candidates) >= limit:
+                qualified = {wechat.article_identity(row['url']) for row in candidates
+                             if wechat.article_url(row.get('url', '')) and relevant_candidate(row, clean, account_hint)}
+                if len(qualified) >= limit:
                     break
             errors = [r["error"] for r in attempts if r.get("error")]
             return {"provider":"public_search","items":candidates,"acquired_items":candidates,
@@ -97,6 +115,9 @@ def execute(query, *, cache, record_evidence, limit=10, freshness="", account_hi
                 if not title or title.lower().startswith(('https://','http://')):
                     item = {**item, 'title':'', 'title_status':'awaiting_article_body'}
                 if key in seen:
+                    for field in ('account','publisher','published_at','author','snippet'):
+                        if not seen[key].get(field) and item.get(field):
+                            seen[key][field] = item[field]
                     if not seen[key].get('title') and item.get('title'):
                         seen[key].update(title=item['title'], title_status='observed_in_other_source')
                         seen[key]['relevance_status'] = relevance(seen[key],clean)
@@ -110,7 +131,8 @@ def execute(query, *, cache, record_evidence, limit=10, freshness="", account_hi
                     "recommended_extract_tool":"get_content_detail" if resolved else None,"detail_tool":"get_content_detail" if resolved else None,
                     "detail_mode":"wechat_readonly","body_fetched":False,"resolution_status":"resolved" if resolved else "article_url_unresolved"}
         all_items = list(seen.values())
-        shown = sorted(all_items,key=lambda r:r["relevance_status"]!="metadata_match")[:limit]
+        shown = sorted(all_items, key=lambda r: (not relevant_candidate(r, clean, account_hint),
+                                                r["relevance_status"] != "metadata_match"))[:limit]
         incomplete = [r for r in outcomes if r.get("error") or r.get("status") in {"partial","failed","waiting_for_user"}]
         status = "partial" if all_items and incomplete else "ok" if all_items else "failed" if incomplete else "empty"
         result = {"query":clean,"platform":"微信","provider":"wechat_discovery","status":status,

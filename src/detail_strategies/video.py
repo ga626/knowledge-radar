@@ -119,7 +119,16 @@ def enhance_video_detail(request, collected):
             complete = bool(data.get('transcript')) and result['status'] == 'acquired'
             data['part_scope'] = {**scope, 'complete': complete,
                 'completed_pages': scope['selected_pages'] if complete else []}
-    if visual and result.get('frames'):
+    if media_options['visual_output'] in {'frames','both'}:
+        wanted = len(media_options.get('frame_times_s') or []) or 1
+        if len(result.get('host_frames') or []) < wanted:
+            data['enhancement_status'] = 'partial'
+        if data.get('part_scope') and not request.options.get('include_transcript'):
+            scope = data['part_scope']
+            complete = data['enhancement_status'] == 'ok'
+            data['part_scope'] = {**scope, 'complete': complete,
+                                  'completed_pages': scope['selected_pages'] if complete else []}
+    if visual and media_options['visual_output'] != 'frames' and result.get('frames'):
         from runtime.video_analysis import analyze_video_evidence
         from runtime.resource_concurrency import ResourceDeferred
         from runtime.execution_context import ExecutionStopped
@@ -154,7 +163,7 @@ def _enhance_parts(request, collected):
         outcomes.append(outcome)
         text = outcome.get('transcript', '')
         page = row.get('page', 1)
-        done = bool(text) and outcome.get('enhancement_status') == 'ok'
+        done = (bool(text) or not request.options.get('include_transcript')) and outcome.get('enhancement_status') == 'ok'
         if done:
             completed.append(page)
         if text:

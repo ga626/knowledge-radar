@@ -222,7 +222,9 @@ def test_interaction_and_unknown_outcome_are_not_retryable_success():
 
 
 def test_declared_routes_are_read_only_capabilities_and_scoped_to_search():
-    assert operation_routes("search_xiaohongshu") == {"xiaohongshu":{"search":["opencli_visible_cards"]}}
+    assert operation_routes("search_xiaohongshu") == {"xiaohongshu":{"search":["opencli_visible_cards", "public_index_candidates"]}}
+    assert operation_routes()["xiaohongshu"]["detail"] == ["opencli_note"]
+    assert operation_routes()["xiaohongshu"]["comments"] == ["opencli_thread"]
     assert operation_routes()["wechat"]["detail"] == ["article_http", "explicit_opencli"]
 
 
@@ -247,5 +249,5 @@ def test_application_result_and_capability_catalog_expose_scoped_contracts():
     result=application.invoke("search_bilibili", {}, operation=op)
     assert result["platform_operations"]["states"]["search"] == "partial"
     capabilities=composition.get_capabilities(summary=True, tool_name="search_xiaohongshu")
-    assert capabilities["platform_routes"] == {"xiaohongshu":{"search":["opencli_visible_cards"]}}
+    assert capabilities["platform_routes"] == {"xiaohongshu":{"search":["opencli_visible_cards", "public_index_candidates"]}}
     assert capabilities["platform_routes_scope"] == "declared_routes_not_live_probes"

@@ -32,6 +32,8 @@ class TaskLimitOptions(BaseModel):
 
 class MediaReadOptions(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
+    visual_output: Literal['model','frames','both'] = Field(default='model', description='frames 只交本地抽帧供宿主看图；both 另做模型分析；model 保留原分析策略。')
+    sampling: Literal['scene','uniform'] = Field(default='scene', description='分时段优先画面变化或均匀抽样。明确秒点优先。')
     max_frames: int = Field(default=8, ge=1, le=32)
     frame_times_s: list[float] | None = Field(default=None, max_length=32, description='明确疑点的秒位置；未填按全片增量采样。')
     image_max_side: int = Field(default=640, ge=640, le=1920)
