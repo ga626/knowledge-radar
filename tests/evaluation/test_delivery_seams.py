@@ -88,6 +88,22 @@ def test_ci_partitions_never_duplicate_host_or_scale():
     assert ci.SCALE_NODES[0] in parts['offline']['deselect']
 
 
+def test_archive_work_moves_once_and_retains_offline_exclusions():
+    archive = 'tests/test_research_archive.py'
+    review = 'tests/test_research_review_contracts.py'
+    excluded = archive + '::test_private'
+    scope = {'nodes': [archive, review, 'tests/test_other.py'], 'deselect': [excluded]}
+    parts = ci.partition_scope(scope)
+    assert parts['offline']['nodes'] == ['tests/test_other.py']
+    assert set(parts['host']['nodes']) == {archive, review}
+    assert parts['host']['deselect'] == [excluded]
+    # A selected function must not pull in the rest of its file or a scale run.
+    single = archive + '::test_storage_reservations_and_quarantine_count'
+    parts = ci.partition_scope({'nodes': [single]})
+    assert parts['host']['nodes'] == [single] and not parts['offline']['nodes']
+    assert not any(ci._covers(h, single) for h in ci.HOST_NODES)
+
+
 def test_reuse_requires_trusted_complete_tree_environment_and_intact_evidence(tmp_path):
     from scripts.kr_eval.core import file_hash
     evidence = tmp_path / 'junit.xml'
@@ -152,3 +168,24 @@ def test_changed_paths_explicitly_decodes_git_utf8_on_non_utf8_windows(monkeypat
         return SimpleNamespace(returncode=0,stdout='docs/脚本清单.md\n')
     monkeypatch.setattr(ci.subprocess,'run',git)
     assert ci.changed_paths(tmp_path,'base') == ['docs/脚本清单.md']
+
+
+def test_offline_policy_blocks_ddgs_before_native_transport():
+    import subprocess
+    import sys
+    from pathlib import Path
+    # Exercise the process-wide policy in a child. A null client cannot send
+    # anything even if the guard is missing.
+    subprocess.run([sys.executable, '-c', """
+import sys
+sys.path.insert(0, sys.argv[1])
+from scripts.kr_eval.offline_guard import install_network_policy
+from ddgs.http_client import HttpClient
+install_network_policy()
+try:
+    HttpClient.request(None, 'GET', 'https://example.invalid/')
+except RuntimeError as exc:
+    assert 'EVAL_OFFLINE_POLICY' in str(exc)
+else:
+    raise AssertionError('DDGS request not blocked')
+""", str(Path(__file__).resolve().parents[2])], check=True, timeout=20)

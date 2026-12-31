@@ -221,7 +221,15 @@ def test_kr_chain_from_search_to_models_and_immutable_archive(fixture_root,monke
     class Response:
         def __init__(self,url): self.content=image.getvalue() if url.endswith('.jpg') else video.getvalue()
         def raise_for_status(self): pass
-    monkeypatch.setattr(url_policy,"guarded_fetch",lambda url,**kwargs:fetched.append(url) or Response(url))
+    def fetch(url, **kwargs):
+        fetched.append(url)
+        response = Response(url)
+        if url.endswith('.mp4'):
+            sink = kwargs['stream_target'](len(response.content))
+            sink.write(response.content)
+            response.content = b''
+        return response
+    monkeypatch.setattr(url_policy,"guarded_fetch",fetch)
     monkeypatch.setattr(optional_media,"run_optional",lambda payload:models.append(payload['component']) or
         {"status":"acquired","component":payload['component'],"text":"可归档的模型结果"})
     ensure_bindings()

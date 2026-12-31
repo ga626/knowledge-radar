@@ -108,13 +108,13 @@ class ResearchFinding(Contract):
 
 class DeliveryOptions(Contract):
     result_state: Literal['completed', 'partial', 'cancelled', 'no_result']
-    tools: list[str] = Field(default_factory=list, max_length=40)
-    sources: list[IntakeSource] = Field(default_factory=list, max_length=100)
+    tools: list[str] = Field(default_factory=list)
+    sources: list[IntakeSource] = Field(default_factory=list)
     batch_ids: list[str] = Field(default_factory=list, max_length=1000)
     version: str = Field(default='final', min_length=1, max_length=48)
     previous_version: str = Field(default='', max_length=48)
     expected_revision: int | None = Field(default=None, ge=0)
-    findings: list[ResearchFinding] = Field(default_factory=list, max_length=60)
+    findings: list[ResearchFinding] = Field(default_factory=list)
 
     @model_validator(mode='after')
     def roles(self):
@@ -141,9 +141,9 @@ class ReceiveResearch(IntakeStatus):
     research_task_id: str = Field(default="", pattern="^(?:[A-Za-z0-9_-]{1,96})?$")
     local_report_path: str = Field(default="", max_length=1024)
     local_only: bool = False
-    tools: list[str] = Field(default_factory=list, max_length=40)
+    tools: list[str] = Field(default_factory=list)
 
-    sources: list[IntakeSource] = Field(default_factory=list, max_length=100,
+    sources: list[IntakeSource] = Field(default_factory=list,
         description="Producer-observed sources, including uncited material. Link-only entries carry no document text.")
 
     @field_validator("occurred_at")
@@ -157,7 +157,7 @@ class ReceiveResearch(IntakeStatus):
     @field_validator("content")
     @classmethod
     def bounded_body(cls, value):
-        if len(value.encode("utf-8")) > 2 * 1024 * 1024:
+        if len(value.encode("utf-8")) > 8 * 1024 * 1024:
             raise ValueError("report_too_large")
         return value
 
@@ -431,7 +431,7 @@ class ResearchIntake:
             "archive": details,
         }
 
-    def receive(self, request, *, defer=False):
+    def receive(self, request, *, defer=False, native_batches=()):
         key = receipt_id(request)
         body = request.model_dump_json()
         # Keep the pre-batch receipt fingerprint byte-compatible.
@@ -452,6 +452,14 @@ class ResearchIntake:
                 raise ValueError('multiple_historical_intakes_review_required')
             if owners and owners[0][0] != key:
                 raise ValueError('use_original_delivery_identity')
+            # Insert auto-split native sources in the same transaction as their manifest.
+            # A conflict or failure must not leave a half-staged version blocking a retry.
+            for batch in native_batches:
+                if (batch.project_id, batch.research_task_id, batch.version) != scope:
+                    raise ValueError('source_batch_mismatch')
+                batch_id = digest(batch.model_dump())
+                conn.execute('INSERT OR IGNORE INTO intake_batches VALUES(?,?,?,?,?,?,?)',
+                             (*scope, batch.number, batch.total, batch_id, batch.model_dump_json()))
             if request.result_state != 'awaiting_summary':
                 batches = conn.execute('SELECT id,total FROM intake_batches WHERE project=? AND task=? AND version=? ORDER BY number', scope).fetchall()
                 if [row[0] for row in batches] != request.batch_ids or any(row[1] != len(batches) for row in batches):
@@ -755,6 +763,9 @@ def native_registration(item):
     if not project or not intake.config(project):
         return {
             "status": "context_pending",
+            "missing_fields": (["project_id"] if not project else []) + ["local_grant_id", "local_report_path"],
+            "vault_grant_required": not item.get('archive_local_only', False),
+            "blocks_research": False, "automatic_replay": False,
             "next_action": "bind_context or configure explicit project destinations",
         }
     task = item["research_task_id"]
@@ -778,6 +789,24 @@ def native_registration(item):
     if existing["status"] != "not_found":
         return existing
     return intake.receive(request)
+
+
+def _native_batches(sources, project, task, version):
+    groups, current, size = [], [], 0
+    for source in sources:
+        length = len(source.text.encode('utf-8'))
+        if current and (len(current) >= 100 or size + length > 2 * 1024 * 1024):
+            groups.append(current)
+            current, size = [], 0
+        current.append(source)
+        size += length
+    if current:
+        groups.append(current)
+    if len(groups) <= 1:
+        return []
+    return [SourceBatch(action='stage_research_sources', project_id=project, research_task_id=task,
+                        version=version, number=i, total=len(groups), sources=group)
+            for i, group in enumerate(groups, 1)]
 
 
 def native_closeout(item, report_path, *, store=None, summary_text="", delivery=None, defer=False):
@@ -835,11 +864,13 @@ def native_closeout(item, report_path, *, store=None, summary_text="", delivery=
                     if directory == root or directory.is_relative_to(root):
                         held.enter_context(pin_directory(directory))
                 guarded_path(root, path, require_file=True)
-                raw = read_observed(path, max_bytes=2 * 1024 * 1024 + 1)
-            if len(raw) > 2 * 1024 * 1024:
+                raw = read_observed(path, max_bytes=8 * 1024 * 1024 + 1)
+            if len(raw) > 8 * 1024 * 1024:
                 raise ValueError("report_too_large")
             summary_text = raw.decode("utf-8")
             report_path = str(path)
+        batches = (_native_batches(delivery.sources, project, task, version)
+                   if delivery and not delivery.batch_ids else [])
         request = ReceiveResearch(
             action="receive_research",
             project_id=project,
@@ -850,8 +881,8 @@ def native_closeout(item, report_path, *, store=None, summary_text="", delivery=
             previous_version=delivery.previous_version if delivery else '',
             source_class=owner.source_class if owner else "kr_native",
             tools=delivery.tools if delivery else [],
-            sources=delivery.sources if delivery else [],
-            batch_ids=delivery.batch_ids if delivery else [],
+            sources=delivery.sources if delivery and not batches else [],
+            batch_ids=[digest(batch.model_dump()) for batch in batches] if batches else (delivery.batch_ids if delivery else []),
             title=item.get("display_title") or str(item.get("objective") or task)[:80],
             occurred_at=owner.occurred_at if owner else item["created_at"],
             content=summary_text,
@@ -864,6 +895,6 @@ def native_closeout(item, report_path, *, store=None, summary_text="", delivery=
                 "partial" if item.get("status") == "recorded_with_gaps" else "completed"
             ),
         )
-        return intake.receive(request, defer=defer)
+        return intake.receive(request, defer=defer, native_batches=batches)
     except (ValueError, OSError, sqlite3.Error) as exc:
         return {"status": "needs_review", "reason": str(exc), "durably_received": False}

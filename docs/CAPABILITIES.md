@@ -2,7 +2,7 @@
 
 由 scripts/generate_tool_manual.py 从同一生态声明和工具合同生成；禁止手改。
 目录仅帮助Agent选择来源；注册、启用、账号就绪和真实验收分开，来源数量不决定证据饱和。
-工具合同指纹：`aaca73bc2d2fa992562165853046edc27b365b79c2362049c60cb88ac7cc97d4`
+工具合同指纹：`da54a06efeedf56cdfee974936269be615bda4ae2d35320362ab40014c2dc6ba`
 
 ## 微信公众号公开文章生态
 
@@ -16,7 +16,7 @@
 
 边界：open web index coverage is uneven；article body extraction can fail；publication time and account identity may need verification；读者留言已暂停；正文与媒体保持独立能力。
 
-## B站视频与弹幕评论生态
+## B站视频与评论生态
 
 生态：`bilibili_video_ecology`
 

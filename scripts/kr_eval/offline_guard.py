@@ -35,6 +35,10 @@ def pytest_runtest_teardown(item, nextitem):
 def install_network_policy(owned_host_process=False):
     def blocked(*args, **kwargs):
         raise RuntimeError("EVAL_OFFLINE_POLICY: real network access is forbidden in fixture runs")
+    # DDGS uses primp's native HTTP transport, outside Python's socket hooks.
+    # Tests can still substitute a deterministic HttpClient.request fixture.
+    from ddgs.http_client import HttpClient
+    HttpClient.request = blocked
     original_bind=socket.socket.bind
     original_listen=socket.socket.listen
     original_connect=socket.socket.connect

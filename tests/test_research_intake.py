@@ -352,8 +352,9 @@ def test_byte_bounds_and_invalid_role_reuse():
     data={'action':'receive_research',**fields(),'content':'汉'*(limit//3)+'ab'}
     request=ReceiveResearch.model_validate(data)
     assert len(request.content.encode())==limit
-    with pytest.raises(ValueError,match='report_too_large'):
-        ReceiveResearch.model_validate({**data,'content':request.content+'x'})
+    assert ReceiveResearch.model_validate({**data,'content':request.content+'x'}).content.endswith('abx')
+    with pytest.raises(ValueError,match='string_too_long'):
+        ReceiveResearch.model_validate({**data,'content':'汉'*(limit+1)})
     with pytest.raises(ValueError,match='distinct_agents'):
         DeliveryOptions(result_state='partial',findings=[dict(role=r,agent_id='one',phase='plan',observation='test') for r in ['reviewer','check']])
 
@@ -402,3 +403,23 @@ def test_target_check_reads_config_without_creating_or_repairing_directories(wor
     leaf.write_text('user file', encoding='utf-8')
     assert dispatch(store, 'list_targets', project_id='p')['unavailable'] == ['vault']
     assert leaf.read_text('utf-8') == 'user file'
+
+
+def test_native_automatic_batches_roundtrip_and_replay(workspace):
+    from runtime.research_intake import DeliveryOptions, native_closeout
+    store, local, vault, settings = workspace
+    dispatch(store,'configure_research_archive',**settings)
+    item=ledger.open_task(objective='study',budget='default',considered=[],task_id='batch_native',project_id='p')
+    report=local/'result.md'
+    report.write_text('证据'*360000+'END',encoding='utf-8')
+    delivery=DeliveryOptions(result_state='completed',sources=[dict(title=str(i),reference=str(i),
+        coverage='document_text',text='record'+str(i)) for i in range(101)])
+    receipt=native_closeout(item,str(report),store=store,delivery=delivery)
+    assert receipt['batch_count']==2, receipt
+    intake=ResearchIntake(store)
+    request=intake.owner('p','batch_native','final')
+    assert [x.reference for x in intake._sources(request)]==[str(i) for i in range(101)]
+    assert request.content.endswith('END')
+    assert native_closeout(item,str(report),store=store,delivery=delivery)['receipt_id']==receipt['receipt_id']
+    assert receipt['status']=='delivered', receipt
+    assert any(p.read_text('utf-8').endswith('END') or 'END' in p.read_text('utf-8') for p in vault.rglob('*.md'))

@@ -178,3 +178,15 @@ def test_three_media_counterexamples_and_queryable_pending():
     assert pending['parts']['transcript']['pending_task_ids'] == ['fake']
     assert not pending['complete']
     assert not pending['request_satisfied']
+
+
+def test_utf8_blocks_preserve_identity_offsets_and_withdrawal(tmp_path):
+    assets = EvidenceAssets(tmp_path)
+    text = '测' * (4*1024*1024//3+3) + '尾段'
+    saved = assets.put('https://example.org/block',text)
+    blocks = saved['provenance']['utf8_blocks']
+    assert len(blocks)==2 and blocks[0]['end']==blocks[1]['start'] and blocks[0]['end']%3==0
+    assert assets.fetch(saved['version_id'],start=len(text)-6)['text']==text[-6:]
+    assets.withdraw(saved['source_id'])
+    with pytest.raises(ValueError,match='withdrawn'):
+        assets.fetch(saved['version_id'])

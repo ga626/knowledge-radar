@@ -45,6 +45,16 @@ const bodySnapshot = () => {
  }
  const text=chunks.join('');
  const keys=kind==='feed'?['feedData']:['data','gossipData'];
+ const bodyParts=body=>{
+   if(body.length<=200000)return {text:body,truncated:false};
+   const parts=[];
+   for(let i=0;i<body.length;){
+     let end=Math.min(i+200000,body.length);
+     if(end<body.length && /[\uD800-\uDBFF]/.test(body[end-1]))end--;
+     parts.push(body.slice(i,end));i=end;
+   }
+   return {text:'',parts,truncated:false};
+ };
  for(const key of keys)for(const m of text.matchAll(new RegExp('"'+key+'"\\s*:\\s*','g'))){
   const raw=literal(text,m.index+m[0].length);if(!raw||Array.isArray(raw))continue;
   const nested=['feed','gossip','style44','style35','style1'].map(k=>raw[k]).find(x=>x&&typeof x==='object');
@@ -52,13 +62,13 @@ const bodySnapshot = () => {
   const rowId=String(row.fid||row.gid||row.id||'').replace(/^gossip_/,'');
   const body=row.text||row.content||row.summary||row.title||row.t;
   if(rowId===id&&typeof body==='string'&&body.trim())return {
-   schema:'maimai-body/v1',kind,target_id:id,text:body.slice(0,200000).trim(),title:String(row.title||'').slice(0,300),
-   source:'matched_flight',truncated:body.length>200000};
+   schema:'maimai-body/v1',kind,target_id:id,...bodyParts(body.trim()),title:String(row.title||'').slice(0,300),
+   source:'matched_flight'};
  }
  const element=document.querySelector('article,[class*="postContent"],[class*="feedContent"],[class*="gossipContent"]');
  const body=(element?.innerText||'').trim();
  if(body&&element.getBoundingClientRect().width>0&&element.getBoundingClientRect().height>0)return {
-  schema:'maimai-body/v1',kind,target_id:id,text:body.slice(0,200000),title:'',source:'visible_dom',truncated:body.length>200000};
+  schema:'maimai-body/v1',kind,target_id:id,...bodyParts(body),title:'',source:'visible_dom'};
  return null;
 };
 globalThis.KRSites.maimai = {

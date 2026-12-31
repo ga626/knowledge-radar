@@ -225,9 +225,15 @@ class GitHubReader:
         entry = self._entry(item['path'])
         if entry.get('mode') not in {'100644', '100755'} or entry.get('sha') != item.get('sha'):
             raise GitHubError('NONREGULAR_FILE', 'File metadata does not match a regular Git blob in the selected tree.')
-        limit = min(16 * 1024 * 1024, max(1, int(os.environ.get('KR_GITHUB_MAX_FILE_BYTES', str(2 * 1024 * 1024)))))
+        # A fixed blob size is an upper bound on this single read, not a repository-wide budget.
+        configured = os.environ.get('KR_GITHUB_MAX_FILE_BYTES')
+        limit = max(1, int(configured)) if configured else 32 * 1024 * 1024
+        limit = min(limit, 32 * 1024 * 1024)
         if int(item.get('size', limit + 1)) > limit:
-            raise GitHubError('CONTENT_TOO_LARGE', 'Source exceeds KR_GITHUB_MAX_FILE_BYTES; narrow the requested file scope.', size_bytes=item.get('size'), max_bytes=limit)
+            raise GitHubError('CONTENT_TOO_LARGE', 'File exceeds the authorized or in-memory window; supply a local copy of this commit in parts.',
+                size_bytes=item.get('size'), max_bytes=limit, commit=sha, path=path,
+                limit_source='user_setting' if configured and int(configured)<=limit else 'memory_guard')
+        limit = max(1, int(item.get('size')))
         if item.get('encoding') == 'base64':
             try:
                 raw = base64.b64decode(re.sub(r'\s+', '', item.get('content') or ''), validate=True)
@@ -251,7 +257,10 @@ class GitHubReader:
         path = item['path']
         url = 'https://github.com/' + self.github['repository'] + '/blob/' + sha + '/' + quote(path, safe='/')
         self.github.update(path=path, blob_sha=item.get('sha'), input_sha256=hashlib.sha256(raw).hexdigest(),
-                           encoding='utf-8', bytes=len(raw), content_modified=False)
+                           encoding='utf-8', bytes=len(raw), content_modified=False,
+                           blocks=[{'start':i,'end':min(i+2**21,len(raw)),
+                                    'sha256':hashlib.sha256(raw[i:i+2**21]).hexdigest()}
+                                   for i in range(0,len(raw),2**21)])
         return {'status': 'ok', 'url': url, 'title': path, 'content': text,
                 'content_format': 'markdown' if path.lower().endswith(('.md', '.markdown')) else 'code',
                 'body_complete': True, 'input_sha256': self.github['input_sha256'],

@@ -3,7 +3,7 @@
 来源：入口中立的类型化应用合同。禁止手改；MCP可能包result，表中是解包后的业务合同。
 错误信封独立列出；CLI按需暴露同源能力。
 
-合同指纹：`aaca73bc2d2fa992562165853046edc27b365b79c2362049c60cb88ac7cc97d4`
+合同指纹：`da54a06efeedf56cdfee974936269be615bda4ae2d35320362ab40014c2dc6ba`
 
 ## advance_research_candidate
 
@@ -1525,7 +1525,6 @@
             "items": {
               "$ref": "#/$defs/ResearchFinding"
             },
-            "maxItems": 60,
             "title": "Findings",
             "type": "array"
           },
@@ -1549,7 +1548,6 @@
             "items": {
               "$ref": "#/$defs/IntakeSource"
             },
-            "maxItems": 100,
             "title": "Sources",
             "type": "array"
           },
@@ -1557,7 +1555,6 @@
             "items": {
               "type": "string"
             },
-            "maxItems": 40,
             "title": "Tools",
             "type": "array"
           },
@@ -2279,7 +2276,6 @@
             "items": {
               "$ref": "#/$defs/BiliReplyPosition"
             },
-            "maxItems": 100,
             "title": "Pending",
             "type": "array"
           },
@@ -2296,6 +2292,14 @@
             "minimum": 0,
             "title": "Prior Count",
             "type": "integer"
+          },
+          "seen_ids": {
+            "items": {
+              "pattern": "^[0-9]{1,24}$",
+              "type": "string"
+            },
+            "title": "Seen Ids",
+            "type": "array"
           }
         },
         "required": [
@@ -2324,7 +2328,6 @@
             "type": "integer"
           },
           "read": {
-            "maximum": 100,
             "minimum": 0,
             "title": "Read",
             "type": "integer"
@@ -2383,14 +2386,12 @@
           },
           "max_pages": {
             "default": 5,
-            "maximum": 20,
             "minimum": 1,
             "title": "Max Pages",
             "type": "integer"
           },
           "media_limit": {
             "default": 20,
-            "maximum": 100,
             "minimum": 1,
             "title": "Media Limit",
             "type": "integer"
@@ -2413,23 +2414,32 @@
           },
           "reply_limit": {
             "default": 10,
-            "maximum": 100,
             "minimum": 0,
             "title": "Reply Limit",
             "type": "integer"
           },
           "root_limit": {
             "default": 20,
-            "maximum": 100,
             "minimum": 1,
             "title": "Root Limit",
             "type": "integer"
           },
           "total_limit": {
             "default": 100,
-            "maximum": 500,
             "minimum": 1,
             "title": "Total Limit",
+            "type": "integer"
+          },
+          "v2ex_offset": {
+            "default": 0,
+            "minimum": 0,
+            "title": "V2Ex Offset",
+            "type": "integer"
+          },
+          "v2ex_page": {
+            "default": 1,
+            "minimum": 1,
+            "title": "V2Ex Page",
             "type": "integer"
           },
           "view_limit": {
@@ -2438,6 +2448,18 @@
             "minimum": 1,
             "title": "View Limit",
             "type": "integer"
+          },
+          "youtube_continue": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/YouTubePosition"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "仅同一视频、排序，原样传回 comments_metadata.continuation。"
           }
         },
         "title": "CommentReadOptions",
@@ -2465,7 +2487,6 @@
                 "items": {
                   "type": "integer"
                 },
-                "maxItems": 500,
                 "type": "array"
               },
               {
@@ -2577,7 +2598,6 @@
                 "items": {
                   "type": "number"
                 },
-                "maxItems": 32,
                 "type": "array"
               },
               {
@@ -2722,7 +2742,6 @@
                   "minimum": 0,
                   "type": "integer"
                 },
-                "maxItems": 100,
                 "type": "array"
               },
               {
@@ -2739,13 +2758,13 @@
           },
           "media_limit": {
             "default": 30,
-            "maximum": 100,
             "minimum": 1,
             "title": "Media Limit",
             "type": "integer"
           },
           "refresh": {
             "default": false,
+            "description": "要求重新核验正文；有待处理的原工作页时仅尝试接回该页。",
             "title": "Refresh",
             "type": "boolean"
           },
@@ -2771,7 +2790,6 @@
           "comment_budget": {
             "default": 100,
             "description": "包含回复的总返回条数上限。",
-            "maximum": 200,
             "minimum": 1,
             "title": "Comment Budget",
             "type": "integer"
@@ -2779,10 +2797,23 @@
           "comment_limit": {
             "default": 10,
             "description": "请求的主评论窗口，非全站评论总量。",
-            "maximum": 50,
             "minimum": 1,
             "title": "Comment Limit",
             "type": "integer"
+          },
+          "continue_comments": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "仅同任务、同笔记及排序：原样传回 comments_metadata.continuation.continue_comments。",
+            "title": "Continue Comments"
           },
           "image_indexes": {
             "anyOf": [
@@ -2791,7 +2822,6 @@
                   "minimum": 0,
                   "type": "integer"
                 },
-                "maxItems": 100,
                 "type": "array"
               },
               {
@@ -2805,7 +2835,6 @@
           "max_images": {
             "anyOf": [
               {
-                "maximum": 100,
                 "minimum": 1,
                 "type": "integer"
               },
@@ -2825,6 +2854,93 @@
           }
         },
         "title": "XhsReadOptions",
+        "type": "object"
+      },
+      "YouTubePosition": {
+        "additionalProperties": false,
+        "properties": {
+          "next_root": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Root"
+          },
+          "order": {
+            "enum": [
+              "relevance",
+              "time"
+            ],
+            "title": "Order",
+            "type": "string"
+          },
+          "pending": {
+            "items": {
+              "$ref": "#/$defs/YouTubeReplyPosition"
+            },
+            "title": "Pending",
+            "type": "array"
+          },
+          "seen_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Seen Ids",
+            "type": "array"
+          },
+          "video_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Video Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "video_id",
+          "order",
+          "next_root",
+          "pending"
+        ],
+        "title": "YouTubePosition",
+        "type": "object"
+      },
+      "YouTubeReplyPosition": {
+        "additionalProperties": false,
+        "properties": {
+          "read": {
+            "minimum": 0,
+            "title": "Read",
+            "type": "integer"
+          },
+          "root": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Root",
+            "type": "string"
+          },
+          "token": {
+            "default": "",
+            "maxLength": 4096,
+            "title": "Token",
+            "type": "string"
+          },
+          "total": {
+            "minimum": 1,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "root",
+          "total",
+          "read"
+        ],
+        "title": "YouTubeReplyPosition",
         "type": "object"
       }
     },
@@ -4352,7 +4468,6 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
             "items": {
               "$ref": "#/$defs/ResearchQuery"
             },
-            "maxItems": 40,
             "minItems": 1,
             "type": "array"
           },
@@ -4370,7 +4485,6 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
             "items": {
               "$ref": "#/$defs/ResearchQuestion"
             },
-            "maxItems": 20,
             "minItems": 1,
             "type": "array"
           },
@@ -4840,8 +4954,7 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
       },
       "limit": {
         "default": 5,
-        "description": "返回候选结果数量。",
-        "maximum": 20,
+        "description": "候选目标数；单个服务可能只提供一批。",
         "minimum": 1,
         "title": "Limit",
         "type": "integer"
@@ -5994,7 +6107,6 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
             "items": {
               "$ref": "#/$defs/IntakeSource"
             },
-            "maxItems": 100,
             "title": "Sources",
             "type": "array"
           },
@@ -6008,7 +6120,6 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
             "items": {
               "type": "string"
             },
-            "maxItems": 40,
             "title": "Tools",
             "type": "array"
           },
@@ -6900,7 +7011,6 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
                 "items": {
                   "type": "integer"
                 },
-                "maxItems": 500,
                 "type": "array"
               },
               {
@@ -8737,8 +8847,7 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
     "properties": {
       "limit": {
         "default": 5,
-        "description": "返回文献数量。",
-        "maximum": 20,
+        "description": "文献目标数；保留各来源的分页信息。",
         "minimum": 1,
         "title": "Limit",
         "type": "integer"
@@ -8754,7 +8863,7 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
           }
         ],
         "default": null,
-        "description": "默认只查书目摘要和raw.fulltext_ref固定文献卡；把version_id传给get_content_detail.academic_reference取全文。PubScholar/NSTRS返回pending_discoveries任务，完成后从get_task_status读取卡片；metadata.filtered_candidates/additional_candidates可回查词面筛选与批次溢出。provider_outcomes.continuation给源内接续参数，source_offset翻页须保持limit不变，source_cursor可直接使用。file导入须approved_input_root及input_sha256。resolve_fulltext=true（兼容 need_fulltext）提交独立正文任务，发现立即返回；按任务ID查询完成后读取证据，fulltext_top_k 上限5；has_readable_fulltext 避免重复读取。api_parallelism 控制公开API小批并行（默认3，上限4），有费用来源不预发；provider_status仅本次来源摘要，完整目录按需查get_capabilities。max_provider_attempts、deadline_s 控制来源尝试与协作式时间预算，provider_offset 接续未执行来源；取消在来源间、浏览器等待和公共下载/处理检查；单次阻塞请求受超时约束。全文fulltext_deadline_s独立于发现deadline_s，默认600，上限3600。万方默认停用，保存 Key 或指定 provider 不会启用；本人核实费用后明确开启 WFDATA_ENABLED=true 且 authorized_sources 包含 wanfang 才自动补查。collections 指定授权集合，document_id 与 collection 定点读取元数据。",
+        "description": "默认只查书目摘要和raw.fulltext_ref固定文献卡；把version_id传给get_content_detail.academic_reference取全文。PubScholar/NSTRS返回pending_discoveries任务，完成后从get_task_status读取卡片；metadata.filtered_candidates/additional_candidates可回查词面筛选与批次溢出。provider_outcomes.continuation给源内接续参数，source_offset翻页须保持limit不变，source_cursor可直接使用。file导入须approved_input_root及input_sha256。resolve_fulltext=true（兼容 need_fulltext）提交独立正文任务，发现立即返回；按任务ID查询完成后读取证据，fulltext_top_k 按当前候选数提交，每5篇一组；has_readable_fulltext 避免重复读取。api_parallelism 控制公开API小批并行（默认3，上限4），有费用来源不预发；provider_status仅本次来源摘要，完整目录按需查get_capabilities。max_provider_attempts、deadline_s 控制来源尝试与协作式时间预算，provider_offset 接续未执行来源；取消在来源间、浏览器等待和公共下载/处理检查；单次阻塞请求受超时约束。全文fulltext_deadline_s独立于发现deadline_s，默认600，上限3600。万方默认停用，保存 Key 或指定 provider 不会启用；本人核实费用后明确开启 WFDATA_ENABLED=true 且 authorized_sources 包含 wanfang 才自动补查。collections 指定授权集合，document_id 与 collection 定点读取元数据。",
         "title": "Options"
       },
       "provider": {
@@ -8993,13 +9102,12 @@ B站视频搜索。
     "properties": {
       "feed": {
         "default": "keyword",
-        "description": "关键词、热门视频、相关视频、热搜词或时间弹幕。相关/弹幕传 BV 号或分P链接，热门/热搜传空字符串。",
+        "description": "关键词、热门视频、相关视频、热搜词。相关视频传 BV 号或分P链接，热门/热搜传空字符串。",
         "enum": [
           "keyword",
           "popular",
           "related",
-          "trending",
-          "danmaku"
+          "trending"
         ],
         "title": "Feed",
         "type": "string"
@@ -9019,8 +9127,7 @@ B站视频搜索。
       },
       "page_size": {
         "default": 10,
-        "description": "返回视频数量。",
-        "maximum": 30,
+        "description": "目标视频数量；每页最多30。",
         "minimum": 1,
         "title": "Page Size",
         "type": "integer"
@@ -9050,13 +9157,6 @@ B站视频搜索。
         "description": "可选的 kr_research 任务 ID；提供后返回 research_receipt。",
         "title": "Research Task Id",
         "type": "string"
-      },
-      "start_s": {
-        "default": 0,
-        "description": "弹幕样本的起始播放秒。",
-        "minimum": 0,
-        "title": "Start S",
-        "type": "number"
       }
     },
     "required": [
@@ -9257,8 +9357,7 @@ gh与REST是同一只读API的传输。身份在请求前冻结，错误/空结�
     "properties": {
       "limit": {
         "default": 10,
-        "description": "返回仓库数量。",
-        "maximum": 20,
+        "description": "返回仓库数量；每批最多20。",
         "minimum": 1,
         "title": "Limit",
         "type": "integer"
@@ -9520,8 +9619,7 @@ gh与REST是同一只读API的传输。身份在请求前冻结，错误/空结�
       },
       "limit": {
         "default": 10,
-        "description": "返回职位数量。",
-        "maximum": 20,
+        "description": "目标职位数量；只支持一页的来源会标明。",
         "minimum": 1,
         "title": "Limit",
         "type": "integer"
@@ -9575,6 +9673,20 @@ gh与REST是同一只读API的传输。身份在请求前冻结，错误/空结�
         "pattern": "^[a-zA-Z0-9_]{1,40}$",
         "title": "V2Ex Node",
         "type": "string"
+      },
+      "v2ex_offset": {
+        "default": 0,
+        "description": "jobs 页内续取：与 page 一起传回。",
+        "minimum": 0,
+        "title": "V2Ex Offset",
+        "type": "integer"
+      },
+      "v2ex_page": {
+        "default": 1,
+        "description": "jobs 分页：用上次 continuation.page。",
+        "minimum": 1,
+        "title": "V2Ex Page",
+        "type": "integer"
       }
     },
     "required": [
@@ -9593,7 +9705,7 @@ gh与REST是同一只读API的传输。身份在请求前冻结，错误/空结�
 
 ## search_wechat_articles
 
-微信公开文章发现。公共索引与微信读书关联搜一搜并列；候选统一登记，来源错误独立保留。
+微信公开文章发现。默认优先公共索引，按需补微信读书；候选统一登记，来源错误独立保留。
 
 确认原文URL后由get_content_detail读取；未解析卡片不是正文。账号名仅为线索。
 微信读书借用日常Chrome的现有会话，不导出Cookie，不承诺全历史，正文/OCR另行请求。
@@ -9796,7 +9908,6 @@ gh与REST是同一只读API的传输。身份在请求前冻结，错误/空结�
       "limit": {
         "default": 10,
         "description": "展示候选上限；其余候选继续登记公共目录。",
-        "maximum": 20,
         "minimum": 1,
         "title": "Limit",
         "type": "integer"
@@ -9842,7 +9953,7 @@ gh与REST是同一只读API的传输。身份在请求前冻结，错误/空结�
       },
       "source": {
         "default": "auto",
-        "description": "auto=公共搜索与微信读书并行；web只公共索引，weread只搜公众号文章；未登录仅阻断该来源，不自动扫码。",
+        "description": "auto=先搜公共索引，相关候选不足时补微信读书；web只公共索引，weread只搜公众号文章；未登录仅阻断该来源，不自动扫码。",
         "enum": [
           "auto",
           "web",
@@ -10064,8 +10175,7 @@ gh与REST是同一只读API的传输。身份在请求前冻结，错误/空结�
       },
       "limit": {
         "default": 10,
-        "description": "返回笔记数量。",
-        "maximum": 20,
+        "description": "站内跨批目标数量；公开索引按来源窗口。",
         "minimum": 1,
         "title": "Limit",
         "type": "integer"
@@ -10314,8 +10424,7 @@ YouTube 公开视频搜索。
       },
       "limit": {
         "default": 10,
-        "description": "返回视频数量。",
-        "maximum": 25,
+        "description": "返回视频数量；官方渠道每批最多25。",
         "minimum": 1,
         "title": "Limit",
         "type": "integer"
@@ -11936,8 +12045,8 @@ YouTube 公开视频搜索。
             "type": "array"
           },
           "record_id": {
-            "maxLength": 128,
-            "minLength": 1,
+            "const": "purpose",
+            "default": "purpose",
             "title": "Record Id",
             "type": "string"
           },
@@ -11956,7 +12065,6 @@ YouTube 公开视频搜索。
         },
         "required": [
           "task_id",
-          "record_id",
           "action",
           "purposes",
           "task_card"
@@ -12202,7 +12310,6 @@ YouTube 公开视频搜索。
             "items": {
               "$ref": "#/$defs/EvidenceRef"
             },
-            "maxItems": 40,
             "title": "Counterevidence Refs",
             "type": "array"
           },
@@ -12221,7 +12328,6 @@ YouTube 公开视频搜索。
             "items": {
               "$ref": "#/$defs/EvidenceRef"
             },
-            "maxItems": 40,
             "title": "Evidence Refs",
             "type": "array"
           },

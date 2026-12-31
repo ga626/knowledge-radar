@@ -205,8 +205,8 @@ try {
       }
       if (request.include_comments && !data.completed_stages.includes('comments')) {
         const {assertCommentsLoaded} = await load('clis/xiaohongshu/comments.js');
-        const limits={roots:request.comment_limit ?? 20,replies:request.comment_reply_limit ?? 10,
-          rounds:request.comment_max_pages ?? 5,budget:Math.min(200,request.comment_budget ?? 100)};
+        const limits={prior:request.comment_seen||[],roots:request.comment_limit ?? 20,replies:request.comment_reply_limit ?? 10,
+          rounds:request.comment_max_pages ?? 5,budget:request.comment_budget ?? 100};
         const extractJs=`(${readCommentTree.toString()})(${JSON.stringify(limits)})`;
         const snapshot=await measure('comments_s',()=>readXhsDetailPage(page,{url:request.url,extractJs,retryOnBlock:false}));
         if(snapshot.securityBlock)stop('SECURITY_BLOCK');
@@ -329,30 +329,40 @@ output.metadata={...output.metadata,run_id:runId || request.runId,
 process.stdout.write(JSON.stringify(output));
 
 // Evaluated in the already verified note. Never infer parentage from nicknames.
-async function readCommentTree({roots,replies,rounds,budget}) {
+async function readCommentTree({roots,replies,rounds,budget,prior=[]}) {
+  const known=new Set(prior), issued=new Set();
+  const identity=el=>{
+    const value=el.getAttribute('data-comment-id') || el.id?.replace(/^comment[-_]?/i,'');
+    return /^[a-f0-9]{24}$/i.test(value)?value:null;
+  };
   const results=[];
   let skippedEmpty=0, remaining=0;
   const container=document.querySelector('#noteContainer') || document;
-  const parents=()=>Array.from(container.querySelectorAll('.parent-comment')).slice(0,roots);
+  const parents=()=>Array.from(container.querySelectorAll('.parent-comment')).slice(0,roots+known.size);
   const blocked=()=>document.querySelector('.captcha-container,.verify-container,.login-container')?.getBoundingClientRect().width>0;
   const expanders=()=>parents().flatMap(parent=>[...parent.querySelectorAll('.show-more,.more-replies,[role="button"],button')])
     .filter(el=>el.getBoundingClientRect().width>0 && /^(展开|查看更多回复|查看.*回复|共\d+条回复)/.test(el.innerText.trim()));
-  const seen=new Set();
-  for(let i=0;i<rounds && !blocked();i++){
-    const next=replies && expanders().find(el=>!seen.has(el));
-    if(next){seen.add(next);next.click();}
-    else if(parents().length && parents().length<Math.min(roots,budget))parents().at(-1).scrollIntoView({block:'end'});
+  const seen=new WeakMap();
+  const childCount=el=>el.closest('.parent-comment')?.querySelectorAll('.comment-item-sub,.sub-comment-list .comment-item').length || 0;
+  const deadline=Date.now()+30000;
+  for(let i=0;i<rounds && !blocked() && Date.now()<deadline;i++){
+    const next=replies && expanders().find(el=>seen.get(el)!==childCount(el));
+    if(next){seen.set(next,childCount(next));next.click();}
+    else if(parents().length && parents().length<known.size+Math.min(roots,budget))parents().at(-1).scrollIntoView({block:'end'});
     else break;
     await new Promise(done=>setTimeout(done,250));
   }
   if(blocked())return {securityBlock:!!document.querySelector('.captcha-container,.verify-container'),loginWall:true};
-  function row(el,root_index,is_reply){
+  function row(el,root_index,is_reply,prior_root_id){
+    const identifier=identity(el);
+    if(identifier && (known.has(identifier)||issued.has(identifier)))return false;
     const author=el.querySelector('.author .name,.author a,.user-name');
     const text=(el.querySelector('.content,.comment-content')?.innerText || '').trim();
     const images=[...el.querySelectorAll('.comment-image img,.comment-img img,.pictures img')].map(e=>e.currentSrc||e.src).filter(Boolean);
     if(!text && !images.length){skippedEmpty++;return false;}
-    const id=el.getAttribute('data-comment-id') || el.id?.replace(/^comment[-_]?/i,'');
-    results.push({root_index,is_reply,text,images,author:author?.innerText?.trim() || '',authorHrefRaw:author?.getAttribute('href'),
+    const id=identifier;
+    if(id)issued.add(id);
+    results.push({root_index,is_reply,prior_root_id,text,images,author:author?.innerText?.trim() || '',authorHrefRaw:author?.getAttribute('href'),
       native_comment_id:/^[a-f0-9]{24}$/i.test(id)?id:null,reply_to:el.querySelector('.reply-to')?.innerText || '',
       date:el.querySelector('.date')?.innerText || '',likes:el.querySelector('.like-wrapper .count')?.innerText || ''});
     return true;
@@ -362,14 +372,15 @@ async function readCommentTree({roots,replies,rounds,budget}) {
     if(results.length>=budget)break;
     const item=group.querySelector(':scope > .comment-item,:scope > .comment-item-main');
     if(!item){skippedEmpty++;continue;}
-    if(!row(item,root,false))continue;
+    const priorRoot=known.has(identity(item))?identity(item):null;
+    if(!priorRoot && (root>=roots || !row(item,root,false)))continue;
     const children=[...group.querySelectorAll('.reply-container .comment-item-sub,.sub-comment-list .comment-item')];
-    for(const reply of children.slice(0,replies)){
+    for(const reply of children.filter(el=>!known.has(identity(el))).slice(0,replies)){
       if(results.length>=budget)break;
-      row(reply,root,true);
+      row(reply,priorRoot?null:root,true,priorRoot);
     }
     if(children.length>replies)remaining++;
-    root++;
+    if(!priorRoot)root++;
   }
   return {results,skippedEmpty,remaining:remaining+expanders().length,krBudgetReached:results.length>=budget,
     pageUrl:location.href,commentTotal:container.querySelector('.comments-container .total')?.innerText};

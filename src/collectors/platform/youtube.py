@@ -205,12 +205,12 @@ def _resolve_youtube_transcript(video_id: str, *, include: bool, language: str |
     if primary.get('observed_http_status') == 429 or any(row.get('http_status') == 429 for row in primary.get('requests', [])):
         primary = {**primary, 'observed_http_status': 429}
         attempts[0]['observed_http_status'] = 429
-        notices.append({'code': 'youtube_http_429', 'http_status': 429, 'user_action': 'switch_proxy_node',
-                        'message': 'YouTube 字幕主路返回 HTTP 429；请先等待限流解除，如使用代理可检查出口或切换节点。默认尝试日常 Chrome 备用通道，备用仍可能受同一出口限制。'})
-        log.warning('YouTube subtitle HTTP 429; user_action=switch_proxy_node; browser_fallback=%s', browser_fallback)
+        notices.append({'code': 'youtube_http_429', 'http_status': 429, 'user_action': 'wait_or_use_authorized_transcript',
+                        'message': 'YouTube 字幕主路返回 HTTP 429；请等待限流解除；可使用作者提供的文字稿或获授权的本地音视频。'})
+        log.warning('YouTube subtitle HTTP 429; user_action=wait_or_use_authorized_transcript; browser_fallback=%s', browser_fallback)
     elif primary.get('failure_type') == 'rate_limited_or_ip_blocked':
-        notices.append({'code': 'youtube_access_restricted', 'user_action': 'switch_proxy_node',
-                        'message': 'YouTube 字幕库报告访问受限，未确认具体 HTTP 状态；可切换代理节点，默认尝试日常 Chrome 备用通道。'})
+        notices.append({'code': 'youtube_access_restricted', 'user_action': 'wait_or_use_authorized_transcript',
+                        'message': 'YouTube 字幕库报告访问受限，没有确认 HTTP 429 或代理故障；如需视频说法，请核对可见文字稿或获授权的音视频。'})
     selected = primary
     eligible = (browser_fallback and primary.get('status') in {'failed', 'timeout', 'unavailable'}
                 and primary.get('failure_type') not in {'transcript_unavailable', 'verification_required',
@@ -405,6 +405,7 @@ def fetch_youtube_transcript(video_id: str, preferred_languages: Optional[List[s
                     result['observed_http_status'] = last_event['http_status']
                 if last_event.get('retry_after'):
                     result['retry_after'] = last_event['retry_after']
+                result['block_evidence'] = 'http_429' if result.get('observed_http_status') == 429 else 'provider_refusal'
                 result['permitted_alternatives'] = ['author_transcript', 'authorized_local_media_asr', 'owner_oauth_captions']
     return {**result, "source": "youtube_transcript_api", "languages": languages,
             "elapsed_s": round(time.monotonic() - started, 3), "timeout_s": timeout_s,
@@ -566,8 +567,14 @@ def collect_comments(video_id, *, options=None):
     from runtime.execution_context import check_execution, ExecutionStopped
     scope = normalized_options(CommentReadOptions, options)
     rows, gaps, replies = [], [], []
-    pages, roots, token, exhausted = 0, 0, '', False
-    seen = set()
+    resume = scope.get('youtube_continue')
+    if resume and (resume['video_id'] != video_id or resume['order'] != scope['order']):
+        raise ValueError('youtube_comment_cursor_target_mismatch')
+    token = resume['next_root'] if resume else ''
+    pages, roots, exhausted = 0, 0, token is None
+    replies = list(resume['pending']) if resume else []
+    reply_coverage = []
+    seen = set(resume['seen_ids']) if resume else set()
     def get(resource, params):
         nonlocal pages
         check_execution()
@@ -591,46 +598,63 @@ def collect_comments(video_id, *, options=None):
     try:
         if not youtube_api_key():
             raise ValueError('youtube_api_key_missing')
-        while roots < scope['root_limit'] and len(rows) < scope['total_limit']:
-            data = get('commentThreads', {'part': 'snippet', 'videoId': video_id, 'textFormat': 'plainText',
-                'maxResults': min(100, scope['root_limit']-roots, scope['total_limit']-len(rows)),
-                'order': scope['order'], **({'pageToken': token} if token else {})})
-            page_truncated = False
+        def read_pending(pending):
+            for pos in pending:
+                parent, total = pos['root'], pos['total']
+                target = min(total, pos['read'] + scope['reply_limit'])
+                while pos['read'] < target and len(rows) < scope['total_limit']:
+                    previous = pos['token']
+                    data = get('comments', {'part':'snippet', 'parentId':parent, 'textFormat':'plainText',
+                        'maxResults':min(100, target-pos['read'], scope['total_limit']-len(rows)),
+                        **({'pageToken':previous} if previous else {})})
+                    overflow = False
+                    for child in data.get('items') or []:
+                        if str(child['id']) in seen:
+                            continue
+                        if pos['read'] >= target or len(rows) >= scope['total_limit']:
+                            overflow = True
+                            break
+                        seen.add(str(child['id']))
+                        rows.append(row(child, parent))
+                        pos['read'] += 1
+                    if overflow:
+                        break
+                    pos['token'] = data.get('nextPageToken', '')
+                    if pos['token'] and pos['token'] == previous:
+                        raise ValueError('reply_cursor_not_advanced')
+                    if not pos['token']:
+                        if pos['read'] < total:
+                            raise ValueError('reply_count_discrepancy')
+                        break
+                reply_coverage.append({'root_comment_id':parent, 'observed_total':total, 'returned':pos['read'],
+                    'requested_window_complete':pos['read'] >= target, 'exhausted':pos['read'] >= total and not pos['token'],
+                    'has_more':pos['read'] < total or bool(pos['token'])})
+        carried = len(replies)
+        read_pending(replies)
+        while not exhausted and roots < scope['root_limit'] and len(rows) < scope['total_limit']:
+            data = get('commentThreads', {'part':'snippet', 'videoId':video_id, 'textFormat':'plainText',
+                'maxResults':min(100, scope['root_limit']-roots, scope['total_limit']-len(rows)),
+                'order':scope['order'], **({'pageToken':token} if token else {})})
+            overflow = False
             for thread in data.get('items') or []:
                 top = thread['snippet']['topLevelComment']
-                if roots >= scope['root_limit'] or len(rows) >= scope['total_limit']:
-                    page_truncated = True
-                    break
                 if str(top['id']) in seen:
                     continue
+                if roots >= scope['root_limit'] or len(rows) >= scope['total_limit']:
+                    overflow = True
+                    break
                 seen.add(str(top['id']))
                 rows.append(row(top)); roots += 1
-                if thread['snippet'].get('totalReplyCount', 0):
-                    replies.append((str(top['id']), int(thread['snippet']['totalReplyCount'])))
-            token = data.get('nextPageToken', '')
-            exhausted = not token and not page_truncated
-            if exhausted:
-                break
-        reply_coverage = []
-        for parent, total in replies:
-            got, next_token = 0, ''
-            while got < min(total, scope['reply_limit']) and len(rows) < scope['total_limit']:
-                data = get('comments', {'part': 'snippet', 'parentId': parent, 'textFormat': 'plainText',
-                    'maxResults': min(100, scope['reply_limit']-got, scope['total_limit']-len(rows)),
-                    **({'pageToken': next_token} if next_token else {})})
-                for child in data.get('items') or []:
-                    if got >= min(total, scope['reply_limit']) or len(rows) >= scope['total_limit']:
-                        break
-                    if str(child['id']) in seen:
-                        continue
-                    seen.add(str(child['id']))
-                    rows.append(row(child, parent)); got += 1
-                next_token = data.get('nextPageToken', '')
-                if not next_token:
-                    break
-            reply_coverage.append({'root_comment_id': parent, 'observed_total': total, 'returned': got,
-                'requested_window_complete': got >= min(total, scope['reply_limit']),
-                'exhausted': got >= total and not next_token, 'has_more': got < total or bool(next_token)})
+                total = int(thread['snippet'].get('totalReplyCount') or 0)
+                if total:
+                    replies.append(dict(root=str(top['id']), total=total, read=0, token=''))
+            if overflow:
+                break  # Replay the same page, skipping already accepted IDs.
+            previous, token = token, data.get('nextPageToken') or None
+            exhausted = not token
+            if token and previous == token:
+                raise ValueError('root_cursor_not_advanced')
+        read_pending(replies[carried:])
         satisfied = (roots >= scope['root_limit'] or exhausted) and all(r['requested_window_complete'] for r in reply_coverage)
         source_done = exhausted and all(r['exhausted'] for r in reply_coverage)
     except ExecutionStopped:
@@ -639,12 +663,15 @@ def collect_comments(video_id, *, options=None):
         gaps.append({'reason': str(exc) if isinstance(exc, ValueError) else _youtube_error_type(exc),
                      'layer': 'youtube_comments', 'automatic_retry': False})
         satisfied, source_done = False, False
-        reply_coverage = locals().get('reply_coverage', [])
+    pending = [p for p in replies if scope['reply_limit'] and p['read'] < p['total']]
+    continuation = None
+    if (token is not None or pending) and all(g['reason']=='comment_page_budget' for g in gaps):
+        continuation = dict(video_id=video_id, order=scope['order'], next_root=token, pending=pending, seen_ids=sorted(seen))
     return {'comments': rows, 'comments_complete': satisfied, 'comments_exhausted': source_done,
             'comments_empty_confirmed': source_done and not rows,
             'comments_coverage': 'observed_zero_comments' if source_done and not rows else 'bounded_api_window',
             'comments_metadata': {'pages': pages, 'actual_order':scope['order'], 'returned_roots': roots, 'reply_coverage': reply_coverage,
-                'gaps': gaps, 'next_root_token': token, 'stop_reason': gaps[0]['reason'] if gaps else 'source_exhausted' if source_done else 'requested_window',
+                'gaps': gaps, 'next_root_token': token or '', 'continuation':continuation, 'stop_reason': gaps[0]['reason'] if gaps else 'source_exhausted' if source_done else 'requested_window',
                 'relationship_scope': 'api_parent_is_top_level; UI_mentions_do_not_define_deeper_parent'}}
 
 

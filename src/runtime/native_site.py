@@ -59,7 +59,9 @@ class NativeSite:
         reads = {'search', 'detail', 'comments'}
         return (self.platform == 'maimai' and operation in reads and state.get('operation') in (reads | {'auth_verify', 'probe'})
                 and state.get('unknown_outcome') and state.get('operation_id')
-                and state.get('reason') == 'COMMAND_RESULT_UNKNOWN'
+                and (state.get('reason') == 'COMMAND_RESULT_UNKNOWN' or (
+                    state.get('reason') == 'native_command_timeout' and state.get('operation_generation')
+                    and (generation := _read_state().get('generation')) and generation != state['operation_generation']))
                 and isinstance(state.get('retry_at'), (int, float)) and 0 < state['retry_at'] <= time.time())
 
     def admission(self, operation=''):
@@ -110,7 +112,7 @@ class NativeSite:
                 observed = receipt.get('result') or {}
                 if (not self._independent_read(previous, operation) or receipt.get('status') != 'recorded'
                         or receipt.get('request_id') != prior or observed.get('ok') is not False
-                        or observed.get('code') != 'COMMAND_RESULT_UNKNOWN' or self.state() != previous):
+                        or observed.get('code') != previous.get('reason') or self.state() != previous):
                     return self.failure('outcome_latched', request_executed=False, reconciliation=receipt)
                 # The terminal transport receipt does not prove a successful read.
                 # Preserve the unknown result without depending on the host's short

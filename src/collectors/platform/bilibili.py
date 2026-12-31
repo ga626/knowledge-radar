@@ -187,7 +187,6 @@ def get_bilibili_info(bvid: str) -> Optional[Dict]:
                 "video_coin_count": stat.get("coin", 0),
                 "video_favorite_count": stat.get("favorite", 0),
                 "video_share_count": stat.get("share", 0),
-                "video_danmaku": stat.get("danmaku", 0),
                 "video_comment": stat.get("reply", 0),
             }
     except Exception as e:
@@ -207,80 +206,45 @@ def _feed_video(keyword):
     return match[1], int(parts[0])
 
 
-def _danmaku(bvid, part, start_s):
-    from runtime.proxy_config import httpx_options
-    from runtime.execution_context import check_execution
-    from lxml import etree
-    import math
-    info = get_bilibili_info(bvid) or {}
-    pages = info.get('parts') or [{'page': 1, 'cid': info.get('cid')}]
-    cid = next((row['cid'] for row in pages if row['page'] == part), None)
-    if not isinstance(cid, int) or cid <= 0:
-        raise ValueError('video_part_unavailable')
-    url = f'https://comment.bilibili.com/{cid}.xml'
-    raw = bytearray()
-    with httpx.stream('GET', url, headers=BILI_HEADERS, timeout=12, **httpx_options(url,adapter='bilibili')) as response:
-        response.raise_for_status()
-        for chunk in response.iter_bytes(65536):
-            check_execution()
-            raw.extend(chunk)
-            if len(raw) > 8 * 1024 * 1024:
-                raise ValueError('oversized_xml')
-    root = etree.fromstring(bytes(raw), etree.XMLParser(resolve_entities=False, load_dtd=False, no_network=True))
-    if root.tag != 'i' or root.getroottree().docinfo.doctype:
-        raise ValueError('unexpected_xml')
-    rows = []
-    for node in root.iterfind('d'):
-        try:
-            pts = float(node.get('p', '').split(',', 1)[0])
-        except ValueError:
-            continue
-        text = (node.text or '').strip()
-        if math.isfinite(pts) and pts >= start_s and text:
-            rows.append({'url': f'https://www.bilibili.com/video/{bvid}?p={part}&t={int(pts)}',
-                         'title': info['title'], 'content_type': 'timed_danmaku', 'text': text,
-                         'desc': text, 'snippet':text, 'pts_s': pts, 'part': part, 'bvid': bvid})
-    return sorted(rows, key=lambda x: x['pts_s'])
-
-
-def discover_feed(feed, keyword, limit, page=1, start_s=0):
+def discover_feed(feed, keyword, limit, page=1):
     from urllib.parse import quote
-    from lxml.etree import XMLSyntaxError
     metadata = {'feed': feed, 'page': page, 'source_exhausted': False, 'coverage': 'public_sample'}
     try:
-        if feed in ('related','danmaku'):
-            bvid, part = _feed_video(keyword)
         if feed == 'danmaku':
-            rows = _danmaku(bvid, part, start_s)
+            raise ValueError('source_retired')
+        if feed == 'related':
+            bvid, _ = _feed_video(keyword)
+        if feed == 'popular':
+            route, params = 'popular', {'pn':page, 'ps':limit}
+        elif feed == 'related':
+            route, params = 'archive/related', {'bvid':bvid}
+        elif feed == 'trending':
+            route, params = 'wbi/search/square', {'limit':30}
         else:
-            if feed == 'popular':
-                route, params = 'popular', {'pn':page, 'ps':limit}
-            elif feed == 'related':
-                route, params = 'archive/related', {'bvid':bvid}
-            elif feed == 'trending':
-                route, params = 'wbi/search/square', {'limit':30}
-            else:
-                raise ValueError('unknown_feed')
-            response = _routed_get('https://api.bilibili.com/x/web-interface/'+route, params=params, headers=BILI_HEADERS, timeout=12)
-            response.raise_for_status()
-            payload = response.json()
-            if payload.get('code') != 0:
-                raise ValueError('platform_rejected')
-            data = payload['data']
-            if feed == 'trending':
-                rows = [{'title':word, 'content_type':'query_suggestion',
-                         'url':'https://search.bilibili.com/all?keyword='+quote(word, safe='')}
-                        for row in data['trending']['list'] if (word := row.get('keyword') or row.get('show_name'))]
-            else:
-                rows = [{'title':row['title'], 'url':'https://www.bilibili.com/video/'+row['bvid'],
-                         'bvid':row['bvid'], 'author':(row.get('owner') or {}).get('name',''),
-                         'desc':row.get('desc',''), 'duration':row.get('duration'), 'content_type':'video'}
-                        for row in (data['list'] if feed == 'popular' else data)
-                        if re.fullmatch(r'BV[a-zA-Z0-9]{10}',row.get('bvid',''))]
+            raise ValueError('unknown_feed')
+        response = _routed_get('https://api.bilibili.com/x/web-interface/'+route, params=params, headers=BILI_HEADERS, timeout=12)
+        response.raise_for_status()
+        payload = response.json()
+        if payload.get('code') != 0:
+            raise ValueError('platform_rejected')
+        data = payload['data']
+        if feed == 'trending':
+            rows = [{'title':word, 'content_type':'query_suggestion',
+                     'url':'https://search.bilibili.com/all?keyword='+quote(word, safe='')}
+                    for row in data['trending']['list'] if (word := row.get('keyword') or row.get('show_name'))]
+        else:
+            rows = [{'title':row['title'], 'url':'https://www.bilibili.com/video/'+row['bvid'],
+                     'bvid':row['bvid'], 'author':(row.get('owner') or {}).get('name',''),
+                     'desc':row.get('desc',''), 'duration':row.get('duration'), 'content_type':'video'}
+                    for row in (data['list'] if feed == 'popular' else data)
+                    if re.fullmatch(r'BV[a-zA-Z0-9]{10}',row.get('bvid',''))]
         offset = 0 if feed == 'popular' else (page-1)*limit
         items = rows[offset:offset+limit]
+        if feed != 'popular':
+            metadata.update(pagination_unit='local_slice', observed_count=len(rows),
+                            remaining_in_snapshot=max(0,len(rows)-offset-len(items)))
         return {'platform':'B站','items':items,'total':len(items),'status':'ok' if items else 'empty','metadata':metadata}
-    except (httpx.HTTPError, ValueError, XMLSyntaxError, KeyError, TypeError, AttributeError) as exc:
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
         return {'platform':'B站','items':[],'total':0,'status':'failed','metadata':metadata,
                 'error':{'type': 'public_feed_unavailable','reason': str(exc) if type(exc) is ValueError else type(exc).__name__}}
 
@@ -633,7 +597,10 @@ def collect_comments(bvid, *, options=None):
     page_ids = set(resume['page_ids']) if resume else set()
     page_size = resume['page_size'] if resume else None
     seen.update(pinned | page_ids)
+    if resume:
+        seen.update(resume['seen_ids'])
 
+    deferred_replies = []
     def read_replies():
         nonlocal reply_pages
         # Keep pn/ps stable. A smaller final ps otherwise shifts the starting
@@ -641,7 +608,7 @@ def collect_comments(bvid, *, options=None):
         while replies:
             pos = replies[0]
             root, total = pos['root'], pos['total']
-            target = min(total, scope['reply_limit'])
+            target = min(total, pos['read'] + scope['reply_limit'])
             while pos['read'] < target:
                 if len(rows) >= scope['total_limit']:
                     raise ValueError('comment_total_budget')
@@ -666,6 +633,8 @@ def collect_comments(bvid, *, options=None):
                     pos.update(page=page+1,offset=0)
             reply_coverage.append({'root_comment_id':root,'observed_total':total,'returned':pos['read'],
                 'requested_window_complete':pos['read']>=target,'exhausted':pos['read']>=total})
+            if scope['reply_limit'] and target <= pos['read'] < total:
+                deferred_replies.append(pos.copy())
             replies.pop(0)
     try:
         info = get('/x/web-interface/view', {'bvid': bvid}, comment_page=False)
@@ -742,10 +711,11 @@ def collect_comments(bvid, *, options=None):
     except Exception as exc:
         gaps.append({'reason':str(exc) if isinstance(exc,ValueError) else type(exc).__name__, 'automatic_retry':False})
         satisfied, source_done = False, False
+    replies = deferred_replies + replies
     if (cursor is not None or replies) and all(g['reason'] in {
             'comment_page_budget','comment_total_budget','reply_pages_reserved'} for g in gaps):
         continuation = dict(bvid=bvid,order=scope['order'],next_root=cursor,pending=replies,
-                            pinned_ids=sorted(pinned),page_ids=sorted(page_ids),page_size=page_size)
+                            pinned_ids=sorted(pinned),page_ids=sorted(page_ids),page_size=page_size,seen_ids=sorted(seen))
     cumulative = (resume['prior_count'] if resume else 0) + len(rows)
     if continuation:
         continuation['prior_count'] = cumulative

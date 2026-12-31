@@ -13,6 +13,7 @@ let viewportOverride = false;
 let verificationClosed = false;
 let workClosed = false;
 let retainedForInteraction = false;
+let resumeVerified = !request.resumeWork;
 let output, attention, windowControl, connectionObservation;
 let manualSessionCleanup;
 const cleanupWarnings = [];
@@ -20,11 +21,11 @@ const passiveLogin = request.passiveManualLogin && ['login','attention','release
 const isolatedWork = request.isolatedWork && ['search','detail','comments','probe','auth_verify'].includes(request.operation);
 // 独立调用不重用扩展租约键：迟到的idle alarm只能清理旧代际。
 // 需要跨调用DOM上下文的适配器不启用此合同；人工登录始终保留原交接页。
-const session = request.session + (passiveLogin ? ':login' : isolatedWork ? `:work:${randomUUID()}`
+const session = request.resumeWork || request.session + (passiveLogin ? ':login' : isolatedWork ? `:work:${randomUUID()}`
   : request.operation === 'auth_verify' ? ':verify' : '');
 const siteSession = !isolatedWork && (request.manualWait || passiveLogin) ? 'persistent' : 'ephemeral';
 // Python调用总时限60秒；新工作代际的120秒只作为异常退出兜底，正常结束显式关闭。
-const idleTimeout = isolatedWork ? 120 : request.idleTimeoutS ?? (['login','attention'].includes(request.operation) ? 300 : 120);
+const idleTimeout = request.session==='wechat' && isolatedWork ? 900 : isolatedWork ? 120 : request.idleTimeoutS ?? (['login','attention'].includes(request.operation) ? 300 : 120);
 const stop = code => { throw Object.assign(new Error(code), {code}); };
 const started = performance.now();
 let navigate;
@@ -104,7 +105,16 @@ try {
         // 否则布局、旁听与navigate可能落到不同target，首次请求丢上下文。
         const tabs = await page.tabs();
         if (tabs.length > 1) stop('opencli_session_page_ambiguous');
+        if (request.resumeWork && !tabs[0]?.page) stop('manual_page_closed');
         page.setActivePage(tabs[0]?.page || await page.newTab());
+        if (request.resumeWork) {
+          const expected = new URL(request.url);
+          const actual = new URL(tabs[0].url || await page.evaluate('location.href'));
+          const same = actual.origin === expected.origin && actual.pathname === expected.pathname &&
+            (expected.pathname !== '/s' || ['__biz','mid','idx','sn'].every(k => actual.searchParams.get(k) === expected.searchParams.get(k)));
+          if (!same) stop('article_identity_changed');
+          resumeVerified = true;
+        }
         await ensureViewport();
       }
       windowControl=await officialWindowController(load,page,request.pythonExecutable,
@@ -115,7 +125,7 @@ try {
         try { captureEnabled = await page.startNetworkCapture(request.capturePattern); }
         catch (error) { if (request.session !== 'kr:boss') throw error; }
       }
-      if (request.url) {
+      if (request.url && !request.resumeWork) {
         await navigate(request.url);
         // 上游无网络旁听时会在navigate中detach，导致导航前的布局覆盖丢失。
         if (workPage) await ensureViewport();
@@ -133,9 +143,34 @@ try {
       const readiness = await attention.observe();
       if(readiness.action==='foreground' && !readiness.manual)await page.wait({time:0.9,timeout:2});
       let state = await page.evaluate(request.expression);
+      // Only the read-only article snapshot may be observed again. Never navigate or click.
+      if (request.session==='wechat' && request.operation==='detail') {
+        const until=Date.now()+15000;
+        let stable = false;
+        while ((state.risk || state.loading || (!stable && !state.login && state.html?.includes('id="js_content"'))) && Date.now()<until) {
+          const previous=state;
+          await new Promise(resolve=>setTimeout(resolve,750));
+          state=await page.evaluate(request.expression);
+          stable=state.url===previous.url && state.html===previous.html;
+        }
+      }
       await attention.observe({resolvePrior:request.operation==='auth_verify'});
       let stepsExecuted = 0;
-      for (const step of (request.steps || []).slice(0,3)) {
+      const readingSearch=request.session==='wechat-weread' && request.operation==='search';
+      const jobSearch=request.session==='kr:boss' && request.operation==='search' && request.steps?.length;
+      const discovered=new Map();
+      let idleRounds=0;
+      function accumulate() {
+        if (!readingSearch && !jobSearch) return;
+        const previousCount=discovered.size;
+        for (const row of state.items||[]) discovered.set(row.id||row.url||JSON.stringify(row),row);
+        idleRounds=previousCount===discovered.size?idleRounds+1:0;
+      }
+      accumulate();
+      const scrollDeadline=Date.now()+30000;
+      const steps=request.steps||[];
+      for (const step of (readingSearch||jobSearch ? steps : steps.slice(0,3))) {
+        if(idleRounds>=4 || Date.now()>=scrollDeadline)break;
         if (state.risk) stop('SECURITY_BLOCK');
         if (state.login) stop('AUTH_REQUIRED');
         // 展开等有副作用的页面动作不能被evaluate导航重试重放。
@@ -149,8 +184,10 @@ try {
         }
         try { await page.wait(step.wait || {time:0.3,timeout:3}); } catch { /* 再观察状态。 */ }
         state = await page.evaluate(request.expression);
+        accumulate();
         await attention.observe();
       }
+      if((readingSearch||jobSearch) && discovered.size)state.items=[...discovered.values()];
       // 仅旁听页面自己产生的响应；不重发接口、不导出请求头或Cookie。
       if (captureEnabled && request.networkExpression && !state.risk && !state.login) {
         try {
@@ -240,7 +277,7 @@ try {
           } else cleanupWarnings.push('viewport_target_gone');
         } catch { cleanupWarnings.push('viewport_cleanup_failed'); }
       }
-      if (page && (isolatedWork || request.operation === 'auth_verify') && !verificationClosed && !retainedForInteraction) {
+      if (page && resumeVerified && (isolatedWork || request.operation === 'auth_verify') && !verificationClosed && !retainedForInteraction) {
         process.env.OPENCLI_CLOSE_OWNED_TAB = '1';
         try { await page.closeWindow(); workClosed = true; } // 只关本调用的自有标签，不留可复用空白页。
         catch { cleanupWarnings.push(isolatedWork ? 'work_page_cleanup_failed' : 'verification_cleanup_failed'); }

@@ -63,6 +63,12 @@ class BossOpenCLI:
             wait_selector=('.nav-figure img,.user-name,.sign-dialog,.sign-form,.geetest_panel,.verify-wrap' if operation == 'auth_verify' else
                            '.job-card-wrapper,.job-sec-text,.sign-dialog,.sign-form,.geetest_panel,.verify-wrap,.job-empty-wrapper'),
             passive_manual_login=True, isolated_work=True,
+            steps=([{'expression':"""(() => {
+              const cards=[...document.querySelectorAll('a[href*="/job_detail/"]')];
+              if(!cards.length || cards.length >= TARGET)return {ready:true};
+              cards.at(-1).scrollIntoView({block:'end'});return {clicked:true};
+            })()""".replace('TARGET',str(int(payload['limit']))), 'wait':{'time':.6,'timeout':2}}]
+                * min(int(30/.6), 2 + int(payload['limit'])//8) if operation=='search' and payload.get('limit',0)>20 else []),
             capture_pattern='/wapi/zpgeek/search/joblist.json' if operation == 'search' else '',
             network_expression=('(rows, state)=>(' + source + ').enrich(rows,state)' if operation == 'search' else ''),
             capture_region_field='salary_capture' if operation == 'detail' else '')
@@ -278,8 +284,8 @@ def _search(keyword: str, city: str = "", limit: int = 10):
         items = result.get("items") or []
         from collectors.platform.job_domain import _apply_city_filter
         items,city_filter=_apply_city_filter(items,city)
-        omitted=max(0,len(items)-max(1,min(20,limit)))
-        result["items"] = items[: max(1, min(20, limit))]
+        omitted=max(0,len(items)-max(1,limit))
+        result["items"] = items[: max(1, limit)]
         result["total"] = len(result["items"])
         result['metadata'].update(city_filter={**city_filter,'dropped':city_filter['dropped_count']},result_limit={'omitted':omitted})
     if result.get('failure_type') == 'login_required':result['interaction']=request_login()

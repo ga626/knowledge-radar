@@ -673,6 +673,15 @@ class TaskService:
                 or response["result"].get("enhancement_status") in {"queued", "partial"}
                 or bool(response['result'].get('evidence_storage_gaps'))
                 or (response['result'].get('content_coverage') or {}).get('request_satisfied') is False)
+            material = response['result']
+            if material.get('comments_metadata'):
+                metadata = material['comments_metadata']
+                response['collection_progress'] = {
+                    'returned':metadata.get('returned_comments',len(material.get('comments') or [])),
+                    'window_complete':material.get('comments_complete') is True,
+                    'source_exhausted':material.get('comments_exhausted') is True,
+                    'stop_reason':metadata.get('stop_reason'),
+                    'continuation':metadata.get('continuation')}
             if task['status'] in {'failed','cancelled','interrupted'}:
                 # 只投影终态，不改写固定产物或把简介升为转写。
                 import copy

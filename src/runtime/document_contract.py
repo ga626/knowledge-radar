@@ -6,14 +6,13 @@ from importlib.metadata import version, PackageNotFoundError
 
 
 def selected_pages(count, *, max_pages=None, page_numbers=None):
-    if max_pages is not None and (type(max_pages) is not int or not 1 <= max_pages <= 500):
+    if max_pages is not None and (type(max_pages) is not int or max_pages < 1):
         raise ValueError("invalid_document_page_limit")
     if page_numbers is None:
         return list(range(1, min(count, max_pages or count) + 1))
     if (
         not isinstance(page_numbers, (list, tuple))
         or not page_numbers
-        or len(page_numbers) > 500
         or any(type(n) is not int or not 1 <= n <= count for n in page_numbers)
         or len(set(page_numbers)) != len(page_numbers)
     ):

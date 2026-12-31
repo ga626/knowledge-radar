@@ -38,7 +38,7 @@ SEARCH_EXPRESSION = r"""(() => {
   login:/请先登录|扫码登录|微信登录|登录已过期/.test(gate),
   empty:/暂无搜索结果|没有搜索结果|未找到相关|暂无相关|没有找到相关/.test(gate),
   ended:/暂无更多内容|没有更多了/.test(gate),loading:/加载中/.test(gate),
-  items:cards.slice(0,100).map((n,i)=>{
+  items:cards.map((n,i)=>{
    const text=s=>n.querySelector(s)?.textContent?.trim()||'';
    return {title:text('.article__title-text'),snippet:text('.article__desc').slice(0,500),
     account_name:text('.source__title'),published_at:text('.source__text.date'),
@@ -134,6 +134,7 @@ def search(query, *, limit=10, freshness="", timeout_s=40, invoke=None):
     if time.monotonic() - started >= timeout_s:
         return failure("deadline_exceeded")
     url = SEARCH + urlencode({"path": "page/search/weread", "query": query, "platform": "pc"})
+    scrolls = min(max(2, (int(limit)+9)//10), max(1, int((timeout_s-(time.monotonic()-started))/.7)))
     result = call(session="wechat-weread", operation="search", url=url,
         expression=SEARCH_EXPRESSION, wait_selector=".search_list_item,.search_empty,.login_container",
         capture_pattern="wx_search_broker_proxy", network_expression=BROKER_EXPRESSION,
@@ -142,7 +143,7 @@ def search(query, *, limit=10, freshness="", timeout_s=40, invoke=None):
                *[{"expression":SCROLL_EXPRESSION.replace(
                    "if(!cards.length)return {ready:true};",
                    "if(!cards.length||cards.length>="+str(int(limit))+"||/暂无更多内容|没有更多了/.test(document.body?.innerText||''))return {ready:true};"),
-                   "wait":{"time":0.6,"timeout":3}} for _ in range(2)]],
+                   "wait":{"time":0.6,"timeout":3}} for _ in range(scrolls)]],
         isolated_work=True)
     if not result.get("ok"):
         return failure({"AUTH_REQUIRED": "authentication_required", "SECURITY_BLOCK": "anti_bot_verification"}
@@ -184,7 +185,7 @@ def search(query, *, limit=10, freshness="", timeout_s=40, invoke=None):
             "metadata": {"contract": CONTRACT, "coverage": "observed_search_batch",
                 "time_filter": "not_applied" if freshness else "not_requested",
                 "article_bodies_fetched": False, "unresolved_article_urls": unresolved,
-                "expansion": {"mode":"bounded_page_scroll", "max_scrolls":2,
+                "expansion": {"mode":"bounded_page_scroll", "max_scrolls":scrolls,
                               "executed_steps":result.get("metadata",{}).get("steps_executed")},
                 "excluded_non_article_cards": excluded,
                 "account_generation": ready["account_generation"], "binding_generation": ready["binding_generation"],

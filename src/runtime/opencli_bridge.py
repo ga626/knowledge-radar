@@ -54,7 +54,7 @@ def connection_config():
 
 def invoke_page(*, session, operation, request_id=None, expression="", url="", wait_selector="", login_expression="", idle_timeout_s=None,
                 capture_pattern="", network_expression="", wait_text="", steps=None, manual_wait=False,
-                passive_manual_login=False, isolated_work=False, capture_region_field=''):
+                passive_manual_login=False, isolated_work=False, capture_region_field='', resume_work=''):
     from runtime.browser_channel import BorrowedBrowser, browser_site_key, _HELD_SITES
     from contextlib import nullcontext
     from runtime.process import silent_subprocess_run
@@ -93,6 +93,12 @@ def invoke_page(*, session, operation, request_id=None, expression="", url="", w
             "capturePattern": capture_pattern, "networkExpression": network_expression, "waitText": wait_text,
             "steps": steps or [], "manualWait": manual_wait, "passiveManualLogin": passive_manual_login,
             "isolatedWork": isolated_work}
+        if resume_work:
+            import re
+            if not (session == 'wechat' and operation == 'detail' and isolated_work and
+                    re.fullmatch(r'wechat:work:[a-f0-9-]{36}', resume_work)):
+                return {'ok': False, 'code': 'invalid_work_reference'}
+            payload['resumeWork'] = resume_work
         payload['captureRegionField'] = capture_region_field
         # Reuse the same execution context's outer site lease; other tasks still contend.
         run_id = 'kr-' + (request_id or uuid.uuid4().hex)

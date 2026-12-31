@@ -190,7 +190,7 @@ def execute_job(input_path, *, execution_input=None, stage="collection", executi
         elif isinstance(result, dict) and (result.get("error") or result.get("failure_type")
                 or result.get("status") in {"failed", "error"} or result.get("blocking_tasks")
                 or (operation == "research_query" and result.get("status") == "blocked")
-                or (result.get("status") == "empty" and operation != "research_query")):
+                or (result.get("status") == "empty" and operation not in {"research_query", "platform_discovery"})):
             failure_code = result.get('failure_type') or ('dependency_pending' if result.get('blocking_tasks') else 'detail_failed')
             store.mark_failed(task_id, "detail returned structured error", result_path=str(destination),
                               error_code=str(failure_code),
@@ -211,6 +211,11 @@ def execute_job(input_path, *, execution_input=None, stage="collection", executi
                     break
             store.mark_failed(task_id, "required enhancement incomplete", result_path=str(destination),
                               error_code=failure_code, metadata={**metadata, "phase": "enhancement_incomplete"})
+        elif (isinstance(result, dict) and result.get('comments') and result.get('comments_metadata')
+              and (result.get('content_coverage') or {}).get('required_gaps') == ['comments']
+              and result['comments_metadata'].get('continuation')):
+            # Finished a useful window, not the entire source. Keep request_satisfied false.
+            store.mark_completed(task_id, result_path=str(destination), metadata={**metadata, 'phase':'comment_window', 'stage':'partial'})
         elif isinstance(result, dict) and (result.get('content_coverage') or {}).get('required_gaps'):
             store.mark_failed(task_id, 'required evidence not acquired', result_path=str(destination),
                               error_code='required_evidence_incomplete', metadata={**metadata, 'phase': 'coverage_incomplete'})

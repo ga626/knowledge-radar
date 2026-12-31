@@ -121,7 +121,9 @@ def test_default_fallback_preserves_both_attempts_and_429_notice(monkeypatch, ap
     assert meta['attempts'][0]['observed_http_status'] == 429
     assert meta['attempts'][0]['requests'][0]['retry_after'] == '60'
     assert meta['attempts'][1]['status'] == 'ok'
-    assert any('429' in n['message'] and '切换节点' in n['message'] for n in meta['notices'])
+    assert any('429' in n['message'] and '等待' in n['message'] and
+               n['user_action']=='wait_or_use_authorized_transcript' for n in meta['notices'])
+    assert all('切换节点' not in n['message'] for n in meta['notices'])
 
 
 def test_failed_fallback_keeps_deep_diagnostics(monkeypatch):

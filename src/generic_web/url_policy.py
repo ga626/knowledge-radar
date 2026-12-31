@@ -160,7 +160,7 @@ class _TargetTLSContext(ssl.SSLContext):
 
 
 def guarded_fetch(url, *, timeout=20, max_bytes=MAX_RESPONSE_BYTES, headers=None, follow_redirects=True,
-                  readonly_post=None, form=None):
+                  readonly_post=None, form=None, stream_target=None):
     original = url
     redirect_chain = []
     headers = dict(headers or {})
@@ -226,13 +226,27 @@ def guarded_fetch(url, *, timeout=20, max_bytes=MAX_RESPONSE_BYTES, headers=None
                     url = target
                     continue
                 body = bytearray()
+                sink = None
+                expected = None
+                if stream_target is not None and response.status_code == 200 and method == 'GET':
+                    size = response.headers.get('content-length', '')
+                    if size.isdigit() and response.headers.get('content-encoding','identity') == 'identity':
+                        expected = int(size)
+                    sink = stream_target(expected)
+                received = 0
                 for chunk in response.iter_bytes(chunk_size=65536):
                     check_execution()
                     if time.monotonic() >= deadline:
                         raise AcquisitionDeadlineExceeded('acquisition deadline exceeded during read')
-                    body.extend(chunk)
-                    if len(body) > max_bytes:
+                    received += len(chunk)
+                    if received > (expected if sink is not None and expected is not None else max_bytes):
                         raise URLPolicyError("response exceeds bounded extraction size")
+                    if sink is None:
+                        body.extend(chunk)
+                    elif sink.write(chunk) != len(chunk):
+                        raise OSError('incomplete_media_write')
+                if sink is not None and expected is not None and received != expected:
+                    raise URLPolicyError('incomplete_media_transfer')
                 decoded_headers = {k: v for k, v in response.headers.items() if k.lower() not in {"content-encoding", "content-length"}}
                 return httpx.Response(response.status_code, headers=decoded_headers, content=bytes(body),
                                       request=httpx.Request(method, url), extensions={"original_url": redact_url(original), 'redirect_chain':redirect_chain})

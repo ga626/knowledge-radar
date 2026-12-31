@@ -640,7 +640,7 @@ def test_timed_transcript_and_ocr_locators_and_media_ledger_survive_fixed_versio
     assert ocr['locators'][0]['image_index']==6
 
 
-@pytest.mark.parametrize('options',[{'image_indexes':[-1]},{'image_indexes':[True]},{'image_indexes':[1,1]},{'comment_budget':201},{'max_images':0}])
+@pytest.mark.parametrize('options',[{'image_indexes':[-1]},{'image_indexes':[True]},{'image_indexes':[1,1]},{'comment_budget':0},{'max_images':0}])
 def test_xhs_options_reject_invalid_ranges(options):
     from pydantic import ValidationError
     with pytest.raises(ValidationError):oc.XhsReadOptions.model_validate(options)

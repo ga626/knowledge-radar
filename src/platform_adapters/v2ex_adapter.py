@@ -37,8 +37,9 @@ def detail_strategy():
         budget = min(int(comments.get('root_limit', 100)), int(comments.get('total_limit', request.options.get('comment_limit', 50))))
         return detail(request.url,
             include_comments=bool(request.options.get('include_comments', request.enable_comment_filtering)),
-            comment_limit=max(1, budget) if comments else max(1, min(100, budget)), comment_max_pages=max(1, min(20, int(comments.get('max_pages', 2)))),
-            comment_page=request.options.get('comment_page',1), comment_offset=request.options.get('comment_offset',0))
+            comment_limit=max(1, budget) if comments else max(1, min(100, budget)), comment_max_pages=max(1, int(comments.get('max_pages', 2))),
+            comment_page=comments.get('v2ex_page', request.options.get('comment_page',1)),
+            comment_offset=comments.get('v2ex_offset', request.options.get('comment_offset',0)))
     return LegacyDetailStrategy(platform='V2EX', extractor=extract, evidence_builder=build_detail_evidence)
 
 

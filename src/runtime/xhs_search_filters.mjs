@@ -111,7 +111,7 @@ export async function searchAction(action, query, kind, buttons, sameQuery, card
   const blocked=wall();if(blocked)return {error:blocked};
   if(!sameQuery(location,query))return {error:'search_query_not_applied'};
   if(action==='cards'){
-    const rows=cards(document,location,query,'all',80,loaded);
+    const rows=cards(document,location,query,'all',Math.max(target,document.querySelectorAll(links).length),loaded);
     const fallback=rows.length<target ? backgroundRows() : [];
     return {rows:fallback.length?fallback:rows,background:!!fallback.length,empty:empty(),busy:busy()};
   }
@@ -178,7 +178,7 @@ export async function searchAction(action, query, kind, buttons, sameQuery, card
 
 export async function runSearch(page, attention, request) {
   const {keyword,search_type:kind}=request;
-  const typed=['image','video'].includes(kind), limit=Math.min(20,Math.max(1,request.limit||10));
+  const typed=['image','video'].includes(kind), limit=Math.max(1,request.limit||10);
   async function act(action) {
     const args=JSON.stringify([action,keyword,kind]);
     const loaded=['wait','cards'].includes(action) ? request.searchCardState || '[]' : '[]';
@@ -197,7 +197,8 @@ export async function runSearch(page, attention, request) {
   if(!navigation?.query_match)throw Error('search_navigation_timeout');
   const filter=typed && !navigation.empty ? await act('filter') : {panel_verified:false,refresh:'not_requested'};
   const items=new Map();let idle=0, mixed=false, empty=false, background=false;
-  for(let n=0;n<10 && idle<4 && items.size<limit;n++){
+  const deadline=Date.now()+30000;
+  while(Date.now()<deadline && idle<4 && items.size<limit){
     const snapshot=await act('cards');
     if(!Array.isArray(snapshot?.rows))throw Error('search_cards_unavailable');
     if(snapshot.busy){await page.wait({time:0.35,timeout:2});continue;}

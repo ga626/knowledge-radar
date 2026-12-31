@@ -117,7 +117,17 @@ def rank_by_metadata_relevance(
 
 
 def select_fulltext_candidates(query: str, works: Iterable[AcademicWork], *, top_k: int = 3, min_score: float = 0.15) -> List[AcademicWork]:
+    from .models import normalize_doi
     ranked = rank_by_metadata_relevance(query, works)
+    # An identifier describes one work, not a bag of query terms.
+    exact = re.fullmatch(r'(?:arxiv:\s*|https?://arxiv\.org/(?:abs|pdf)/)?(\d{4}\.\d{4,5})(v\d+)?(?:\.pdf)?', query.strip(), re.I)
+    if exact:
+        version = re.escape(exact[2].lower()) if exact[2] else r'(?:v\d+)?'
+        pattern = r'https?://arxiv\.org/(?:abs|pdf)/' + re.escape(exact[1]) + version + r'(?:\.pdf)?/?'
+        return [w for w in ranked if re.fullmatch(pattern, w.url.split('?')[0], re.I)][:max(0, top_k)]
+    doi = normalize_doi(query)
+    if re.fullmatch(r'10\.\d{4,9}/\S+', doi):
+        return [w for w in ranked if doi in (normalize_doi(w.doi), normalize_doi(w.url))][:max(0, top_k)]
     return [work for work in ranked if score_metadata_relevance(query, work) >= min_score][: max(0, int(top_k))]
 
 

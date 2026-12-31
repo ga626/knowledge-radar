@@ -408,7 +408,7 @@ def _xhs_route_receipt(result: Dict, *, run_id: str) -> Dict:
 
 def _xhs_budget_state() -> Dict:
     from runtime.xhs_tikhub_usage import tikhub_usage_summary
-    return {"search": {"max_limit": XHS_DEFAULT_SEARCH_LIMIT},
+    return {"search": {"max_limit": None, "legacy_batch_hint": XHS_DEFAULT_SEARCH_LIMIT},
         "paid_fallback": tikhub_usage_summary(), "multimodal": {"default_auto_multimodal": False,
         "ocr": "siliconflow_paddleocr_vl_1.5", "asr": "local_qwen3_0.6b"}}
 
@@ -1251,8 +1251,8 @@ def kr_research(
     evidence_needs: Annotated[str, Field(description="可选证据需求，例如官方来源、学术、平台讨论、实现证据、近期性。")] = "",
     limit: Annotated[int, Field(description="first_wave 每个低风险来源返回候选数量。", ge=1, le=10)] = 5,
     research_task_id: Annotated[str, Field(description="可选研究任务 ID。用于持久记录本次路线与后续完成状态；不是 host call-id 或 trace_context。")]= "",
-    queries: Annotated[list[ResearchQuery] | None, Field(min_length=1, max_length=40, description="执行者给出的类型化查询族；intent使用公开枚举。默认仅原语种草案，不伪造翻译。")] = None,
-    questions: Annotated[list[ResearchQuestion] | None, Field(min_length=1, max_length=20, description="Codex显式选择的必要问题与范围；可在搜索后补充，不提供时保留既有范围或标记未知。")] = None,
+    queries: Annotated[list[ResearchQuery] | None, Field(min_length=1, description="执行者给出的类型化查询族；intent使用公开枚举。默认仅原语种草案，不伪造翻译。")] = None,
+    questions: Annotated[list[ResearchQuestion] | None, Field(min_length=1, description="Codex显式选择的必要问题与范围；可在搜索后补充，不提供时保留既有范围或标记未知。")] = None,
     display_title: Annotated[str, Field(description="Codex 根据用户目标提供的简短中文任务名，建议12至24字，保留必要产品名；不放工具名、任务ID或执行限制。省略时从原始目标提取。", max_length=80)] = "",
     project_name: Annotated[str, Field(description="可选项目名称，用于研究历史按项目归类；不提供时归入未分类项目。", max_length=80)] = "",
     project_id: Annotated[str, Field(description="Codex明确选择的稳定项目ID，与显示名分离；不得按KR安装目录猜测。", max_length=200)] = "",
@@ -1512,7 +1512,7 @@ def finalize_research_task(
 @traced_tool("kr_web_search", strategy="provider_fallback")
 def kr_web_search(
     query: Annotated[str, Field(description="开放 Web 搜索查询词。返回候选网页、新闻、博客、文档、项目主页等 URL 和摘要。")],
-    limit: Annotated[int, Field(description="返回候选结果数量。", ge=1, le=20)] = 5,
+    limit: Annotated[int, Field(description="候选目标数；单个服务可能只提供一批。", ge=1)] = 5,
     freshness: Annotated[Literal["", "day", "week", "month", "year"], Field(description="时间过滤范围。空字符串表示不限制时间。")] = "",
     provider: Annotated[SearchProviderName, Field(description="搜索后端。auto 在已配置且允许时优先 AnySearch，否则先试 DDGS；可在配置中心调整优先级，按缺口使用已授权补源；DDGS 无需独立服务；codex_web_search/codex_builtin_web_search 仅在对应 host capability card 有已验证调用契约时可用；youtube/yt/github/gh 为兼容旧调用的别名。")] = "auto",
     include_raw_content: Annotated[bool, Field(description="是否请求后端返回原始正文。可能增加响应体积和耗时。")] = False,
@@ -1571,6 +1571,7 @@ def _web_result(request, *, candidates_only=False):
     if not candidates_only:
         return execute(request, cache=search_cache, record_evidence=_record_search_evidence)
     from runtime.capability_routing import public_candidates
+    request.options['candidates_only'] = True
     raw = execute(request, cache=search_cache, record_evidence=lambda *args: None)
     result = public_candidates(raw, request.options['include_domains'], request.limit)
     _record_search_evidence('web', request.query, result)
@@ -1593,7 +1594,7 @@ from collectors.platform.wechat import article_url as _wechat_article_url
 @traced_tool("search_github_repositories", strategy="platform_sidecar")
 def search_github_repositories(
     query: Annotated[str, Field(description="GitHub仓库原生查询；保留限定词与上游排序，仅显式加公开范围，不自动扩词。返回元数据与README读取入口，不能当源码证据。")],
-    limit: Annotated[int, Field(description="返回仓库数量。", ge=1, le=20)] = 10,
+    limit: Annotated[int, Field(description="返回仓库数量；每批最多20。", ge=1)] = 10,
     research_task_id: Annotated[str, Field(description="可选的 kr_research 任务 ID；提供后返回 research_receipt。")]= "",
     page: Annotated[int, Field(description="搜索页码；按next_page继续；仅GitHub前1000条窗口，不代表证据饱和。", ge=1, le=1000)] = 1,
     refresh: Annotated[bool, Field(description="显式重新联网；默认仅复用同身份、同查询的5分钟内结果。")]=False,
@@ -1606,8 +1607,12 @@ def search_github_repositories(
     clean_limit = max(1, min(int(limit or 10), 20))
     log.info("search_github_repositories: query_fingerprint=%s limit=%s", privacy_fingerprint(query), clean_limit)
     try:
-        result = gh_cli_sidecar.search_repositories(query, limit=clean_limit,
-            **({'page':page} if page != 1 else {}), **({'refresh':True} if refresh else {}))
+        from runtime.operation_checkpoint import collect_windows
+        def fetch(number):
+            return gh_cli_sidecar.search_repositories(query, limit=clean_limit,
+                **({'page':number} if number != 1 else {}), **({'refresh':True} if refresh else {}))
+        result = fetch(page) if limit <= 20 else collect_windows(fetch, target=limit,
+            start=page, cursor_key='next_page', refresh=refresh)
     except Exception as exc:
         from runtime.execution_context import ExecutionStopped
         from runtime.resource_concurrency import ResourceDeferred
@@ -1646,7 +1651,7 @@ def search_github_repositories(
 @traced_tool("search_youtube", strategy="platform_adapter")
 def search_youtube(
     keyword: Annotated[str, Field(description="YouTube 视频搜索关键词。返回公开视频标题、URL、频道、摘要、发布时间等元数据。")],
-    limit: Annotated[int, Field(description="返回视频数量。", ge=1, le=25)] = 10,
+    limit: Annotated[int, Field(description="返回视频数量；官方渠道每批最多25。", ge=1)] = 10,
     research_task_id: Annotated[str, Field(description="可选的 kr_research 任务 ID；提供后返回 research_receipt。")]= "",
     page_token: Annotated[str, Field(max_length=4096, description="上次next_page_token；保持相同关键词，不根据短页判断穷尽。")]= "",
     public_only: Annotated[bool, Field(description="只搜公开首页，无需密钥，不接受 API 翻页令牌。")]=False,
@@ -1660,8 +1665,13 @@ def search_youtube(
     log.info("search_youtube: query_fingerprint=%s limit=%s", privacy_fingerprint(keyword), clean_limit)
     if public_only and page_token:
         raise ValueError('public_search_has_no_api_cursor')
-    result = (youtube_collectors.public_search(keyword, clean_limit) if public_only else
-              youtube_collectors.search_youtube(keyword, limit=clean_limit, **({'page_token':page_token} if page_token else {})))
+    from runtime.operation_checkpoint import collect_windows
+    def fetch(token):
+        return (youtube_collectors.public_search(keyword, clean_limit) if public_only else
+                youtube_collectors.search_youtube(keyword, limit=clean_limit, **({'page_token':token} if token else {})))
+    result = fetch(page_token) if limit <= 25 else collect_windows(fetch, target=limit,
+        start=page_token, cursor_key='next_page_token',
+        scope={'task':research_task_id,'query':keyword,'public_only':public_only,'platform':'youtube'})
     result.setdefault("platform", "YouTube")
     result.setdefault("metadata", {})
     result["metadata"].setdefault("actual_mcp_tool", "search_youtube")
@@ -1673,15 +1683,15 @@ def search_youtube(
 @traced_tool("search_wechat_articles", strategy="wechat_readonly_discovery")
 def search_wechat_articles(
     query: Annotated[str, Field(description="公众号文章主题；发现只返回候选，正文需get_content_detail。")],
-    limit: Annotated[int, Field(description="展示候选上限；其余候选继续登记公共目录。", ge=1, le=20)] = 10,
+    limit: Annotated[int, Field(description="展示候选上限；其余候选继续登记公共目录。", ge=1)] = 10,
     freshness: Annotated[Literal["", "day", "week", "month", "year"], Field(description="公共搜索时间约束；微信读书不支持时明确标未应用。")]= "",
     account_hint: Annotated[str, Field(description="公众号名称线索，不是严格账号限定；不会暗中去掉该线索扩搜。")]= "",
     research_task_id: Annotated[str, Field(description="可选研究任务ID，关联候选及证据。")]= "",
-    source: Annotated[Literal['auto','web','weread'], Field(description="auto=公共搜索与微信读书并行；web只公共索引，weread只搜公众号文章；未登录仅阻断该来源，不自动扫码。")]='auto',
+    source: Annotated[Literal['auto','web','weread'], Field(description="auto=先搜公共索引，相关候选不足时补微信读书；web只公共索引，weread只搜公众号文章；未登录仅阻断该来源，不自动扫码。")]='auto',
     page: Annotated[int, Field(description="兼容参数固定1；来源接续建议见metadata.continuations，不代表全微信。",ge=1,le=1)]=1,
     timeout_s: Annotated[float, Field(description="发现整体时限；已取得候选保留，未执行来源显式说明。",ge=1,le=120)]=40,
 ) -> Dict:
-    """微信公开文章发现。公共索引与微信读书关联搜一搜并列；候选统一登记，来源错误独立保留。
+    """微信公开文章发现。默认优先公共索引，按需补微信读书；候选统一登记，来源错误独立保留。
 
     确认原文URL后由get_content_detail读取；未解析卡片不是正文。账号名仅为线索。
     微信读书借用日常Chrome的现有会话，不导出Cookie，不承诺全历史，正文/OCR另行请求。
@@ -1699,10 +1709,10 @@ def search_wechat_articles(
 @traced_tool("search_academic", strategy="academic_api_metadata")
 def search_academic(
     query: Annotated[str, Field(description="学术检索查询、DOI、arXiv 线索或用户提供的引用文本/文件线索。返回题名、作者、年份、DOI、摘要、开放全文状态等元数据。")],
-    limit: Annotated[int, Field(description="返回文献数量。", ge=1, le=20)] = 5,
+    limit: Annotated[int, Field(description="文献目标数；保留各来源的分页信息。", ge=1)] = 5,
     provider: Annotated[str, Field(description="学术数据源名称。auto 按语言、学科和文献类型选择主入口与专业来源；显式值指定单个数据源。")] = "auto",
     research_task_id: Annotated[str, Field(description="可选的 kr_research 任务 ID；提供后返回 research_receipt。")]= "",
-    options: Annotated[Dict | None, Field(description="默认只查书目摘要和raw.fulltext_ref固定文献卡；把version_id传给get_content_detail.academic_reference取全文。PubScholar/NSTRS返回pending_discoveries任务，完成后从get_task_status读取卡片；metadata.filtered_candidates/additional_candidates可回查词面筛选与批次溢出。provider_outcomes.continuation给源内接续参数，source_offset翻页须保持limit不变，source_cursor可直接使用。file导入须approved_input_root及input_sha256。resolve_fulltext=true（兼容 need_fulltext）提交独立正文任务，发现立即返回；按任务ID查询完成后读取证据，fulltext_top_k 上限5；has_readable_fulltext 避免重复读取。api_parallelism 控制公开API小批并行（默认3，上限4），有费用来源不预发；provider_status仅本次来源摘要，完整目录按需查get_capabilities。max_provider_attempts、deadline_s 控制来源尝试与协作式时间预算，provider_offset 接续未执行来源；取消在来源间、浏览器等待和公共下载/处理检查；单次阻塞请求受超时约束。全文fulltext_deadline_s独立于发现deadline_s，默认600，上限3600。万方默认停用，保存 Key 或指定 provider 不会启用；本人核实费用后明确开启 WFDATA_ENABLED=true 且 authorized_sources 包含 wanfang 才自动补查。collections 指定授权集合，document_id 与 collection 定点读取元数据。")]=None,
+    options: Annotated[Dict | None, Field(description="默认只查书目摘要和raw.fulltext_ref固定文献卡；把version_id传给get_content_detail.academic_reference取全文。PubScholar/NSTRS返回pending_discoveries任务，完成后从get_task_status读取卡片；metadata.filtered_candidates/additional_candidates可回查词面筛选与批次溢出。provider_outcomes.continuation给源内接续参数，source_offset翻页须保持limit不变，source_cursor可直接使用。file导入须approved_input_root及input_sha256。resolve_fulltext=true（兼容 need_fulltext）提交独立正文任务，发现立即返回；按任务ID查询完成后读取证据，fulltext_top_k 按当前候选数提交，每5篇一组；has_readable_fulltext 避免重复读取。api_parallelism 控制公开API小批并行（默认3，上限4），有费用来源不预发；provider_status仅本次来源摘要，完整目录按需查get_capabilities。max_provider_attempts、deadline_s 控制来源尝试与协作式时间预算，provider_offset 接续未执行来源；取消在来源间、浏览器等待和公共下载/处理检查；单次阻塞请求受超时约束。全文fulltext_deadline_s独立于发现deadline_s，默认600，上限3600。万方默认停用，保存 Key 或指定 provider 不会启用；本人核实费用后明确开启 WFDATA_ENABLED=true 且 authorized_sources 包含 wanfang 才自动补查。collections 指定授权集合，document_id 与 collection 定点读取元数据。")]=None,
 ) -> Dict:
     """开放学术资料和元数据搜索。
 
@@ -1818,25 +1828,30 @@ def extract_dynamic_page(
 @traced_tool("search_bilibili", strategy="platform_adapter")
 def search_bilibili(
     keyword: Annotated[str, Field(description="B站搜索关键词。返回视频标题、URL、UP 主、简介、播放/互动数据和发布时间等元数据。")],
-    page_size: Annotated[int, Field(description="返回视频数量。", ge=1, le=30)] = 10,
+    page_size: Annotated[int, Field(description="目标视频数量；每页最多30。", ge=1)] = 10,
     research_task_id: Annotated[str, Field(description="可选的 kr_research 任务 ID；提供后返回 research_receipt。")]= "",
     page: Annotated[int, Field(ge=1, le=1000, description="同关键词的来源页号；无结束信号时不声称穷尽。")]=1,
-    feed: Annotated[Literal['keyword','popular','related','trending','danmaku'], Field(description='关键词、热门视频、相关视频、热搜词或时间弹幕。相关/弹幕传 BV 号或分P链接，热门/热搜传空字符串。')] = 'keyword',
-    start_s: Annotated[float, Field(ge=0, description='弹幕样本的起始播放秒。')] = 0,
+    feed: Annotated[Literal['keyword','popular','related','trending'], Field(description='关键词、热门视频、相关视频、热搜词。相关视频传 BV 号或分P链接，热门/热搜传空字符串。')] = 'keyword',
 ) -> Dict:
     """B站视频搜索。
 
     返回视频标题、URL、UP 主、简介、播放/互动数据、发布时间和平台元数据。
     登录态、平台验证或页面结构变化可能导致结果为空或降级。
     """
-    if feed != 'keyword':
-        from collectors.platform.bilibili import discover_feed
-        result = discover_feed(feed, keyword, page_size, page, start_s)
-        _record_search_evidence('B站', f'{feed}:{keyword}', result)
-        return result
-    request = SearchRequest(keyword=keyword, limit=page_size, platform="B站", options={"page": page})
-    result = _cached_search("B站", keyword, page_size, lambda: registry.get("B站").search(request).to_mcp_dict(), search_type=f"page:{page}")
-    _record_search_evidence("B站", keyword, result)
+    from runtime.operation_checkpoint import collect_windows
+    size = min(page_size,30)
+    def fetch(number):
+        if feed != 'keyword':
+            from collectors.platform.bilibili import discover_feed
+            value = discover_feed(feed,keyword,size if feed=='popular' else page_size,number)
+            if feed == 'popular' and value.get('items'):
+                value['metadata']['continuation'] = {'next_page':number+1,'status':'end_unverified'}
+            return value
+        request = SearchRequest(keyword=keyword, limit=size, platform="B站", options={"page": number})
+        return _cached_search("B站", keyword, size, lambda: registry.get("B站").search(request).to_mcp_dict(), search_type=f"page:{number}")
+    result = fetch(page) if page_size <= 30 else collect_windows(fetch, target=page_size, start=page,
+        cursor_key='next_page', scope={'task':research_task_id,'feed':feed,'query':keyword,'platform':'bilibili'})
+    _record_search_evidence('B站', keyword if feed=='keyword' else f'{feed}:{keyword}', result)
     return result
 
 
@@ -1848,7 +1863,7 @@ def search_bilibili(
 @traced_tool("search_xiaohongshu", strategy="platform_adapter")
 def search_xiaohongshu(
     keyword: Annotated[str, Field(description="小红书搜索关键词。返回笔记标题、URL、作者、摘要、图文/视频类型和平台元数据。")],
-    limit: Annotated[int, Field(description="返回笔记数量。", ge=1, le=20)] = 10,
+    limit: Annotated[int, Field(description="站内跨批目标数量；公开索引按来源窗口。", ge=1)] = 10,
     search_type: Annotated[Literal["all", "image", "video", "normal", "force_probe", "public_index"], Field(description="public_index 仅公开笔记链接，不打开浏览器。内容类型过滤。all/normal 为综合，image 为图文，video 为视频，force_probe 为低频诊断探测。")] = "all",
     research_task_id: Annotated[str, Field(description="可选的 kr_research 任务 ID；提供后返回 research_receipt。")]= "",
 ) -> Dict:
@@ -1862,7 +1877,7 @@ def search_xiaohongshu(
         return _platform_candidates(keyword, 'xiaohongshu.com', limit)
     probe_mode = search_type in {"force", "probe", "force_probe"}
     requested_limit = limit
-    limit = max(1, min(int(limit or 1), XHS_PROBE_SEARCH_LIMIT if probe_mode else XHS_DEFAULT_SEARCH_LIMIT))
+    limit = max(1, min(int(limit or 1), XHS_PROBE_SEARCH_LIMIT) if probe_mode else int(limit or 1))
     # A historic global cooldown is evidence, not permission to silently skip
     # every currently admitted account and fallback.  The collector classifies
     # it with current page/account state under the single-platform operation
@@ -2189,9 +2204,11 @@ def search_recruitment(
     platform: Annotated[Literal["boss", "liepin", "maimai", "v2ex"], Field(description="招聘/社区来源：boss、liepin、maimai、v2ex。脉脉返回社区讨论。")],
     keyword: Annotated[str, Field(description="职位关键词。返回职位标题、URL、公司或社区信息、摘要和平台元数据。")],
     city: Annotated[str, Field(description="城市中文名；不限城市时留空。")] = "",
-    limit: Annotated[int, Field(description="返回职位数量。", ge=1, le=20)] = 10,
+    limit: Annotated[int, Field(description="目标职位数量；只支持一页的来源会标明。", ge=1)] = 10,
     research_task_id: Annotated[str, Field(description="所属 kr_research 任务 ID；提供后记录本次招聘调用与结果回执。")]= "",
     public_only: Annotated[bool, Field(description='只查公开岗位或讨论线索，不启动站内登录。')] = False,
+    v2ex_page: Annotated[int, Field(ge=1, description='jobs 分页：用上次 continuation.page。')] = 1,
+    v2ex_offset: Annotated[int, Field(ge=0, description='jobs 页内续取：与 page 一起传回。')] = 0,
     v2ex_node: Annotated[str, Field(description='V2EX 默认 jobs；hot 热门，latest 最新，也可指定节点名。',pattern='^[a-zA-Z0-9_]{1,40}$')] = 'jobs',
 ) -> Dict:
     """搜索国内招聘平台职位。
@@ -2202,6 +2219,8 @@ def search_recruitment(
     登录态、平台页面变化、反爬或公开入口下线可能导致降级、回退或结果为空。
     """
     # V2EX 社区来源单独处理。
+    if (v2ex_page != 1 or v2ex_offset) and (platform != 'v2ex' or v2ex_node != 'jobs' or public_only):
+        raise ValueError('pagination_requires_v2ex_jobs')
     if platform != 'v2ex' and v2ex_node != 'jobs':
         raise ValueError('v2ex_node_requires_v2ex')
     if public_only and platform in {'boss','liepin','maimai'}:
@@ -2223,9 +2242,11 @@ def search_recruitment(
                     keyword=keyword,
                     limit=limit,
                     platform="V2EX",
-                    options={"city": city} if city else {},
+                    options={"city": city, "page":v2ex_page, "offset":v2ex_offset},
                 )),
             )
+            if v2ex_page != 1 or v2ex_offset:
+                return result
             if result.get("error") and not result.get("metadata", {}).get("open_index_eligible"):
                 return result
             if result.get("items"):
@@ -2299,6 +2320,13 @@ def search_recruitment(
     )
     try:
         result = _with_recruitment_runtime_guards(platform, keyword, city, lambda: func(request))
+        if limit > 20 and not result.get('error'):
+            observed = len(result.get('items') or [])
+            result.setdefault('metadata',{}).update(requested_count=limit, returned_count=observed,
+                requested_scope_complete=observed>=limit,source_exhausted=False,
+                stop_reason='target_met' if observed>=limit else 'visible_window_only')
+            if observed and observed < limit:
+                result['status'] = 'partial'
         promoted = _promote_manual_interaction_result(
             result,
             platform=platform,

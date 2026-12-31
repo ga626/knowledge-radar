@@ -1,5 +1,4 @@
 """双来源、真实已观察卡片/响应关系及认证边界；不联网或读取个人浏览器。"""
-import threading
 from copy import deepcopy
 
 import pytest
@@ -74,18 +73,21 @@ def test_logged_out_does_not_search_or_begin_login():
     assert [r["operation"] for r in calls] == ["auth_verify"]
 
 
-def test_auto_sources_start_independently_and_keep_original_when_other_fails():
-    both_started = threading.Barrier(2)
+def test_auto_supplements_only_missing_results():
+    calls = []
     def public(*a, **kw):
-        both_started.wait(timeout=3)
-        return {"items": [{"url": URL, "title": "研究"}], "provider": "public"}
+        calls.append('web')
+        return {'items': [{'url': URL, 'title': '研究'}], 'provider': 'public'}
     def browser(*a, **kw):
-        both_started.wait(timeout=3)
-        return weread.failure("authentication_required")
-    r = execute("研究", limit=1, cache=SearchCache(), record_evidence=lambda *a:None,
-                web_execute=public, weread_execute=browser)
-    assert r["status"] == "partial" and r["items"][0]["url"] == URL
-    assert [s["source"] for s in r["metadata"]["source_outcomes"]] == ["web", "weread"]
+        calls.append('weread')
+        return weread.failure('authentication_required')
+    for count in (1, 2):
+        calls.clear()
+        r = execute('研究', limit=count, cache=SearchCache(), record_evidence=lambda *a:None,
+                    web_execute=public, weread_execute=browser)
+        assert r['items'][0]['url'] == URL
+        assert calls[0] == 'web' and calls.count('weread') == count - 1
+        assert r['status'] == ('ok' if count == 1 else 'partial')
 
 
 def test_browser_results_not_cached_across_account_changes():

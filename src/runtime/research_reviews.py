@@ -12,6 +12,7 @@ from runtime.research_contracts import ContractWrite, Strict, Locator, current, 
 
 class PurposeWrite(ContractWrite):
     action: Literal['task_purpose']
+    record_id: Literal['purpose'] = 'purpose'
     purposes: list[Literal['explanation','comparison','decision','causal']] = Field(min_length=1,max_length=4)
     task_card: str = Field(min_length=1,max_length=2000,description='同一目标任务：使用者、输入、期望结果、必要限制。')
 
@@ -19,6 +20,16 @@ class PurposeWrite(ContractWrite):
 class InvestigationWrite(ContractWrite):
     """可修订调查笔记；不调度搜索，不宣布客观饱和。"""
     action: Literal['investigation']
+
+    @model_validator(mode='before')
+    @classmethod
+    def match_question(cls, data):
+        if isinstance(data, dict) and 'question_id' in data:
+            if data.get('record_id', data['question_id']) != data['question_id']:
+                raise ValueError('investigation_identity_must_match_question')
+            return {**data, 'record_id': data['question_id']}
+        return data
+
     question_id: str = Field(min_length=1,max_length=128)
     decision_use: str = Field(min_length=1,max_length=1000)
     analysis_unit: str = Field(min_length=1,max_length=1000)

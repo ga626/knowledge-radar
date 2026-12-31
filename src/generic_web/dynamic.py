@@ -69,6 +69,7 @@ async def _collect_dynamic_url_async(request: GenericWebRequest, *, wait_ms: int
 
     timeout_ms = max(1000, int(float(request.timeout or 20.0) * 1000))
     deadline = time.monotonic() + timeout_ms / 1000
+    phases = {}
     resource_failures = []
     resource_bytes, resource_count = 0, 0
     fetch_slots = asyncio.Semaphore(6)
@@ -160,11 +161,13 @@ async def _collect_dynamic_url_async(request: GenericWebRequest, *, wait_ms: int
             await context.route_web_socket("**/*", close_socket)
         await context.add_init_script("window.WebSocket = class { constructor() { throw new Error('URL_POLICY_BLOCKED'); } }; window.RTCPeerConnection = undefined; window.WebTransport = undefined;")
         page = await context.new_page()
+        navigation_start = time.monotonic()
+        phases['browser_ready_s'] = round(time.time()-started, 3)
         target = request.url
         for _ in range(6):
             navigation_error = None
             try:
-                response = await page.goto(target, wait_until="domcontentloaded", timeout=timeout_ms)
+                response = await page.goto(target, wait_until="domcontentloaded", timeout=max(1, int((deadline-time.monotonic())*1000)))
             except Exception:
                 if navigation_error is not None:
                     raise navigation_error from None
@@ -175,17 +178,22 @@ async def _collect_dynamic_url_async(request: GenericWebRequest, *, wait_ms: int
             target = redirected
         else:
             raise URLPolicyError("dynamic navigation redirect limit exceeded")
+        dom_ready = time.monotonic()
+        phases['navigation_s'] = round(dom_ready-navigation_start, 3)
         networkidle_status = "text_ready"
         try:
-            await page.wait_for_function("document.body && document.body.innerText.trim().length >= 1", timeout=max(1, int((deadline-time.monotonic())*1000)))
+            await page.wait_for_function("(document.querySelector('article,main,[role=main]') || document.body)?.innerText.trim().length >= 1", timeout=max(1, int((deadline-time.monotonic())*1000)))
         except Exception as exc:
             networkidle_status = f"text_not_ready:{type(exc).__name__}"
+        phases['body_ready_s'] = round(time.monotonic()-dom_ready, 3)
         table_readiness = await _observe_table_readiness(page, deadline, wait_ms)
         if table_readiness == 'no_empty_table_observed' and wait_ms > 0:
             await page.wait_for_timeout(min(wait_ms, 1000, max(0, (deadline-time.monotonic())*1000)))
         html = await page.content()
         final_url = page.url
         status_code = response.status if response else 200
+    parsing_start = time.monotonic()
+    phases['settle_s'] = round(parsing_start-dom_ready-phases['body_ready_s'], 3)
     cleaned = collect_rendered_html(
         request,
         html=html,
@@ -217,6 +225,8 @@ async def _collect_dynamic_url_async(request: GenericWebRequest, *, wait_ms: int
         },
     )
     metadata: Dict = dict(cleaned.metadata)
+    phases['parse_s'] = round(time.monotonic()-parsing_start, 3)
+    metadata['phase_seconds'] = phases
     metadata["render_elapsed_s"] = round(time.time() - started, 3)
     if table_readiness == 'empty_table_data_unconfirmed':
         # Preserve independent text; never present an observed empty shell as verified table data.

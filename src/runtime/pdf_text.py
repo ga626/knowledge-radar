@@ -45,17 +45,14 @@ def _extract_pdf_text(source, *, max_pages, max_bytes, max_chars, page_numbers):
     if reader.is_encrypted and not reader.decrypt(""):
         raise DocumentError('document_password_required') from None
     count = len(reader.pages)
-    if count > MAX_PDF_PAGES and page_numbers is None and max_pages is None:
-        raise ValueError('document_page_budget_exceeded')
     from runtime.document_contract import selected_pages
     selected = selected_pages(count, max_pages=max_pages, page_numbers=page_numbers)
-    if len(selected) > MAX_PDF_PAGES:
-        raise ValueError('document_page_budget_exceeded')
     limit = len(selected)
     blocks, empty_pages, suspicious_pages = [], [], []
     quality_warnings = []
     total_chars, pages_read, truncated, expanded_bytes = 0, 0, False, 0
-    for number in selected:
+    batches = (selected[i:i+MAX_PDF_PAGES] for i in range(0, limit, MAX_PDF_PAGES))
+    for number in (n for batch in batches for n in batch):
         page = reader.pages[number - 1]
         check_execution()
         # pypdf also bounds individual filter expansion. Bound the aggregate

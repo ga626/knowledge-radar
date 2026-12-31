@@ -376,7 +376,13 @@ def _consume_future(future, request, results, errors):
         if trace.get("research_task_id"):
             try:
                 from runtime.research_index import ResearchIndex
-                ResearchIndex().candidates(trace["research_task_id"], [x.to_dict() for x in items],
+                rows = [x.to_dict() for x in items]
+                if request.options.get('candidates_only'):
+                    from runtime.capability_routing import public_candidates
+                    rows = public_candidates({'items': rows}, request.options['include_domains'], request.limit)['acquired_items']
+                if not rows:
+                    return
+                ResearchIndex().candidates(trace["research_task_id"], rows,
                     "generic_web_ecology", str(trace.get("trace_id", ""))+":"+name, query=request.query)
             except (OSError, ValueError, sqlite3.Error):
                 # 整波响应保留acquired_items，最终账本路径仍会补交；不丢已取回候选。
@@ -496,7 +502,7 @@ def _search_explicit(request: WebSearchRequest, providers: Dict[str, BaseSearchP
     )
     if items:
         observed = ranked_window({name:items},request,retain_all=True) if request.freshness else items
-        items = observed[:request.limit] if request.freshness else observed
+        items = observed[:request.limit]
         coverage = coverage_decision(request, items, [name])
         return WebSearchResponse(
             query=request.query,
@@ -522,6 +528,11 @@ def search_web(request: WebSearchRequest) -> WebSearchResponse:
                 (12 if request.provider in ('auto', '') else 30))))})
         response = _search_web(request)
         response.metadata['configuration_generation'] = config.generation
+        if request.limit > 20:
+            response.metadata['collection_window'] = {
+                'requested':request.limit, 'returned':len(response.items),
+                'target_met':len(response.items) >= request.limit, 'source_exhaustion_verified':False,
+                'continuation':'provider_window_only'}
         skipped = [e['provider'] for e in response.metadata.get('errors', [])
                    if e.get('provider') in SEARCH_CATALOG and e.get('execution_state') == 'not_sent']
         response.metadata['skipped_providers'] = list(dict.fromkeys(skipped))

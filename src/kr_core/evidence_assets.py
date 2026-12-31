@@ -19,6 +19,20 @@ def digest(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
 
+# Byte ranges in one atomically published UTF-8 file keep old readers and imports compatible.
+_BLOCK_BYTES = 4 * 1024 * 1024
+
+
+def _ranges(raw):
+    start = 0
+    while start < len(raw):
+        end = min(start + _BLOCK_BYTES, len(raw))
+        while end < len(raw) and raw[end] & 0xc0 == 0x80:
+            end -= 1
+        yield {'start': start, 'end': end, 'sha256': digest(memoryview(raw)[start:end])}
+        start = end
+
+
 class EvidenceAssets:
     def __init__(self, root=None, *, max_bytes=None, max_physical_bytes=None, read_only=False):
         self.root = Path(root or os.environ.get('KR_EVIDENCE_ROOT') or runtime_state_dir() / 'evidence_assets')
@@ -81,13 +95,14 @@ class EvidenceAssets:
         if not isinstance(text, str) or not text.strip():
             raise ValueError('empty_evidence')
         raw = text.encode('utf-8')
-        if len(raw) > 32 * 1024 * 1024:
-            raise ValueError('evidence_too_large')
         url = canonical_url(str(url))
         source_id = digest(url.encode('utf-8'))[:24]
         raw_sha = digest(raw)
         normalized = text.replace('\r\n', '\n').replace('\r', '\n')
         meta = public_evidence_payload(dict(metadata or {}))
+        meta.pop('utf8_blocks', None)
+        if len(raw) > _BLOCK_BYTES:
+            meta['utf8_blocks'] = list(_ranges(raw))
         from .evidence_locators import validate_locators, paragraph_locators
         meta['locators'] = validate_locators(text, meta.get('locators', paragraph_locators(text)))
         locator_sha = digest(json.dumps(meta['locators'], sort_keys=True, ensure_ascii=False).encode())
@@ -127,7 +142,8 @@ class EvidenceAssets:
                 try:
                     with tempfile.NamedTemporaryFile(dir=self.root, prefix='.asset-', suffix='.tmp', delete=False) as handle:
                         temporary = Path(handle.name)
-                        handle.write(raw)
+                        for start in range(0, len(raw), _BLOCK_BYTES):
+                            handle.write(memoryview(raw)[start:start+_BLOCK_BYTES])
                         handle.flush()
                         os.fsync(handle.fileno())
                     os.replace(temporary, path)
@@ -142,6 +158,8 @@ class EvidenceAssets:
         meta = json.loads(row['metadata'])
         provenance = meta.get('provenance') if isinstance(meta.get('provenance'), dict) else {}
         provenance = {key: provenance[key] for key in ('provider_id', 'source_url', 'resolved_url', 'mode', 'coverage', 'pdf_processing', 'ocr_images', 'comments_metadata', 'academic', 'github', 'host', 'input_sha256', 'structure', 'reuse', 'location', 'salary_ocr', 'quality_warnings', 'asr_boundary_diagnostics') if key in provenance}
+        if meta.get('utf8_blocks'):
+            provenance['utf8_blocks'] = meta['utf8_blocks']
         provenance.update({key: meta[key] for key in ('parent_version_id', 'legacy_source_sha256', 'completeness_proven', 'derived_from', 'project_id', 'task_id', 'report_id', 'input_sha256') if key in meta})
         return {k: v for k, v in row.items() if k != 'metadata'} | {'locator_unit': 'unicode_code_point', 'coverage': meta.get('coverage', 'unknown'), 'extractor': meta.get('extractor', 'unknown'), 'locator_count': len(meta.get('locators') or []), 'provenance': provenance}
 
@@ -149,7 +167,12 @@ class EvidenceAssets:
         path = self._file(row['raw_sha256'])
         if not path.is_file():
             raise ValueError('asset_missing')
+        if path.stat().st_size != row['size_bytes']:
+            raise ValueError('asset_integrity_mismatch')
         raw = path.read_bytes()
+        blocks = json.loads(row['metadata']).get('utf8_blocks')
+        if blocks and list(_ranges(raw)) != blocks:
+            raise ValueError('asset_integrity_mismatch')
         if digest(raw) != row['raw_sha256']:
             raise ValueError('asset_integrity_mismatch')
         return raw.decode('utf-8')

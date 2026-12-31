@@ -176,6 +176,8 @@ def _search(keyword,limit):
     if has_rows and not items:return _failure('search_response_unparsed','返回讨论缺少正文或可定位标识。')
     return {'platform':'脉脉','status':'ok' if items else 'empty','items':items,'total':len(items),
         'metadata':{**response.get('metadata',{}),'strategy':'borrowed_community_search','pagination_supported':False,
+            'requested_count':limit,'returned_count':len(items),'requested_scope_complete':len(items)>=limit,
+            'stop_reason':'target_met' if len(items)>=limit else 'continuation_unavailable',
             'note':'仅当前账号可见讨论第一页；非职位列表，不承诺全量。'}}
 
 
@@ -201,13 +203,16 @@ def _detail(url):
     identifier=urlsplit(url).path.rstrip('/').split('/')[-1]
     if data and (data.get('schema')!='maimai-body/v1' or data.get('target_id')!=identifier or data.get('kind')!=kind):
         return _failure('page_identity_changed','正文快照与请求目标不一致，停止取数。')
-    text=str(data.get('text') or '').strip()
+    parts = data.get('parts')
+    if parts is not None and (not isinstance(parts,list) or not all(isinstance(s,str) for s in parts)):
+        return _failure('detail_response_unparsed','正文分段格式错误。')
+    text=(''.join(parts) if parts else str(data.get('text') or '')).strip()
     if not text:return _failure('detail_response_unparsed','未取得帖子正文：结构变化、不可见或帖子失效；不能当作零内容。')
     truncated=bool(data.get('truncated'))
     return {'platform':'脉脉','status':'ok','url':url,'title':str(data.get('title') or text[:100]),'content':text,
         'content_type':'community_discussion','body_verified':True,'job_verified':False,'comments_collected':False,
         'request_satisfied':not truncated,
-        'metadata':{**response.get('metadata',{}),'body_truncated':truncated,
+        'metadata':{**response.get('metadata',{}),'body_truncated':truncated,'body_parts':len(parts) if parts else 1,
             'body_source':data.get('source'),'body_contract':'maimai-body/v1','coverage':'visible_discussion_not_full_archive'}}
 
 
@@ -243,7 +248,7 @@ def discussion_detail(url,*,include_comments=False,comment_limit=20):
     if include_comments and result.get('status')=='ok':
         from runtime.resource_concurrency import ResourceDeferred
         try:
-            comments=execute_operation('maimai','comments',lambda:_comments(url,max(1,min(comment_limit,50))))
+            comments=execute_operation('maimai','comments',lambda:_comments(url,max(1,comment_limit)))
         except ResourceDeferred as exc:
             # The body has already succeeded. Keep it instead of replaying collection for optional comments.
             result.update(comments=[],comments_collected=False,comments_complete=False,

@@ -12,6 +12,8 @@ from urllib.parse import urlsplit
 
 from search_providers.catalog import SEARCH_CATALOG
 
+DDGS_BACKENDS = frozenset({'duckduckgo', 'yahoo', 'startpage', 'wikipedia', 'grokipedia'})
+
 _SNAPSHOT = ContextVar('kr_search_configuration', default=None)
 _PROVIDER = ContextVar('kr_sending_search_provider', default='')
 _DEADLINE = ContextVar('kr_search_deadline', default=float('inf'))

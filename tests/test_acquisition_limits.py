@@ -33,8 +33,8 @@ def test_pdf_large_document_allows_small_explicit_workset(tmp_path):
     result = _extract_pdf_text(path, page_numbers=[500,501], **options)
     assert result['page_count'] == 501 and result['requested_pages'] == [500,501]
     assert result['pages_read'] == 2
-    with pytest.raises(ValueError, match='page_budget'):
-        _extract_pdf_text(path, page_numbers=None, **options)
+    full = _extract_pdf_text(path, page_numbers=None, **options)
+    assert full['pages_read'] == 501 and full['requested_pages'][-1] == 501
 
 
 def test_youtube_empty_page_with_token_is_not_exhausted(monkeypatch):
