@@ -4,18 +4,18 @@
     "browser_link": {
       "source": "browser_link/extension",
       "extension_id": "gjpefddhmkinebmgfblaidofllfckhbi",
-      "version": "0.3.25",
+      "version": "0.3.26",
       "files": {
-        "background.js": "25012304021f3e1ec0a5b84481eaaf6408e3b8ea7d2219f69eb41dba8f6a1edd",
+        "background.js": "b11f11449d0b26e9eb60d5a471594c362614982aee2bfdd510e3fa52ae9cce7a",
         "content.js": "d4a45ff0ffcfaa48855ac16bef23bcfe06d7ae0e18bb62fce17aa7d29ae9ffa9",
         "icons/radar-128.png": "4e47be2c2e3315370136cbe020ee3237dffe05427819b241d824f4860ac23317",
         "icons/radar-16.png": "ee9b8a6e27fdfe4090bcc9da3ecf4d9c0d6f024a3b50c60053300a3953f92ee5",
         "icons/radar-32.png": "e197bbea7e9f89096905b4c758fcdceb4c6f6d0099b8c466b88c326039b373d8",
         "icons/radar-48.png": "4454cd66fa16719ee98cb29bdf91419d3bc95db69db18d65048be6d2aeb9c554",
         "icons/radar.svg": "23dc90c31a63ae9cfd2e128d41b714a69bb9986501dd3c449e473a332bd3882b",
-        "manifest.json": "930a67e4a75c220a7655566e3ebca266e0af1546a6d78f1bff03be4417d34b4c",
-        "sites/liepin.js": "fd228a4fe12285b46122f6673fb7ecf086e144894718ae26313f88903cdca406",
-        "sites/maimai.js": "c82137c6db8a63e0177f0d6cc07bc12413c4bfebab7055bcdfed544db44e3301",
+        "manifest.json": "e1d13312ba126eee9201244a74d745194e4b89559698a0670efe8aae83e0cb0d",
+        "sites/liepin.js": "b3ca05d6ed1caa194e4b2d6fa31009d45ee4bd27c9d48907fbed42d817d2c6f7",
+        "sites/maimai.js": "51f0dc43fbf631ca225db01cf4d63a3c9171f268b887394b9798b84104182d14",
         "sites/registry.js": "d5c69c45ce3340fa06b04f3b37e75a8feaea6fd760cbf4187eaafcb679d5373f",
         "sites/routes.js": "d2cc1759ae59a8b0e110a153126acf9574c8dc16a9a9d62cae92a7063200b074",
         "sites/youtube.js": "f83515ec9998f197b274ec37101f91419d791b42a3670f5e16b26557a1cfa23c",
@@ -25,7 +25,7 @@
         "status.js": "f384022a0e4bb0153b82ac3bff09507dfd0f320ff448b9d6447f6baf977d7c2d",
         "visibility.js": "af37642f3b84a37abf20d2ed70cc408448a26b6b9074f4485d3be3555b14d745"
       },
-      "tree_sha256": "6b7e65c07c2ffb99022c07b8e7cdecf2a5d11c35462422c9f1292030eb370f34",
+      "tree_sha256": "b9549dd728294f8b9e98bd6593d3d22e3d09d9193ceab03b89651298cc149670",
       "distribution": "bundled_unpacked"
     },
     "opencli": {
