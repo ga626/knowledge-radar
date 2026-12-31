@@ -80,6 +80,7 @@ def public_snapshot(path: Path | None = None) -> dict[str, Any]:
     from search_providers.providers import DdgsSearchProvider
     from search_providers.quota import SearchQuotaLedger
     legacy = {item.strip() for item in config.values['KR_WEB_SEARCH_PROVIDERS'].split(',')}
+    from runtime.search_configuration import DDGS_BACKENDS
     backend = config.values['DDGS_BACKENDS'] or 'duckduckgo'
     routes = []
     if config.allowed('anysearch') and (config.values['ANYSEARCH_API_KEY'] or config.values['ANYSEARCH_SEARCH_ENDPOINT']):
@@ -96,7 +97,7 @@ def public_snapshot(path: Path | None = None) -> dict[str, Any]:
         with configuration_scope(config):
             cooldown = DdgsSearchProvider.cooldown_status()
         state = cooldown.get('status', 'not_probed')
-        if backend not in {'duckduckgo','yahoo','startpage','wikipedia','grokipedia'}:
+        if backend not in DDGS_BACKENDS:
             state = 'invalid_backend'
         if state == 'not_probed':
             routes.append('ddgs')
@@ -104,7 +105,7 @@ def public_snapshot(path: Path | None = None) -> dict[str, Any]:
                    'searxng' in config.policy.get('providers', {}))
     return {"env_exists": path.is_file(), "fields": fields, 'search_ready_sources': routes,
             'web_search_mode': config.web_search_mode, 'ddgs_state': state,
-            'ddgs_backend': backend if state != 'invalid_backend' and backend in {'duckduckgo','yahoo','startpage','wikipedia','grokipedia'} else 'unsupported',
+            'ddgs_backend': backend if state != 'invalid_backend' and backend in DDGS_BACKENDS else 'unsupported',
             'ddgs_retry_after': cooldown.get('retry_after'),
             'retired_sources': [{'id':'searxng','state':'ignored','message':'SearXNG 来源已退役；旧配置保留但不会发送请求。'}] if retired else [],
             'configuration_generation':config.generation, 'search_health':'not_probed'}
@@ -170,7 +171,8 @@ def _validated_updates(payload: Any) -> dict[str, str]:
         if not isinstance(value, str):
             raise ValueError("配置值必须是文本。")
         value = value.strip()
-        if key == 'DDGS_BACKENDS' and value not in {'duckduckgo', 'yahoo'}:
+        from runtime.search_configuration import DDGS_BACKENDS
+        if key == 'DDGS_BACKENDS' and value not in DDGS_BACKENDS:
             raise ValueError('请选择一个明确的搜索网站。')
         if key == 'KR_WEB_SEARCH_MODE' and value not in {'auto', 'keyless_first', 'configured_first'}:
             raise ValueError('请选择有效的网页搜索顺序。')

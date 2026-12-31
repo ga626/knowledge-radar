@@ -10,6 +10,13 @@ def _checkpoint(request):
     from runtime.operation_checkpoint import OperationCheckpoint
     from runtime.paths import runtime_state_dir
 
+    if (request.options.get('document') or {}).get('storage_allowed') is False:
+        class TransientSnapshot:
+            def read(self):
+                return {}
+            def write(self, data):
+                pass
+        return TransientSnapshot()
     return OperationCheckpoint(
         runtime_state_dir() / "wechat" / "checkpoints",
         {
@@ -25,6 +32,47 @@ def _checkpoint(request):
     )
 
 
+def _article_snapshot(request):
+    from runtime.operation_checkpoint import OperationCheckpoint
+    from runtime.paths import runtime_state_dir
+    options = request.options
+    return OperationCheckpoint(runtime_state_dir() / 'wechat' / 'articles', {
+        'article': wechat.article_identity(request.url), 'task': request.task_scope_id,
+        'research': options.get('research_task_id', ''), 'work': getattr(request,'work_scope_id',''),
+        'transport': (options.get('wechat') or {}).get('transport','auto'),
+        'scope':options.get('task_scope',{}),
+    }, {'contract': wechat.CONTRACT, 'visibility': 2})
+
+
+def _read_article(request, options):
+    from runtime.file_write_lock import file_write_lock
+    mode = options.get('transport', 'auto')
+    if not getattr(request, 'task_scope_id', '') or not wechat.article_identity(request.url) or (request.options.get('document') or {}).get('storage_allowed') is False:
+        return wechat.collect_article(request.url, transport=mode)
+    snapshot = _article_snapshot(request)
+    # Serialize only this task/article. A different media selection can share the body.
+    with file_write_lock(snapshot.path.with_suffix('.inflight')):
+        saved = snapshot.read()
+        if saved.get('body_verified') and saved.get('body_complete') and not options.get('refresh'):
+            return {**saved, 'collection_reused':True, 'source_revalidated':False}
+        if saved.get('stopped') and not options.get('refresh'):
+            return {**saved['stopped'], 'collection_reused': True, 'automatic_retry':False}
+        if saved.get('resume_work') and mode != 'http':
+            data = wechat.collect_opencli(request.url, resume_work=saved['resume_work'])
+        else:
+            data = wechat.collect_article(request.url, transport=mode)
+        meta = data.get('transport_metadata') or {}
+        if data.get('body_verified') and data.get('body_complete') and not data.get('error'):
+            snapshot.write(data)
+        elif meta.get('retained_for_interaction') and meta.get('work_session'):
+            snapshot.write({'resume_work':meta['work_session']})
+        elif saved.get('resume_work') or data.get('manual_action_required') or data.get('failure_type')=='rate_limited':
+            snapshot.write({'stopped':data})
+        elif options.get('refresh'):
+            snapshot.write({})
+        return data
+
+
 def collect(request):
     from runtime.execution_context import check_execution
 
@@ -35,7 +83,7 @@ def collect(request):
         data = {**saved, "collection_reused": True}
     else:
         check_execution()
-        data = wechat.collect_article(request.url, transport=options.get("transport", "auto"))
+        data = _read_article(request, options)
         if data.get("error"):
             return data
         checkpoint.write(data)

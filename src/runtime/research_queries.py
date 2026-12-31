@@ -50,9 +50,11 @@ def normalize_ecology(value):
 def query_families(objective, supplied=None):
     if supplied is None:
         # 默认只提出一个原语种草案；不伪造翻译或已完成跨语扩搜。
-        query = re.sub(r'\s+', ' ', str(objective)).strip()[:240]
+        query = re.sub(r'\s+', ' ', str(objective)).strip()
+        if len(query) > 500:
+            query = query[:245] + ' … ' + query[-250:]
         return [{'family_id': 'query-' + hashlib.sha256(query.encode()).hexdigest()[:16], 'query': query, 'intent': 'discovery', 'language': 'zh' if re.search('[一-鿿]', query) else 'en', 'source_ecology': '*', 'parent_event_id': '', 'gap_id': '', 'origin': 'agent_draft', 'translation_verified': False}]
-    if not isinstance(supplied, list) or not 1 <= len(supplied) <= 40:
+    if not isinstance(supplied, list) or not supplied:
         raise ValueError('invalid_query_families')
     result = []
     for row in supplied:

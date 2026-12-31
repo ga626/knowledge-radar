@@ -250,13 +250,15 @@ def search_academic_metadata(request: AcademicSearchRequest) -> AcademicSearchRe
                 budget['skipped'] = [{'provider':p, 'reason':'batch_limit_reached'} for p in order[index+1:]]
             break
 
-    limit = max(1, min(int(request.limit or 5), 20))
+    limit = max(1, int(request.limit or 5))
     relevant = _dedupe(relevant)
     ranked = _rank_search_results(request.query, relevant)
     budget['elapsed_s'] = round(time.monotonic() - started, 3)
     budget['attempted_count'] = len(attempted)
     budget['missing_required_providers'] = [name for name in getattr(route_plan, 'required_providers', []) if name not in completed]
     deduped = ranked[:limit]
+    budget.update(requested_count=limit, returned_count=len(deduped), target_met=len(deduped)>=limit,
+                  per_provider_window=20, source_exhaustion_verified=False)
     from .identity import save_work, load_work
     filtered = [work for work in _dedupe(all_items) if not any(work.url == hit.url for hit in relevant)]
     filtered_refs = [{'title':work.title, 'reason':'lexical_filter', 'reference':save_work(work)} for work in filtered]
@@ -358,8 +360,51 @@ def _search_provider(provider, name, request, started, deadline_s):
         current = getattr(provider, attr, None)
         if isinstance(current, (int, float)):
             setattr(provider, attr, min(current, remaining))
-    result = provider.search(request)
+    window = replace(request, limit=min(request.limit, 20))
+    result = provider.search(window)
     check_execution()
+    # Only advance an explicit, free provider's own position. Offset-based APIs
+    # must keep per-page constant; the ranker preserves surplus cards separately.
+    if name not in {'arxiv','crossref','openalex','citation_import'} or request.provider != name:
+        return result
+    seen = {item.url for item in result}
+    positions = set()
+    while len(seen) < request.limit and getattr(result, 'continuation', None):
+        cursor = result.continuation
+        position = tuple(sorted(cursor.items()))
+        if position in positions or time.monotonic()-started >= deadline_s:
+            result.diagnostics.append({'type':'cursor_not_advanced' if position in positions else 'deadline_reached',
+                                       'retryable':False})
+            if position in positions:
+                result.continuation = None
+            break
+        positions.add(position)
+        opts = {k:v for k,v in request.options.items() if k not in {'source_offset','source_cursor'}}
+        try:
+            _rate_limit(name)
+            check_execution()
+            remaining = deadline_s - (time.monotonic() - started)
+            if remaining <= 0:
+                raise TimeoutError('academic_discovery_deadline_exceeded')
+            for attr in ('timeout','timeout_s'):
+                if isinstance(getattr(provider,attr,None),(int,float)):
+                    setattr(provider,attr,min(getattr(provider,attr),remaining))
+            batch = provider.search(replace(window, options={**opts, **cursor}))
+        except Exception as exc:
+            from runtime.execution_context import ExecutionStopped
+            if isinstance(exc, ExecutionStopped):
+                raise
+            result.diagnostics.append({**_provider_error_diagnostic(exc), 'automatic_retry':False})
+            result.continuation = None
+            break
+        before = len(seen)
+        seen.update(item.url for item in batch)
+        result.extend(batch)
+        result.diagnostics.extend(getattr(batch, 'diagnostics', []))
+        result.continuation = getattr(batch, 'continuation', None)
+        if batch and len(seen) == before:
+            result.diagnostics.append({'type':'no_new_ids', 'retryable':False})
+            break
     return result
 
 
@@ -482,7 +527,7 @@ def _validated_request(request: AcademicSearchRequest) -> AcademicSearchRequest:
     if 'source_cursor' in options and (not isinstance(options['source_cursor'], str) or len(options['source_cursor']) > 4000):
         raise ValueError('source_cursor must be a string of at most 4000 characters')
     limits = {'max_provider_attempts': (1, 22, True), 'provider_offset': (0, 22, True), 'api_parallelism': (1, 4, True),
-              'deadline_s': (1, 300, False), 'fulltext_top_k': (0, 5, True),
+              'deadline_s': (1, 300, False), 'fulltext_top_k': (0, float('inf'), True),
               'fulltext_min_score': (0, 1, False), 'fulltext_deadline_s': (1, 3600, False), 'source_offset': (0, 100000, True)}
     for key, (low, high, integer) in limits.items():
         if key not in options:
@@ -498,7 +543,7 @@ def _validated_request(request: AcademicSearchRequest) -> AcademicSearchRequest:
             raise ValueError(f'{key} must be a boolean')
     if isinstance(request.limit, bool) or not isinstance(request.limit, int):
         raise ValueError('limit must be an integer')
-    return replace(request, query=request.query.strip(), limit=max(1, min(request.limit, 20)), options=options)
+    return replace(request, query=request.query.strip(), limit=max(1, request.limit), options=options)
 
 
 def _cache_key(request: AcademicSearchRequest, order: List[str], providers=None) -> str:
@@ -659,10 +704,10 @@ def _resolve_fulltext_candidates(request: AcademicSearchRequest, ranked: List[Ac
     if options.get('has_readable_fulltext'):
         return {'strategy': 'top_k_direct_read', 'applied': False, 'reason': 'already_readable'}
     if not ranked:
-        return {"strategy": "top_k_direct_read", "applied": False, "reason": "no_ranked_items"}
+        return {"strategy": "top_k_direct_read", "applied": False, "requested_scope_complete":False, "reason": "no_ranked_items"}
 
     profiles = academic_provider_profiles()
-    top_k = max(0, min(int(options.get("fulltext_top_k", _DEFAULT_FULLTEXT_TOP_K) or 0), 5))
+    top_k = max(0, min(int(options.get("fulltext_top_k", _DEFAULT_FULLTEXT_TOP_K) or 0), len(ranked)))
     min_score = float(options.get("fulltext_min_score", _DEFAULT_FULLTEXT_MIN_SCORE) or 0.0)
     if top_k <= 0:
         return {"strategy": "top_k_direct_read", "applied": False, "reason": "top_k_zero"}
@@ -676,7 +721,10 @@ def _resolve_fulltext_candidates(request: AcademicSearchRequest, ranked: List[Ac
     trace = current_tool_trace()
     tasks, errors = [], []
     task_timeout = max(1, min(3600, float(options.get('fulltext_deadline_s', 600))))
-    for candidate in candidates:
+    from runtime.execution_context import check_execution
+    for offset, candidate in enumerate(candidates):
+        if offset % 5 == 0:
+            check_execution()
         provider_id = _work_provider_id(candidate)
         try:
             reference = candidate.raw.get('fulltext_ref') or save_work(candidate)
@@ -692,8 +740,9 @@ def _resolve_fulltext_candidates(request: AcademicSearchRequest, ranked: List[Ac
             errors.append({'provider_id':provider_id,'reason':type(exc).__name__})
     return {'strategy':'independent_fulltext_tasks', 'applied':bool(tasks),
             'candidate_count':len(candidates),'attempted_count':len(tasks),'resolved_count':0,
-            'tasks':tasks,'submission_errors':errors,'requested_scope_complete':not tasks and not candidates,
-            'next_action':'Read get_task_status for each fulltext task, then read fixed evidence via read_knowledge.'}
+            'tasks':tasks,'submission_errors':errors,'requested_scope_complete':False,
+            'reason':'submitted' if tasks else 'submission_failed' if errors else 'no_eligible_match',
+            'next_action':'Read get_task_status for each fulltext task, then read fixed evidence via read_knowledge.' if tasks else 'Check the reference and available editions.'}
 
 
 

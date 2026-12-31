@@ -302,13 +302,14 @@ def _collect_via_trafilatura(request: GenericWebRequest, *, artifact=None) -> Ge
                       'tables':'text_only_no_cell_geometry', 'content_type':content_type})
     if content_type.lower().startswith(("text/plain", "text/markdown")):
         original = response.text
-        text = original[:1_000_000].strip()
+        text = original.strip()
         if not text:
             raise GenericWebError("empty_detail", "Plain text body is empty", collector="plain_text")
         return GenericWebResponse(url=request.url, final_url=str(response.url), title=request.url.rsplit("/", 1)[-1],
                                   content=text, content_format="text", collector="plain_text", fetched_at=utc_now_iso(),
                                   metadata={"status_code": response.status_code, "content_type": content_type,
-                                            "content_chars": len(text), "truncated": len(original) > 1_000_000})
+                                            "content_chars": len(text), "truncated": False,
+                                            "text_ranges": [[i,min(len(text),i+1_000_000)] for i in range(0,len(text),1_000_000)]})
     try:
         import trafilatura
 

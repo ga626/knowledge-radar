@@ -22,12 +22,14 @@ from typing import Annotated
 class XhsReadOptions(BaseModel):
     """小红书读取窗口；仅决定请求范围，不改变平台或模型配置。"""
     model_config = ConfigDict(extra='forbid', strict=True)
-    image_indexes: list[Annotated[int, Field(ge=0)]] | None = Field(default=None, max_length=100,
+    image_indexes: list[Annotated[int, Field(ge=0)]] | None = Field(default=None,
         description='OCR原始图片的零基索引；不填为全部内容图，不包含评论图。空列表表示本次不选图。')
-    max_images: int | None = Field(default=None, ge=1, le=100,
+    max_images: int | None = Field(default=None, ge=1,
         description='本次下载/识别图片的显式执行上限；超过时保留未执行缺口，不缩小请求分母。')
-    comment_limit: int = Field(default=10, ge=1, le=50, description='请求的主评论窗口，非全站评论总量。')
-    comment_budget: int = Field(default=100, ge=1, le=200, description='包含回复的总返回条数上限。')
+    comment_limit: int = Field(default=10, ge=1, description='请求的主评论窗口，非全站评论总量。')
+    comment_budget: int = Field(default=100, ge=1, description='包含回复的总返回条数上限。')
+    continue_comments: str | None = Field(default=None, pattern=r'^[a-f0-9]{64}$',
+        description='仅同任务、同笔记及排序：原样传回 comments_metadata.continuation.continue_comments。')
     refresh_collection: bool = Field(default=False,
         description='显式重新读取页面；默认在同一任务范围内复用一天内已采集快照，改选图/模型只补加工，不暗中刷新。复用会返回原采集时间。')
 
@@ -487,7 +489,7 @@ def _recover_or_fallback(response, operation, *, task_id="", **payload):
 
 def search(keyword, limit, search_type, *, options=None):
     options = options or {}
-    response = invoke("search", keyword=keyword, limit=min(20, limit), search_type=search_type)
+    response = invoke("search", keyword=keyword, limit=limit, search_type=search_type)
     if response.get("ok") and not response.get("data"):
         response = _failure("empty_results")
     response = _recover_or_fallback(response, "search", task_id=options.get("research_task_id", ""),
@@ -520,6 +522,7 @@ def search(keyword, limit, search_type, *, options=None):
             # 当成已验证的每条结果类型。
             "platform":"小红书", "type": observed_type or "unknown",
             "published_at":"", "date_provenance":"not_observed"})
+    items = list({row['note_id']:row for row in items}.values())[:limit]
     if not items:
         return {**_failure("empty_results"), "items": [], "total": 0}
     # Preserve the existing private, in-memory signed handoff for isolated workers.
@@ -531,7 +534,8 @@ def search(keyword, limit, search_type, *, options=None):
         if typed_request:
             item['type_filter_match'] = 'observed_match' if item['type'] == search_type else 'unverified_candidate'
     metadata = {"transport":"opencli", **response.get("metadata", {}),
-                "requested_search_type": search_type,
+                "requested_search_type": search_type, "requested_count":limit, "requested_scope_complete":(verified_count if typed_request else len(items))>=limit, "source_exhausted":False,
+                "stop_reason":'target_met' if (verified_count if typed_request else len(items))>=limit else 'visible_window_only',
                 "observed_matching_count": verified_count,
                 "unverified_type_count": len(items) - verified_count if typed_request else 0,
                 "observed_note_types": sorted(observed_types),
@@ -565,12 +569,15 @@ def media_destination(note_id, kind, root=None):
 def _read_options(options):
     value = dict(options.get('xhs') or {})
     common=options.get('comments') or {}
-    if common:
-        if common.get('root_limit',20)>50 or common.get('total_limit',100)>200:
-            raise ValueError('xiaohongshu_comments_max_50_roots_200_total')
-        value.update(comment_limit=common.get('root_limit',value.get('comment_limit',10)),
-                     comment_budget=common.get('total_limit',value.get('comment_budget',100)))
+    conflicts = list(options.get('comment_conflicts', []))
+    for local, general in [('comment_limit', 'root_limit'), ('comment_budget', 'total_limit')]:
+        if general in common:
+            if local in value and value[local] != common[general] and general not in conflicts:
+                conflicts.append(general)
+            value[local] = min(value.get(local, common[general]), common[general])
     result = XhsReadOptions.model_validate(value).model_dump()
+    if conflicts:
+        result['smaller_limit_applied'] = conflicts
     result['comment_reply_limit'] = common.get('reply_limit',10)
     return result
 
@@ -714,6 +721,33 @@ def _normalize_comments(data, scope):
     if 'comments' not in data: return
     raw = data.get('comments') or []
     if raw and all(row.get('snapshot_id') and row.get('id_scope') for row in raw): return
+    selected, seen, root_map, replies = [], set(), {}, {}
+    source_root = -1
+    for item in raw:
+        if len(selected) >= scope['comment_budget']:
+            break
+        native = item.get('native_comment_id')
+        if not item.get('is_reply'):
+            source_root += 1
+        if native and str(native) in seen:
+            continue
+        if item.get('is_reply'):
+            root = item.get('root_index')
+            group = item.get('prior_root_id') or root
+            if (root is not None and root not in root_map) or replies.get(group, 0) >= scope.get('comment_reply_limit', 10):
+                continue
+            replies[group] = replies.get(group, 0) + 1
+            item = {**item, 'root_index': root_map.get(root)}
+        else:
+            if len(root_map) >= scope['comment_limit']:
+                continue
+            root_map[source_root] = len(root_map)
+        if native:
+            seen.add(str(native))
+        selected.append(item)
+    if len(raw) != len(selected):
+        data['comments_budget_truncated'] = True
+    observed, raw = raw, selected
     for row in raw:
         if row.get('images'):
             row['images'] = [item['url'] for item in _normalize_manifest([
@@ -730,7 +764,7 @@ def _normalize_comments(data, scope):
             roots.append(row['comment_id']); row['root_comment_id'] = row['comment_id']
             row.update(parent_comment_id=None, relationship_confidence='root')
         else:
-            root = roots[root_index] if isinstance(root_index,int) and 0 <= root_index < len(roots) else None
+            root = roots[root_index] if isinstance(root_index,int) and 0 <= root_index < len(roots) else row.get('prior_root_id')
             row['root_comment_id'] = root
             row['parent_comment_id'] = row.get('native_parent_comment_id')
             row['relationship_confidence'] = 'native_parent' if row['parent_comment_id'] else 'dom_root_only' if root else 'unknown'
@@ -746,9 +780,15 @@ def _normalize_comments(data, scope):
         and observation.get('expanders_remaining') == 0 and not budget_hit)
     # 根评论够数不代表回复窗口满足；仍有展开按钮时不可报完整。
     reply_limit = scope.get('comment_reply_limit', 10)
-    reply_counts = {root:sum(bool(row.get('is_reply')) and row.get('root_comment_id')==root for row in normalized) for root in roots}
-    observed_replies = {root:sum(bool(row.get('is_reply')) and row.get('root_index')==index for row in raw)
-                        for index,root in enumerate(roots)}
+    reply_counts = {root:0 for root in roots}
+    for row in normalized:
+        if row.get('is_reply') and row.get('root_comment_id') in reply_counts:
+            reply_counts[row['root_comment_id']] += 1
+    observed_replies = {root:0 for root in roots}
+    for row in observed:
+        index = root_map.get(row.get('root_index'))
+        if row.get('is_reply') and index is not None:
+            observed_replies[roots[index]] += 1
     reply_complete = (reply_limit == 0 or bool(roots) and all(
         count>=reply_limit or observation.get('expanders_remaining')==0 and count>=observed_replies[root]
         for root,count in reply_counts.items()))
@@ -759,6 +799,7 @@ def _normalize_comments(data, scope):
     data['comments_complete'] = window
     data['comments_coverage'] = 'observed_zero_comments' if observed_zero else 'bounded_top_level_with_replies'
     data['comments_metadata'] = {'schema':'knowledgeradar-comments/v1','requested_roots':scope['comment_limit'],
+        'smaller_limit_applied':scope.get('smaller_limit_applied', []),
         'total_budget':scope['comment_budget'],'returned_roots':root_count,'returned_comments':len(normalized),
         'observed_total':total,'complete_source':observed_zero or full_observed,'request_window_complete':window,
         'reply_window_complete':reply_complete,
@@ -774,18 +815,29 @@ def _detail_checkpoint(request):
     options = request.options
     scope = _read_options(options)
     identity = runtime_identity()
-    identity['collection_contract'] = 4
+    identity['collection_contract'] = 5
     identity.pop('auth_revision', None)
     # 加工范围、模型版本和语言由SHA加工缓存管理，不作浏览器采集身份。
     return OperationCheckpoint(state_dir() / 'checkpoints',
         {'url':canonical_url(request.url).split('?')[0],
          'include_comments':bool(options.get('include_comments',request.enable_comment_filtering)),
+         'continue_comments':scope.get('continue_comments'),
          'comment_limit':scope['comment_limit'],'comment_budget':scope['comment_budget'],
          'comment_reply_limit':(options.get('comments') or {}).get('reply_limit',10),
          'comment_max_pages':(options.get('comments') or {}).get('max_pages',5),
          'task_scope_id':(options.get('task_scope') or {}).get('task_scope_id',''),
          'research_task_id':options.get('research_task_id','')}, identity)
 
+
+
+def _comment_position(request, note_id, cursor):
+    from runtime.operation_checkpoint import OperationCheckpoint
+    opts = request.options
+    return OperationCheckpoint(state_dir()/'comment-positions', {
+        'note_id':note_id, 'position':cursor,
+        'order':(opts.get('comments') or {}).get('order','relevance'),
+        'task':(opts.get('task_scope') or {}).get('task_scope_id',''),
+        'research':opts.get('research_task_id','')}, runtime_identity())
 
 
 def detail(request):
@@ -800,6 +852,10 @@ def detail(request):
     if not note_match:
         return _failure("invalid_xhs_note_id", executed=False)
     note_id = note_match[1]
+    cursor = _read_options(options).get('continue_comments')
+    prior = _comment_position(request, note_id, cursor).read() if cursor else {}
+    if cursor and (not prior or prior.get('cursor') != cursor or not options.get('include_comments')):
+        return _failure('xhs_comment_position_expired_or_target_changed', executed=False)
     from collectors.platform.xiaohongshu import _cached_xhs_record
     note_type = options.get("note_type") or _cached_xhs_record(note_id)[2]
     browser_started = time.monotonic()
@@ -811,12 +867,14 @@ def detail(request):
         include_comments=bool(options.get("include_comments", request.enable_comment_filtering)),
         comment_limit=_read_options(options)['comment_limit'], comment_budget=_read_options(options)['comment_budget'],
         comment_reply_limit=(options.get('comments') or {}).get('reply_limit',10),
-        comment_max_pages=(options.get('comments') or {}).get('max_pages',5), checkpoint=previous)
-    response = _recover_or_fallback(response, "detail",
-        task_id=(options.get("task_scope") or {}).get("research_task_id") or options.get("research_task_id",""),
-        note_id=note_id, note_type=note_type,
-        include_comments=bool(options.get("include_comments",request.enable_comment_filtering)),
-        partial=response.get("data") or {})
+        comment_max_pages=(options.get('comments') or {}).get('max_pages',5), checkpoint=previous,
+        comment_seen=prior.get('ids', []))
+    if not cursor:
+        response = _recover_or_fallback(response, "detail",
+            task_id=(options.get("task_scope") or {}).get("research_task_id") or options.get("research_task_id",""),
+            note_id=note_id, note_type=note_type,
+            include_comments=bool(options.get("include_comments",request.enable_comment_filtering)),
+            partial=response.get("data") or {})
     data = dict(response.get("data") or {})
     if response.get('ok'):
         from datetime import datetime, timezone
@@ -828,7 +886,22 @@ def detail(request):
     _normalize_comments(data, _read_options(options))
     if options.get('include_comments') and data.get('comments_metadata'):
         observation=data.get('comments_observation') or {}
-        data['comments_metadata']['pagination_unit']='bounded_dom_scroll_rounds; not_api_pages'
+        meta = data['comments_metadata']
+        meta['pagination_unit']='bounded_dom_scroll_rounds; not_api_pages'
+        rows = data.get('comments', [])
+        if prior:
+            meta['complete_source'] = False
+            meta['continued'] = True
+            meta['has_more'] = None
+        if rows and not meta.get('complete_source') and all(row.get('native_comment_id') for row in rows):
+            ids = list(dict.fromkeys([*prior.get('ids', []), *(str(r['native_comment_id']) for r in rows)]))
+            if len(ids) > len(prior.get('ids', [])):
+                key = hashlib.sha256(json.dumps(ids).encode()).hexdigest()
+                _comment_position(request,note_id,key).write({'cursor':key,'ids':ids})
+                meta['continuation'] = {'continue_comments':key}
+                meta['unique_observed'] = len(ids)
+        elif rows and not meta.get('complete_source'):
+            meta['continuation_unavailable'] = 'unstable_comment_identity'
         if observation.get('skipped_empty') or (observation.get('expanders_remaining')
                 and not data['comments_metadata'].get('reply_window_complete')):
             data['comments_complete']=False

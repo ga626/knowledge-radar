@@ -168,6 +168,7 @@ def check_search_gate(
             "max_searches_per_hour": int,
         }
     """
+    from math import ceil
     config = PLATFORM_CONFIG.get(platform, {})
     min_interval = config.get("min_search_interval_s", DEFAULT_MIN_SEARCH_INTERVAL_S) if operation == "search" else 0
     max_per_hour = config.get("max_searches_per_hour", DEFAULT_MAX_SEARCHES_PER_HOUR) if operation == "search" else config.get("max_operations_per_hour", 120)
@@ -201,8 +202,8 @@ def check_search_gate(
             conn.close()
             return {
                 "allowed": False,
-                "reason": f"冷却中（上次搜索失败，{int(remaining)}秒后恢复）",
-                "cooldown_remaining_s": round(remaining, 1),
+                "reason": f"冷却中（上次搜索失败，{ceil(remaining)}秒后恢复）",
+                "cooldown_remaining_s": ceil(remaining),
                 "searches_this_hour": 0,
                 "max_searches_per_hour": max_per_hour,
                 "max_failures_per_hour": max_failures_per_hour,
@@ -217,12 +218,12 @@ def check_search_gate(
         ).fetchone()
 
         if row and (now - row[0]) < min_interval:
-            wait = min_interval - (now - row[0])
+            wait = ceil(min_interval - (now - row[0]))
             conn.close()
             return {
                 "allowed": False,
-                "reason": f"搜索间隔过短（需等待{int(wait)}秒）",
-                "cooldown_remaining_s": 0,
+                "reason": f"搜索间隔过短（需等待{wait}秒）",
+                "cooldown_remaining_s": wait, "local_interval": True,
                 "searches_this_hour": 0,
                 "max_searches_per_hour": max_per_hour,
             }
@@ -253,17 +254,7 @@ def check_search_gate(
 
         conn.close()
 
-        if count >= max_per_hour:
-            return {
-                "allowed": False,
-                "reason": f"每小时搜索次数已达上限（{count}/{max_per_hour}）",
-                "cooldown_remaining_s": 0,
-                "searches_this_hour": count,
-                "max_searches_per_hour": max_per_hour,
-                "max_failures_per_hour": max_failures_per_hour,
-                "scope": {"account_slot": account_norm, "keyword": keyword_norm, "city": city_norm},
-            }
-
+        # Hourly totals are telemetry. Site cooldowns and minimum spacing still apply.
         # 失败次数保留为诊断数据；冷却到期后不叠加一小时的隐含失败锁。
 
         return {
@@ -324,6 +315,7 @@ def check_platform_admission(
             "platform": platform_norm,
             "admission": "red",
             "allowed": False,
+            "retryable": retry_after > 0, "local_interval": bool(gate.get("local_interval")),
             "reason_code": gate.get('reason_code') or "rate_limited",
             "reason": str(gate.get("reason") or "search_gate_blocked"),
             "retry_after_s": round(max(0.0, retry_after), 3),
@@ -510,11 +502,20 @@ def execute_operation(platform, operation, call, *, keyword='', city='', resourc
     if key in _active_operations.get():
         return call()
     admission = check_platform_admission(platform, keyword=keyword, city=city, operation=operation, resource=resource)
+    # Wait only before dispatch, never while holding a site lease or after an uncertain send.
+    if admission.get('local_interval'):
+        from runtime.execution_context import check_execution
+        until = time.monotonic() + admission['retry_after_s']
+        while (remaining := until - time.monotonic()) > 0:
+            check_execution()
+            time.sleep(min(.25, remaining))
+        check_execution()
+        admission = check_platform_admission(platform, keyword=keyword, city=city, operation=operation, resource=resource)
     def blocked(reason, manual=False, retry=0):
         return {'platform': {'boss':'BOSS直聘', 'liepin':'猎聘', 'maimai':'脉脉', 'v2ex':'V2EX'}.get(platform, platform),
             'status': 'needs_interaction' if manual else 'blocked', 'items': [], 'failure_type': reason,
             'error': {'failure_type': reason, 'type': reason, 'reason_code': reason, 'manual_action_required': manual, 'retry_after_s': retry},
-            'manual_action_required': manual, 'retryable': False, 'retry_after_s': retry,
+            'manual_action_required': manual, 'retryable': bool(retry and not manual), 'retry_after_s': retry,
             'market_claim_allowed': False, 'salary_claim_allowed': False,
             'metadata': {'admission': admission, 'request_executed': False}}
     pending_login = (platform in LEASED_BROWSER_PLATFORMS and resource == 'browser'

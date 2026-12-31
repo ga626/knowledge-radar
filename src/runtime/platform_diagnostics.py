@@ -129,7 +129,7 @@ _ROUTES = {
                     'comments': ['opencli_thread'], 'media': ['note_media']},
     'maimai': {'search': ['community_search','public_index_candidates'], 'detail': ['community_share'], 'comments': ['community_thread']},
     'wechat': {'search': ['public_index', 'weread'], 'detail': ['article_http', 'explicit_opencli']},
-    'bilibili': {'search': ['video_search', 'popular', 'related', 'trending', 'danmaku'], 'detail': ['video_info'],
+    'bilibili': {'search': ['video_search', 'popular', 'related', 'trending'], 'detail': ['video_info'],
                  'comments': ['roots_pins_replies'], 'transcript': ['subtitles', 'authorized_asr']},
     'youtube': {'search': ['data_api', 'public_video_cards'], 'detail': ['data_api'], 'comments': ['data_api'],
                 'transcript': ['subtitle_tracks', 'optional_browser_transcript', 'authorized_local_asr']},

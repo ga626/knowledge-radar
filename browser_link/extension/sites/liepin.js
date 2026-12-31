@@ -27,13 +27,19 @@ globalThis.KRSites.liepin = {
      experience:experience?'visible_card_experience_line':'missing'},
    content_type:'recruitment_job_candidate',source:'liepin_dom'}];
  });
- let job={};for(const e of document.querySelectorAll('script[type="application/ld+json"]')){
-  try{const d=JSON.parse(e.textContent);const xs=Array.isArray(d)?d:(d['@graph']||[d]);job=xs.find(x=>x['@type']==='JobPosting')||job;}catch{}
+ const postings=[];let job={};for(const e of document.querySelectorAll('script[type="application/ld+json"]')){
+  try{const d=JSON.parse(e.textContent);const xs=Array.isArray(d)?d:(d['@graph']||[d]);postings.push(...xs.filter(x=>x?.['@type']==='JobPosting'));}catch{}
  }
+ const matches=postings.filter(x=>{
+  const ref=x.url||x['@id'];if(!ref)return postings.length===1;
+  try{const u=new URL(ref,location.href);return u.origin===location.origin&&u.pathname===location.pathname;}catch{return false;}
+ });
+ if(matches.length===1)job=matches[0];
  const temp=document.createElement('div');temp.innerHTML=job.description||'';
  const content=temp.textContent.trim()||take(document,['.job-intro-container','.job-description','[data-selector="job-intro-content"]','.content-word']);
- return {risk,login,authenticated_ui,items,content,url:location.href,
-  title:job.title||take(document,['h1','.job-title']),salary:take(document,['.job-salary','[class*="salary"]']),
+ const next=[...document.querySelectorAll('a[rel="next"][href],.ant-pagination-next:not(.ant-pagination-disabled) a[href]')].find(visible);
+ return {risk,login,authenticated_ui,items,next_url:next?.href||'',content:content.split(/猜你喜欢|相关推荐|推荐职位|相似职位/)[0].trim(),url:location.href,
+  title:job.title||take(document,['h1','.job-title']),salary:take(document,['.job-header .job-salary','.job-title-box .job-salary']),
   company:job.hiringOrganization?.name||take(document,['.company-name']),
   extraction_source:job.description?'jobposting_jsonld':'job_intro_primary',
   empty:[...document.querySelectorAll('.empty-content,.empty-result,[class*="no-result"]')].some(visible)};

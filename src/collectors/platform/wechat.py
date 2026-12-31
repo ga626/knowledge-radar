@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from bs4 import BeautifulSoup
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-CONTRACT = "wechat-readonly-v1"
+CONTRACT = "wechat-readonly-v2"
 UPSTREAM = "97dc0cd5214b9602bcda78d7422f231ee8a803e9"
 PRESENTATION = {"group": "platform", "label": "微信", "site": "微信公众号"}
 
@@ -26,10 +26,10 @@ class WechatReadOptions(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     transport: Literal["auto", "http", "opencli"] = Field(default="auto",
         description="默认先读公开正文，仅结构缺失且已有绑定时补读；http禁用浏览器，opencli明确借用。验证、登录与付费墙不自动换身份重试。")
-    image_indexes: list[Annotated[int, Field(ge=0)]] | None = Field(default=None, max_length=100)
-    media_limit: int = Field(default=30, ge=1, le=100)
+    image_indexes: list[Annotated[int, Field(ge=0)]] | None = Field(default=None)
+    media_limit: int = Field(default=30, ge=1)
     include_attachments: bool = False
-    refresh: bool = False
+    refresh: bool = Field(default=False, description="要求重新核验正文；有待处理的原工作页时仅尝试接回该页。")
 
     @field_validator("image_indexes")
     @classmethod
@@ -76,7 +76,7 @@ def article_identity(url):
 
 
 def failure(code, *, url="", message="", **extra):
-    manual = code in {"anti_bot_verification", "authentication_required", "access_forbidden"}
+    manual = code in {"anti_bot_verification", "authentication_required"}
     return {
         "platform": "微信",
         "url": url,
@@ -86,7 +86,7 @@ def failure(code, *, url="", message="", **extra):
         "body_complete": False,
         "failure_type": code,
         "resume_url": url if manual and article_url(url) else "",
-        "automatic_retry": False if manual else code in {"rate_limited", "network_error"},
+        "automatic_retry": False,
         "manual_action_required": manual,
         "error": {
             "type": code,
@@ -114,14 +114,20 @@ def _field(soup, selectors):
 
 def page_state(soup, url):
     """仅页面状态区判别，不因文章讨论验证码/付费而封锁正文。"""
-    body = soup.select_one("#js_content")
-    shell = soup.select_one(".weui-msg, .page_msg, #js_verify, #verify, #js_pay_preview")
+    def visible(selector):
+        for node in soup.select(selector):
+            if all(not p.has_attr('hidden') and p.get('aria-hidden') != 'true' and
+                   not re.search(r'(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?)\s*(?:!important)?(?:;|$)', p.get('style', ''), re.I)
+                   for p in (node, *node.parents)):
+                return node
+        return None
+    body = visible("#js_content")
+    shell = visible(".weui-msg, .page_msg, #js_verify, #verify, #js_pay_preview")
     text = shell.get_text(" ", strip=True) if shell else (soup.get_text(" ", strip=True) if not body else "")
     if (
         any(t in urlsplit(url).path.lower() for t in ("verify", "antispider"))
-        or soup.select_one("#js_verify, #verify, #seccodeInput, #captcha")
+        or visible("#js_verify, #verify, #seccodeInput, #captcha")
         or ("环境异常" in text and ("去验证" in text or "完成验证" in text))
-        or ("访问过于频繁" in text)
         or "请输入验证码" in text
         or "此验证码用于确认" in text
     ):
@@ -131,10 +137,12 @@ def page_state(soup, url):
         for word in ("该内容已被发布者删除", "此内容因违规无法查看", "该内容已被删除", "内容已删除", "该内容已不存在")
     ):
         return "article_deleted"
-    if soup.select_one("#js_pay_preview, .paywall, #js_pay_read") or any(
+    if visible("#js_pay_preview, .paywall, #js_pay_read") or any(
         word in text for word in ("付费阅读", "付费后阅读全文", "购买后阅读全文")
     ):
         return "paid_preview"
+    if "访问过于频繁" in text:
+        return "rate_limited"
     if not body and any(word in text for word in ("请先登录", "登录后查看", "需要登录后才能访问")):
         return "authentication_required"
     return "article" if body else "article_structure_unrecognized"
@@ -144,6 +152,11 @@ def parse_html(raw, url, *, transport="http", snapshot=None):
     from generic_web.collector import html_fragment_to_markdown
 
     soup = BeautifulSoup(raw or "", "lxml")
+    # Hidden templates and hidden descendants are not evidence, even if their IDs duplicate a visible node.
+    for node in soup.select('[hidden], [aria-hidden=true], [style]'):
+        if node.parent and (node.has_attr('hidden') or node.get('aria-hidden') == 'true' or
+                re.search(r'(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?)\s*(?:!important)?(?:;|$)', node.get('style',''), re.I)):
+            node.extract()
     state = page_state(soup, url)
     if state != "article":
         return failure(state, url=url)
@@ -285,10 +298,16 @@ def parse_html(raw, url, *, transport="http", snapshot=None):
 
 # 只读当前页面选定的公开文章区域，不导出Cookie、存储或整页账号数据。
 ARTICLE_EXPRESSION = r"""(() => {
- const root=document.querySelector('#js_content');
+ const visible=el=>el && el.getClientRects().length && el.checkVisibility?.({opacityProperty:true,visibilityProperty:true})!==false;
+ const first=s=>[...document.querySelectorAll(s)].find(visible);
+ const root=first('#js_content');
  const text=(s)=>document.querySelector(s)?.textContent?.trim()||'';
- const gate=document.querySelector('.weui-msg,.page_msg,#js_verify,#verify,#js_pay_preview');
- return {url:location.href,html:root ? '<html><h1 id="activity-name">'+
+ const gate=first('.weui-msg,.page_msg,#js_verify,#verify,#js_pay_preview,#captcha,#seccodeInput,.paywall,#js_pay_read');
+ const msg=gate?.innerText || (!root ? document.body?.innerText || '' : '');
+ const risk=!!first('#js_verify,#verify,#captcha,#seccodeInput') || /请输入验证码|此验证码用于确认|环境异常.*(去验证|完成验证)/s.test(msg) || /verify|antispider/i.test(location.pathname);
+ const login=!root && /请先登录|登录后查看|需要登录后才能访问/.test(msg);
+ const loading=!risk&&!login&&!gate&&(!root ? !msg.trim() : !root.innerText.trim()&&!root.querySelector('img,video,audio'));
+ return {risk,login,loading,url:location.href,html:root ? '<html><h1 id="activity-name">'+
    (document.querySelector('#activity-name')?.innerHTML||'')+'</h1>'+
    '<div id="js_content">'+root.innerHTML+'</div>'+(gate?.outerHTML||'')+'</html>' :
    '<html><body>'+(gate?.outerHTML||document.body?.innerText?.slice(0,5000)||'')+'</body></html>',
@@ -296,7 +315,7 @@ ARTICLE_EXPRESSION = r"""(() => {
 })()"""
 
 
-def collect_opencli(url):
+def collect_opencli(url, *, resume_work=''):
     from runtime.opencli_bridge import invoke_page
 
     result = invoke_page(
@@ -306,11 +325,16 @@ def collect_opencli(url):
         expression=ARTICLE_EXPRESSION,
         wait_selector="#js_content,.weui-msg,.page_msg,#js_verify",
         isolated_work=True,
+        **({'resume_work':resume_work} if resume_work else {}),
     )
     if not result.get("ok"):
-        return failure(result.get("code", "opencli_failed"), url=url, transport_metadata=result.get("metadata", {}))
+        code = result.get('code', 'opencli_failed')
+        code = {'SECURITY_BLOCK':'anti_bot_verification', 'AUTH_REQUIRED':'authentication_required'}.get(code,code)
+        return failure(code, url=url, transport_metadata=result.get("metadata", {}))
     snapshot = result.get("data") or {}
     final = snapshot.get("url", "")
+    if resume_work and article_identity(final) != article_identity(url):
+        return failure("article_identity_changed", url=url)
     if not article_url(final):
         state = page_state(BeautifulSoup(snapshot.get("html", ""), "lxml"), final)
         return failure(

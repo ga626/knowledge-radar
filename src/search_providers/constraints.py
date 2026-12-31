@@ -20,7 +20,7 @@ def prepare_request(request):
                 raise ValueError(key+' contains an invalid domain')
             normalized.append(host.lower().rstrip('.'))
         options[key] = normalized
-    return replace(request, query=request.query.strip(), limit=max(1,min(20,request.limit)), options=options)
+    return replace(request, query=request.query.strip(), limit=max(1,request.limit), options=options)
 
 
 def constraint_report(request, provider, *, sent=False, filtered=False):

@@ -91,6 +91,8 @@ class EuropePmcProvider:
                 "pmcid": pmcid,
                 "source": item.get("source"),
                 "in_epmc": item.get("inEPMC"),
+                "fulltext_route": ("repository_xml" if is_oa and re.fullmatch(r"PMC[0-9]+", pmcid)
+                                   else "external_oa" if pdf_url or html_url else "metadata_only"),
                 "in_pmc": item.get("inPMC"),
                 "full_text_urls": full_text_urls,
             },

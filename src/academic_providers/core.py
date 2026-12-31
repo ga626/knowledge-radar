@@ -48,6 +48,8 @@ class CoreProvider:
             "auto_enabled": configured,
             "access_mode": "registered_public_api",
             "daily_limit": self.daily_quota.limit,
+            "daily_limit_source": "user_setting" if os.getenv("KR_ACADEMIC_CORE_DAILY_LIMIT", "").isdigit() else "local_default",
+            "provider_daily_entitlement_verified": False,
             "daily_used": self.daily_quota.used,
             "daily_remaining": self.daily_quota.to_dict()["remaining"],
             "daily_exhausted": self.daily_quota.exhausted,

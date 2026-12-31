@@ -62,6 +62,8 @@ def provider_supports_direct_read(
     if not profile or not profile.enabled:
         return False
     raw = getattr(work, 'raw', {}) or {}
+    if provider_id == 'europepmc' and raw.get('fulltext_route') == 'metadata_only':
+        return False
     actual_content = bool(raw.get('fulltext_text') or raw.get('fulltext_inline_ref') or raw.get('fulltext_candidate_urls') or raw.get('open_access_pdf_url') or raw.get('fulltext_link') or
                           (raw.get('primary_location') or {}).get('is_oa'))
     if not (actual_content or profile.content.direct_read_preferred or profile.content.html_fulltext or profile.content.pdf_fulltext):

@@ -976,8 +976,8 @@ class ResearchArchive:
             if request.input_path:
                 path=guarded_path(self._grant(context['local_grant_id'],request.project_id),request.input_path,require_file=True)
                 if path.suffix.lower()!='.md':raise ValueError('local_report_must_be_markdown')
-                with path.open('rb') as handle:original=handle.read(2*1024*1024+1)
-                if len(original)>2*1024*1024:raise ValueError('report_too_large')
+                with path.open('rb') as handle:original=handle.read(8*1024*1024+1)
+                if len(original)>8*1024*1024:raise ValueError('report_too_large')
                 if sha(original)!=request.input_sha256:raise ValueError('input_changed')
                 body=original.decode('utf-8')
             elif request.source_version_id:
@@ -1004,7 +1004,7 @@ class ResearchArchive:
             content,review_snapshot=report_appendix(ResearchIndex(),request.task_id,body,self.assets,
                 requested=request.include_review)
             raw=content.encode('utf-8')
-            if len(raw)>2*1024*1024:
+            if len(raw)>8*1024*1024:
                 raise ValueError('report_too_large')
             parents=[]
             if request.source_round:

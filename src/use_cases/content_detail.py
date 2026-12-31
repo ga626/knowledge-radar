@@ -52,6 +52,7 @@ def request_content_detail(
     media = normalized_options(MediaReadOptions, media)
     document = normalized_options(DocumentReadOptions, document)
     comments_explicit=comments is not None
+    explicit_comments = comments.model_dump(exclude_unset=True) if hasattr(comments, 'model_dump') else dict(comments or {})
     comments = normalized_options(CommentReadOptions, comments)
     if document.get('include_ocr') is None and include_ocr is not None:
         document['include_ocr']=include_ocr
@@ -65,12 +66,21 @@ def request_content_detail(
             include_ocr = bool(include_ocr)
     if github is not None and platform != 'GitHub':
         raise ValueError('github_options_require_github_url')
+    comment_conflicts = []
     if xhs is not None:
         if platform != '小红书':
             raise ValueError('xhs_options_require_xiaohongshu_url')
         from runtime.xhs_opencli import XhsReadOptions
-        xhs = XhsReadOptions.model_validate(xhs.model_dump() if hasattr(xhs, 'model_dump') else xhs).model_dump()
-        if xhs['image_indexes'] is not None and (any(i < 0 for i in xhs['image_indexes']) or len(set(xhs['image_indexes'])) != len(xhs['image_indexes'])):
+        xhs = XhsReadOptions.model_validate(xhs.model_dump(exclude_unset=True) if hasattr(xhs, 'model_dump') else xhs).model_dump(exclude_unset=True)
+        xhs.setdefault('refresh_collection', False)
+        for local, general in [('comment_limit','root_limit'), ('comment_budget','total_limit')]:
+            if local in xhs:
+                if general in explicit_comments and xhs[local] != explicit_comments[general]:
+                    comment_conflicts.append(general)
+                comments[general] = min(xhs[local], explicit_comments.get(general, xhs[local]))
+        if 'comment_budget' in xhs and 'comment_limit' not in xhs and 'root_limit' not in explicit_comments:
+            comments['root_limit'] = xhs['comment_budget']
+        if xhs.get('image_indexes') is not None and (any(i < 0 for i in xhs['image_indexes']) or len(set(xhs['image_indexes'])) != len(xhs['image_indexes'])):
             raise ValueError('image_indexes_must_be_unique_nonnegative_integers')
     if wechat is not None:
         if platform != '微信':
@@ -80,6 +90,14 @@ def request_content_detail(
         indexes = wechat.get('image_indexes')
         if indexes is not None and (any(i < 0 for i in indexes) or len(set(indexes)) != len(indexes)):
             raise ValueError('image_indexes_must_be_unique_nonnegative_integers')
+    if platform in {'小红书','B站','YouTube','脉脉','V2EX'}:
+        if 'total_limit' not in explicit_comments and 'comment_budget' not in (xhs or {}):
+            comments['total_limit'] = max(comments['total_limit'], comments['root_limit'],
+                                          1+explicit_comments.get('reply_limit',0))
+        if 'total_limit' in explicit_comments and 'root_limit' not in explicit_comments and 'comment_limit' not in (xhs or {}):
+            comments['root_limit'] = comments['total_limit']
+        if 'max_pages' not in explicit_comments:
+            comments['max_pages'] = max(5, (comments['total_limit'] + 19)//20)
     if platform=='GitHub' and comments_explicit:
         github=github.model_dump() if hasattr(github,'model_dump') else dict(github or {})
         github.setdefault('max_pages',min(10,comments['max_pages']))
@@ -102,6 +120,7 @@ def request_content_detail(
                  "include_ocr": include_ocr if include_ocr is not None else (auto_multimodal or enable_deep_analysis),
                  "youtube_browser_fallback": bool(youtube_browser_fallback),
                  **({'github': github.model_dump() if hasattr(github, 'model_dump') else github} if github is not None else {}),
+                 **({'comment_conflicts':comment_conflicts} if comment_conflicts else {}),
                  **({'xhs': xhs} if xhs is not None else {}),
                  **({'wechat': wechat} if wechat is not None else {}),
                  **({'resume_checkpoint': True} if (wechat or {}).get('refresh') else {})},
@@ -180,7 +199,7 @@ def execute_detail_request(request: DetailRequest, *, failure_cache, handle, bin
     # Browser and anonymous failures must not suppress each other's route.
     transport = (request.options.get('wechat') or {}).get('transport', 'auto')
     if request.platform == '微信':
-        failure_cache_key += '|transport=' + transport
+        failure_cache_key += '|transport=' + transport + '|scope=' + str(request.task_scope_id)
     cached_failure = failure_cache.get(failure_cache_key)
     if cached_failure is not None and not request.options.get("resume_checkpoint"):
         cached_failure = bind_tasks(dict(cached_failure), session_id, scope_data)
@@ -203,7 +222,7 @@ def execute_detail_request(request: DetailRequest, *, failure_cache, handle, bin
             typed_key = failure_cache.key(platform=request.platform, url=request.url, failure_type=failure_type)
             typed_key += "|adapter=" + identity
             failure_cache.set(failure_cache_key, result)
-            if typed_key != failure_cache_key:
+            if request.platform != '微信' and typed_key != failure_cache_key:
                 failure_cache.set(typed_key, result)
     record_evidence(str(result.get("platform") or request.platform), request.url, result)
     # Record coverage, never the URL, text, account or exception message.

@@ -1,5 +1,6 @@
 """媒体获取写口。只下载/校验，不加载模型，也不持有模型租约。"""
 from pathlib import Path
+from contextlib import ExitStack
 import hashlib
 import importlib.metadata
 import importlib.util
@@ -117,6 +118,41 @@ def acquire_http_asset(kind, url, folder, *, previous=(), headers=None, timeout_
             StorageLeases().acquire(path)
             return {**row, 'reused': True}
     started = time.monotonic()
+    if kind == 'video':
+        # One response, one immutable download. Never splice bytes across a changed URL/version.
+        folder.mkdir(parents=True, exist_ok=True)
+        temporary = folder / (uuid.uuid4().hex + '.pending')
+        with ExitStack() as resources:
+            lease = resources.enter_context(acquire_resource('media_download',wait_timeout_s=timeout_s))
+            target_stream = None
+            def destination(expected):
+                nonlocal target_stream
+                resources.enter_context(reserve_bytes(folder,expected or 64*1024*1024,category='media'))
+                target_stream = temporary.open('xb')
+                resources.callback(temporary.unlink, missing_ok=True)
+                resources.enter_context(target_stream)
+                return target_stream
+            response = guarded_fetch(url, headers={**(headers or {}),'Accept-Encoding':'identity'},
+                timeout=timeout_s, max_bytes=64*1024*1024, stream_target=destination)
+            response.raise_for_status()
+            if target_stream is None:
+                raise MediaAccessError('incomplete_media_transfer')
+            target_stream.close()
+            with temporary.open('rb') as stream:
+                if b'ftyp' not in stream.read(32):
+                    raise ValueError('media_format_unsupported')
+            digest = file_sha(temporary)
+            path = folder / (digest + '.mp4')
+            from runtime.file_write_lock import file_write_lock
+            with file_write_lock(path):
+                check_execution()
+                if not path.is_file() or file_sha(path)!=digest:
+                    temporary.replace(path)
+            StorageLeases().acquire(path)
+            elapsed = round(time.monotonic()-started,3)
+            return {'type':kind,'status':'acquired','path':str(path),'sha256':digest,'bytes':path.stat().st_size,
+                    'source_url':url,'elapsed_s':elapsed,'fetch_validate_s':elapsed,'streamed':True,
+                    'resource_wait_s':round(float(lease.get('lease_wait_s',0))+float(lease.get('wait_s',0)),3)}
     with reserve_bytes(folder,64*1024*1024,category='media'),acquire_resource('media_download', wait_timeout_s=timeout_s) as lease:
         response = guarded_fetch(url, headers=headers or {}, timeout=timeout_s, max_bytes=64 * 1024 * 1024)
         response.raise_for_status()
@@ -128,8 +164,6 @@ def acquire_http_asset(kind, url, folder, *, previous=(), headers=None, timeout_
                 extension = {'WEBP': '.webp', 'JPEG': '.jpg', 'PNG': '.png', 'GIF': '.gif'}.get(image.format)
             if not extension:
                 raise ValueError('image_format_unsupported')
-        elif kind == 'video' and b'ftyp' in content[:32]:
-            extension = '.mp4'
         else:
             raise ValueError('media_format_unsupported')
         digest = hashlib.sha256(content).hexdigest()
@@ -196,19 +230,29 @@ def acquire_media_ref(ref: MediaRef):
         except (OSError, ValueError, KeyError, TypeError):
             pass
         started = time.monotonic()
-        with reserve_bytes(folder,256*1024*1024,category='media'),acquire_resource('media_download'), tempfile.TemporaryDirectory(prefix='download-', dir=folder) as temporary_dir:
+        with ExitStack() as space,acquire_resource('media_download'), tempfile.TemporaryDirectory(prefix='download-', dir=folder) as temporary_dir:
             from yt_dlp import YoutubeDL
             from runtime.proxy_config import get_yt_dlp_proxy
+            reserved = 0
+            def reserve_download(size):
+                nonlocal reserved
+                if size > reserved:
+                    space.enter_context(reserve_bytes(folder,size-reserved,category='media'))
+                    reserved = size
+            reserve_download(256*1024*1024)
             def progress(event):
                 check_execution()
                 admit_bytes(folder,1024*1024)
-                if int(event.get('downloaded_bytes') or 0)>256*1024*1024:
-                    raise MediaAccessError('download_missing_or_exceeds_limit')
+                declared = int(event.get('total_bytes') or 0)
+                if declared > reserved:
+                    reserve_download(declared)
+                if int(event.get('downloaded_bytes') or 0)>reserved:
+                    raise MediaAccessError('media_length_unknown_import_local_copy')
             dependency_diagnostics = youtube_media_dependency_diagnostics() if (urlsplit(ref.uri).hostname or '').lower() in {'youtube.com', 'www.youtube.com', 'youtu.be'} else {}
             options = {'format': 'bestaudio/best' if ref.kind == MediaKind.AUDIO else f'bestvideo[height<={height}]/best[height<={height}]',
                 'outtmpl': str(Path(temporary_dir) / 'source.%(ext)s'), 'noplaylist': True, 'playlist_items': '1',
                 'socket_timeout': 15, 'retries': 0, 'fragment_retries': 0,
-                'max_filesize': 256 * 1024 * 1024, 'quiet': True, 'no_warnings': False,
+                'quiet': True, 'no_warnings': False,
                 'progress_hooks': [progress], 'overwrites': True}
             from urllib.parse import parse_qs
             parsed = urlsplit(ref.uri)
@@ -234,7 +278,7 @@ def acquire_media_ref(ref: MediaRef):
                 }) from exc
             check_execution()
             path = Path(candidate or '').resolve()
-            if not path.is_relative_to(Path(temporary_dir).resolve()) or not path.is_file() or not 0 < path.stat().st_size <= 256 * 1024 * 1024:
+            if not path.is_relative_to(Path(temporary_dir).resolve()) or not path.is_file() or not 0 < path.stat().st_size <= reserved:
                 raise MediaAccessError('download_missing_or_exceeds_limit')
             digest = file_sha(path)
             final_path = folder / (digest + path.suffix)

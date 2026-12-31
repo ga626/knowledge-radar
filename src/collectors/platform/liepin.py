@@ -140,7 +140,7 @@ def _static_liepin_detail(url: str) -> Optional[Dict]:
     """
     try:
         from generic_web.url_policy import guarded_fetch
-        from generic_web.collector import collect_rendered_html
+        from bs4 import BeautifulSoup
         from collectors.platform.jobposting import parse_jobposting
         raw = guarded_fetch(url, timeout=20, headers={'User-Agent':'Mozilla/5.0','Accept':'text/html'})
         if raw.status_code == 429:
@@ -148,19 +148,34 @@ def _static_liepin_detail(url: str) -> Optional[Dict]:
             return _site().failure('rate_limited', retry_after_s=gate['retry_after_s'])
         if raw.status_code >= 400:return None
         from urllib.parse import urlsplit
-        if urlsplit(str(raw.url)).path != urlsplit(url).path:return None
+        final = urlsplit(str(raw.url))
+        if (final.hostname, final.path) != (urlsplit(url).hostname, urlsplit(url).path):
+            return None
         typed = parse_jobposting(raw.text, url=str(raw.url))
         if typed:
             return {**typed,'status':'ok','platform':'猎聘','url':url,'content_type':'recruitment_job_detail',
                 'metadata':{'transport':'http','external_reader':False,'extraction_source':'jobposting_jsonld'}}
-        response = collect_rendered_html(GenericWebRequest(url=url,timeout=20,use_jina=False),
-            html=raw.text,final_url=str(raw.url)).to_mcp_dict()
+        soup = BeautifulSoup(raw.text, 'lxml')
+        for node in soup.select('script,style,template,aside,[hidden],.recommend-list,.job-recommend,[class*="recommend-"]'):
+            node.decompose()
+        primary = None
+        for selector in ('[data-selector="job-intro-content"]', '.job-intro-container .content-word', '.job-description', '.job-intro-container', '.content-word'):
+            nodes = soup.select(selector)
+            if len(nodes) == 1:
+                primary = nodes[0]
+                break
+        if not primary:
+            return None
+        heading = soup.select_one('h1,.job-title,title')
+        content = re.split(r'猜你喜欢|相关推荐|推荐职位|相似职位', primary.get_text('\n', strip=True), 1)[0].strip()
+        response = {'title': heading.get_text(' ', strip=True) if heading else '',
+                    'collector': 'liepin_job_dom', 'content':content}
     except Exception as exc:
         log.debug(f"猎聘静态详情抽取异常: {exc}")
         return None
 
     content = str(response.get("content") or "")
-    quality = _job_detail_quality(content)
+    quality = _job_detail_quality(content, extraction_source="job_intro_primary", title=response["title"])
     if not quality["ok"]:
         return None
 
@@ -215,6 +230,13 @@ def search_url(keyword, city=''):
 def _search(keyword,city='',limit=10):
     try:url=search_url(keyword,city)
     except ValueError:return {**_site().failure('city_mapping_missing'),'request_executed':False}
+    from runtime.operation_checkpoint import collect_windows
+    def fetch(link):
+        return _search_page(link,keyword,city,limit)
+    return collect_windows(fetch, target=limit, start=url, cursor_key='next_url')
+
+
+def _search_page(url,keyword,city,limit):
     response=_site().invoke('search',url=url)
     if not response.get('ok'):
         if response.get('failure_type')=='login_required':response['interaction']=request_login()
@@ -227,9 +249,20 @@ def _search(keyword,city='',limit=10):
     items=classified.get("items",[])
     city_filter=classified.get("city_filter",{})
     if not data.get('items') and not data.get('empty'):return _site().failure('page_structure_or_not_ready')
-    items=items[:max(1,min(20,limit))]
+    items=items[:max(1,limit)]
+    following=data.get('next_url') or ''
+    if following:
+        target=urlsplit(following)
+        expected=urlsplit(url)
+        if (target.scheme,target.netloc,target.path)!=(expected.scheme,expected.netloc,expected.path) or any(
+                parse_qs(target.query).get(key)!=parse_qs(expected.query).get(key) for key in ('key','dq')):
+            following=''
+    for i,item in enumerate(items):
+        item['page_offset']=i
+        item['search_page']=url
+        item['job_path']=urlsplit(item.get('url','')).path
     return {'platform':'猎聘','status':'ok' if items else 'empty','items':items,'total':len(items),
-        'metadata':{**response.get('metadata',{}),'city_filter':city_filter,'pagination':{'page':1,'complete':False}}}
+        'metadata':{**response.get('metadata',{}),'city_filter':city_filter,'pagination':{'url':url,'complete':False},'next_url':following}}
 
 
 def legacy_search_liepin(keyword,city='',limit=10):

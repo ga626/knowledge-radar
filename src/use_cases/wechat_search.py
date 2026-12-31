@@ -1,8 +1,6 @@
 """微信双来源发现：配置、任务与证据共用；浏览器结果不跨账号缓存。"""
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
 from collectors.platform import wechat, weread
 from runtime.execution_context import check_execution, current_execution, ExecutionStopped
 from runtime.search_configuration import configuration_scope
@@ -40,8 +38,8 @@ def execute(query, *, cache, record_evidence, limit=10, freshness="", account_hi
         return {"platform":"微信", "status":"failed", "items":[],
                 "error":{"type":"source_retired", "source":"sogou", "allowed_sources":["auto","web","weread"],
                          "message":"搜狗已退役；请选择公共搜索 web 或微信读书 weread。", "retryable":False}}
-    if source not in {"auto","web","weread"} or page != 1 or not 1 <= limit <= 20 or not 1 <= timeout_s <= 120:
-        raise ValueError("wechat_search_options_invalid: source=auto|web|weread; page=1; limit=1..20; timeout_s=1..120")
+    if source not in {"auto","web","weread"} or page != 1 or limit < 1 or not 1 <= timeout_s <= 120:
+        raise ValueError("wechat_search_options_invalid: source=auto|web|weread; page=1; limit>=1; timeout_s=1..120")
     clean = " ".join(str(query).split())
     if not clean:
         return {"platform":"微信", "items":[], "status":"failed", "error":{"type":"bad_request","message":"query is required"}}
@@ -96,10 +94,12 @@ def execute(query, *, cache, record_evidence, limit=10, freshness="", account_hi
                 return {"items":[],"status":"failed","error":{"type":"source_execution_failed","exception_type":type(exc).__name__,"retryable":False}}
             finally:
                 set_current_tool_trace(previous_trace)
-        # 两个独立来源同时取得预算。等待已发送的有界只读调用清理自有页，不遗留无主线程。
-        with ThreadPoolExecutor(max_workers=len(names),thread_name_prefix="wechat-discovery") as pool:
-            futures = {name:pool.submit(copy_context().run,run,name) for name in names}
-            results = {name:futures[name].result() for name in names}
+        results = {names[0]: run(names[0])}
+        if source == 'auto' and time.monotonic() < deadline:
+            found = {wechat.article_identity(row['url']) for row in results['web'].get('items', [])
+                     if wechat.article_url(row.get('url', '')) and relevant_candidate(row, clean, account_hint)}
+            if len(found) < limit:
+                results['weread'] = run('weread')
         outcomes, seen = [], {}
         for name, result in results.items():
             outcomes.append({"source":name,"provider":result.get("provider",name),"status":result.get("status"),
@@ -143,6 +143,7 @@ def execute(query, *, cache, record_evidence, limit=10, freshness="", account_hi
                 "source_outcomes":outcomes,"configuration_generation":config.generation,"authority_scope":authority,
                 "account_scope":{"mode":"hint","value":account_hint,"strict":False,"relaxed":False},
                 "unverified_candidate_count":sum(r["relevance_status"]!="metadata_match" for r in all_items),
+                "requested_count":limit, "shown_count":len(shown), "source_exhausted":False,
                 "article_bodies_fetched":False,"coverage":"observed_queries_not_full_wechat",
                 "relevance_judgement_by":"Codex", "relevance_boundary":"KR只做可解释的基础过滤；是否相关及证据充分性由Codex判断。",
                 "deadline_reached":time.monotonic()>=deadline,"deadline_policy":"cooperative_bounded_inflight_cleanup",

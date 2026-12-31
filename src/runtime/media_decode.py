@@ -9,6 +9,8 @@ def audio_chunks(source, *, seconds=30, rate=16000):
     import av
     import numpy as np
     target = int(seconds * rate)
+    if target <= 0:
+        raise ValueError("invalid_audio_chunk_size")
     pending = np.empty(0, dtype='float32')
     cursor = 0
     with av.open(str(source)) as container:
@@ -23,16 +25,12 @@ def audio_chunks(source, *, seconds=30, rate=16000):
             for converted in resampler.resample(frame):
                 emit(converted)
             while len(pending) >= target:
-                if cursor + target > rate * 4 * 3600:
-                    raise ValueError('audio_duration_exceeds_budget')
                 yield cursor / rate, pending[:target].copy(), rate
                 cursor += target
                 pending = pending[target:]
         for converted in resampler.resample(None):
             emit(converted)
         if len(pending):
-            if cursor + len(pending) > rate * 4 * 3600:
-                raise ValueError('audio_duration_exceeds_budget')
             yield cursor / rate, pending, rate
 
 
@@ -41,7 +39,15 @@ def sample_frames(source, *, max_frames=8, frame_times_s=None, image_max_side=64
     from PIL import ImageStat, ImageChops
     if not Path(source).is_file():
         raise FileNotFoundError(source)
-    limit = max(1, min(32, int(max_frames)))
+    if frame_times_s and len(frame_times_s) > 32:
+        targets = sorted(frame_times_s)
+        frames = []
+        for i in range(0,len(targets),32):
+            check_execution()
+            frames.extend(sample_frames(source,max_frames=32,frame_times_s=targets[i:i+32],
+                                        image_max_side=image_max_side,sampling=sampling))
+        return frames
+    limit = len(frame_times_s) if frame_times_s else max(1, min(32, int(max_frames)))
     import math
     if type(image_max_side) is not int or not 640 <= image_max_side <= 1920:
         raise ValueError('invalid_frame_resolution')
@@ -75,8 +81,8 @@ def sample_frames(source, *, max_frames=8, frame_times_s=None, image_max_side=64
             image = frame.to_image().convert('RGB')
             image.thumbnail((image_max_side, image_max_side))
             thumb = image.convert('L').resize((96, 64))
-            extrema = thumb.getextrema()
-            if frame_times_s is None and extrema[1] <= 8:  # 仅近全黑，含亮字/图形的暗画面保留。
+            peak = max(high for _, high in image.getextrema())
+            if frame_times_s is None and (peak <= 8 or (peak < 45 and ImageStat.Stat(thumb).stddev[0] < 2)):  # 仅近全黑，含亮字/图形的暗画面保留。
                 continue
             change = ImageStat.Stat(ImageChops.difference(thumb, previous)).mean[0] if previous is not None else 256
             if frame_times_s is None and change < 1:

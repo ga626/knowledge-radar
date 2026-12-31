@@ -202,19 +202,10 @@ def test_keyless_video_search_and_metadata_independence(monkeypatch):
     assert not detail.get('error') and detail['metadata_error']['type']=='not_configured' and detail['media_manifest']
 
 
-def test_danmaku_uses_exact_part_and_skips_untrusted_identifiers(monkeypatch):
-    import httpx
-    from contextlib import contextmanager
+def test_retired_feed_does_not_issue_request(monkeypatch):
     from collectors.platform import bilibili as b
-    monkeypatch.setattr(b,'get_bilibili_info',lambda _: {'title':'sample','parts':[{'page':2,'cid':555}]})
-    @contextmanager
-    def feed(method,url,**kw):
-        assert url=='https://comment.bilibili.com/555.xml'
-        yield httpx.Response(200,request=httpx.Request(method,url),content=b'<i><d p="1,private">a</d><d p="4.5,private">b</d></i>')
-    monkeypatch.setattr(b.httpx,'stream',feed)
-    r=b.discover_feed('danmaku','https://www.bilibili.com/video/BV1GJ411x7h7?p=2',3,start_s=3)
-    assert r['total']==1 and r['items'][0]['pts_s']==4.5 and 'private' not in str(r)
-    assert b.discover_feed('danmaku','https://example.org/video/BV1GJ411x7h7',3)['status']=='failed'
+    monkeypatch.setattr(b, '_routed_get', lambda *a, **kw: pytest.fail('unexpected network request'))
+    assert b.discover_feed('danmaku','BV1GJ411x7h7',3)['error']['reason'] == 'source_retired'
 
 
 def test_explicit_public_candidate_only_one_research_receipt(monkeypatch,tmp_path):

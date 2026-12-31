@@ -33,8 +33,9 @@ def detail_strategy():
     from detail_strategies.legacy import LegacyDetailStrategy
     from collectors.platform.maimai import discussion_detail
     def extract(request):
+        scope = request.options.get('comments') or {}
         return discussion_detail(request.url,include_comments=bool(request.options.get('include_comments', request.enable_comment_filtering)),
-            comment_limit=int(request.options.get('comment_limit',20)))
+            comment_limit=min(int(scope.get('root_limit', request.options.get('comment_limit',20))), int(scope.get('total_limit',100))))
     return LegacyDetailStrategy(platform='脉脉',extractor=extract,evidence_builder=build_detail_evidence)
 
 

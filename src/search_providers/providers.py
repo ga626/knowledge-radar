@@ -519,7 +519,8 @@ class DdgsSearchProvider(BaseSearchProvider):
             raise SearchProviderError(self.name, 'DDGS component is missing', error_type='component_missing')
         from ddgs.engines import ENGINES
         backend = str(request.options.get('ddgs_backend') or config_value('DDGS_BACKENDS', 'duckduckgo'))
-        allowed = set(ENGINES.get('text', {}))
+        from runtime.search_configuration import DDGS_BACKENDS
+        allowed = set(ENGINES.get('text', {})) & DDGS_BACKENDS
         if backend not in allowed or backend in {'auto','all'}:
             raise SearchProviderError(self.name, 'Choose one supported backend: '+', '.join(sorted(allowed)), error_type='invalid_backend')
         if backend != 'duckduckgo':

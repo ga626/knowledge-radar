@@ -218,7 +218,19 @@ def discover(keyword='',limit=10,city='',*,page=1,pages=2,offset=0):
 
 def legacy_search_v2ex(keyword='',limit=10,city='',*,page=1,pages=2,offset=0):
     from runtime.recruitment_governance import execute_operation
-    return execute_operation('v2ex','search',lambda:discover(keyword,limit,city,page=page,pages=pages,offset=offset),keyword=keyword,city=city,resource='http')
+    def fetch(position):
+        result = execute_operation('v2ex','search',lambda:discover(keyword,min(100,limit),city,
+            page=position['page'],pages=pages,offset=position['offset']),keyword=keyword,city=city,resource='http')
+        return result
+    start = {'page': page, 'offset': offset}
+    if limit <= 100:
+        return fetch(start)
+    from runtime.operation_checkpoint import collect_windows
+    def window(position):
+        result = fetch(position)
+        pagination = (result.get('metadata') or {}).get('pagination') or {}
+        return {**result, 'next_position':pagination.get('continuation')}
+    return collect_windows(window, target=limit, start=start, cursor_key='next_position')
 
 
 def _public_detail(html,topic_id,page=1):
@@ -258,7 +270,9 @@ def detail(url,*,include_comments=False,comment_limit=50,comment_page=1,comment_
                     if include_comments:
                         collected=[];complete=False;next_page=comment_page;failure=None
                         expected=int(topic['replies']) if topic.get('replies') is not None else None
-                        for page in range(comment_page,comment_page+max(1,min(20,int(comment_max_pages)))):
+                        for page in range(comment_page,comment_page+max(1,int(comment_max_pages))):
+                            from runtime.execution_context import check_execution
+                            check_execution()
                             try:
                                 payload=_get(client,f'/api/v2/topics/{identifier}/replies?p={page}',token=token).json()
                                 if not isinstance(payload,dict) or payload.get('success') is not True or not isinstance(payload.get('result'),list):raise ValueError('replies_schema')
@@ -274,7 +288,7 @@ def detail(url,*,include_comments=False,comment_limit=50,comment_page=1,comment_
                             comments_next_page=next_page if not complete or failure else None,
                             comments_truncated=len(collected)>comment_limit,comments_total=expected)
                         if len(collected)>comment_limit:
-                            result.update(comments_next_page=page,comments_next_offset=start+len(rows)-(len(collected)-comment_limit))
+                            result.update(comments_next_page=page,comments_next_offset=len(rows)-(len(collected)-comment_limit))
                         else:result['comments_next_offset']=0
                 else:
                     result=_public_detail(_get(client,'/t/'+identifier+('?p='+str(comment_page) if include_comments else '')).text,identifier,comment_page)
@@ -293,6 +307,11 @@ def detail(url,*,include_comments=False,comment_limit=50,comment_page=1,comment_
                         'stop_reason': 'request_failed' if result.get('comments_failure') else
                             'requested_window' if len(result.get('comments', [])) >= comment_limit else
                             'source_exhausted' if result.get('comments_complete') else 'comment_page_budget'}
+                    result['comments_metadata'] = {**result.get('comments_metadata', {}),
+                        'request_window_complete':result['comments_coverage']['request_satisfied'],
+                        'stop_reason':result['comments_coverage']['stop_reason'],
+                        'continuation': {'v2ex_page':result['comments_next_page'], 'v2ex_offset':result['comments_next_offset']}
+                            if result.get('comments_next_page') and not result.get('comments_failure') else None}
                 return {**result,'platform':'V2EX','url':canonical,'status':'ok','content_type':'community_discussion',
                     'body_verified':True,'job_verified':False,'comments_collected':bool(result.get('comments')),
                     'metadata':{'transport':'http','authentication':'personal_token' if token else 'public','pagination_bounded':True}}
