@@ -18,10 +18,18 @@ def partition_scope(scope):
     hosts = list(dict.fromkeys(host if _covers(node, host) else node
         for host in HOST_NODES for node in nodes if _covers(node, host) or _covers(host, node)))
     scales = [n for n in SCALE_NODES if any(_covers(p, n) for p in nodes)]
+    # Balance the two Windows runners without granting the archive tests host access.
+    # run_ci executes these in its ordinary network-blocked pytest process, before
+    # the isolated scale case and owned-host process. Preserve function selections.
+    archive = list(dict.fromkeys(module if _covers(node, module) else node
+        for module in ARCHIVE_MODULES for node in nodes
+        if _covers(node, module) or _covers(module, node)))
+    moved = hosts + archive
+    shared = moved + [n for n in scales if not any(_covers(a, n) for a in archive)]
     return {
-        'offline': {**scope, 'nodes': [n for n in nodes if not any(_covers(h, n) for h in hosts)],
-                    'node_tests': [], 'deselect': [*hosts, *scales, *scope.get('deselect', [])]},
-        'host': {**scope, 'nodes': hosts + scales, 'node_tests': []},
+        'offline': {**scope, 'nodes': [n for n in nodes if not any(_covers(h, n) for h in moved)],
+                    'node_tests': [], 'deselect': [*hosts, *scales, *archive, *scope.get('deselect', [])]},
+        'host': {**scope, 'nodes': shared, 'node_tests': []},
         'node': {**scope, 'nodes': [], 'node_tests': scope.get('node_tests', [])}}
 
 
@@ -60,6 +68,7 @@ def reuse_batch(receipt, expected, trusted, folder):
 HOST_NODE = 'tests/test_product_console_launcher.py::test_real_dev_supervisor_starts_restarts_and_stops_without_touching_stable'
 HOST_NODES = (HOST_NODE, 'tests/test_product_runtime.py', 'tests/test_browser_link_host.py',
               'tests/test_codex_stdio_contract.py::test_direct_stdio_probe_exposes_research_surface')
+ARCHIVE_MODULES = ('tests/test_research_archive.py', 'tests/test_research_review_contracts.py')
 SCALE_NODES = ('tests/test_research_archive.py::test_ten_thousand_versions_frozen_membership',)
 
 
@@ -235,7 +244,7 @@ def run_ci(root, suite, ledger, extra_nodes=(), *, scope=None, group='all'):
     # includes its module/case.  A synthetic `tests/` selection in contract
     # tests must remain one offline batch plus the owned-host batch.
     scale_nodes = [scale for scale in SCALE_NODES
-                   if scale in nodes or any(n.split('::')[0] == 'tests/test_research_archive.py' for n in nodes)]
+                   if scale in nodes or scale.split('::')[0] in nodes]
     if group == 'offline':
         host_nodes = []
     offline_nodes = [n for n in nodes if n not in scale_nodes and not any(_covers(host, n) for host in host_nodes)]

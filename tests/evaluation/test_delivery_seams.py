@@ -88,6 +88,22 @@ def test_ci_partitions_never_duplicate_host_or_scale():
     assert ci.SCALE_NODES[0] in parts['offline']['deselect']
 
 
+def test_archive_work_moves_once_and_retains_offline_exclusions():
+    archive = 'tests/test_research_archive.py'
+    review = 'tests/test_research_review_contracts.py'
+    excluded = archive + '::test_private'
+    scope = {'nodes': [archive, review, 'tests/test_other.py'], 'deselect': [excluded]}
+    parts = ci.partition_scope(scope)
+    assert parts['offline']['nodes'] == ['tests/test_other.py']
+    assert set(parts['host']['nodes']) == {archive, review}
+    assert parts['host']['deselect'] == [excluded]
+    # A selected function must not pull in the rest of its file or a scale run.
+    single = archive + '::test_storage_reservations_and_quarantine_count'
+    parts = ci.partition_scope({'nodes': [single]})
+    assert parts['host']['nodes'] == [single] and not parts['offline']['nodes']
+    assert not any(ci._covers(h, single) for h in ci.HOST_NODES)
+
+
 def test_reuse_requires_trusted_complete_tree_environment_and_intact_evidence(tmp_path):
     from scripts.kr_eval.core import file_hash
     evidence = tmp_path / 'junit.xml'
