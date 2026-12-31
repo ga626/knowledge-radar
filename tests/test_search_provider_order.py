@@ -64,6 +64,9 @@ def test_web_search_default_order_includes_brave_and_exa(monkeypatch):
     monkeypatch.setenv("ANYSEARCH_SEARCH_ENDPOINT", "http://127.0.0.1:1/unreachable")
     monkeypatch.setenv("SEARXNG_BASE_URL", "http://127.0.0.1:1")
 
+    # The default plan also offers keyless search. Keep its result deterministic
+    # in standalone pytest as well as in the offline CI executor.
+    monkeypatch.setattr("search_providers.service.DdgsSearchProvider.search", _EmptyOptionalProvider.search)
     response = search_web(WebSearchRequest(query="provider order test", limit=1, provider="auto"))
 
     assert response.provider == "none"

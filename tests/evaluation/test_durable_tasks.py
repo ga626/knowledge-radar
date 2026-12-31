@@ -1032,8 +1032,12 @@ def test_xhs_real_stages_use_shared_leases_quotas_checkpoints_and_evidence(servi
     monkeypatch.setattr(oc, '_run', collect)
     def fetch(url, **kwargs):
         assert not coordinator.resource_leases('browser_site')
-        return httpx.Response(200, request=httpx.Request('GET', url),
-            content=image.getvalue() if url.endswith('.png') else video_bytes)
+        content = image.getvalue()
+        if url.endswith('.mp4'):
+            sink = kwargs['stream_target'](len(video_bytes))
+            assert sink.write(video_bytes) == len(video_bytes)
+            content = b''
+        return httpx.Response(200, request=httpx.Request('GET', url), content=content)
     monkeypatch.setattr(url_policy, 'guarded_fetch', fetch)
     def post(self, url, **kwargs):
         assert not coordinator.resource_leases('browser_site')

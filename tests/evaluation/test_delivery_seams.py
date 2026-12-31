@@ -168,3 +168,24 @@ def test_changed_paths_explicitly_decodes_git_utf8_on_non_utf8_windows(monkeypat
         return SimpleNamespace(returncode=0,stdout='docs/脚本清单.md\n')
     monkeypatch.setattr(ci.subprocess,'run',git)
     assert ci.changed_paths(tmp_path,'base') == ['docs/脚本清单.md']
+
+
+def test_offline_policy_blocks_ddgs_before_native_transport():
+    import subprocess
+    import sys
+    from pathlib import Path
+    # Exercise the process-wide policy in a child. A null client cannot send
+    # anything even if the guard is missing.
+    subprocess.run([sys.executable, '-c', """
+import sys
+sys.path.insert(0, sys.argv[1])
+from scripts.kr_eval.offline_guard import install_network_policy
+from ddgs.http_client import HttpClient
+install_network_policy()
+try:
+    HttpClient.request(None, 'GET', 'https://example.invalid/')
+except RuntimeError as exc:
+    assert 'EVAL_OFFLINE_POLICY' in str(exc)
+else:
+    raise AssertionError('DDGS request not blocked')
+""", str(Path(__file__).resolve().parents[2])], check=True, timeout=20)
