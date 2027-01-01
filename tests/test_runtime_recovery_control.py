@@ -351,7 +351,7 @@ def test_static_catalog_works_before_business_registration(client, monkeypatch):
     from runtime import application
     monkeypatch.setattr(application, 'OPERATIONS', {})
     result = client.call('get_capabilities', {'summary': True})
-    assert result['tool_count'] == 27
+    assert result['tool_count'] == 28
     assert result['availability_boundary'] == 'static_contract_is_not_runtime_readiness'
     assert not client.root.exists()
     expanded = client.call('get_capabilities', {'tool_name': 'health_check'})

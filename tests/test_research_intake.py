@@ -68,7 +68,9 @@ def test_three_sources_and_mixed_tools(workspace, actor):
     data = fields(actor, tools=["Codex", "Plugin"])
     result = dispatch(store, "receive_research", **data)
     assert result["durably_received"] and result["status"] == "waiting_project"
-    dispatch(store, "configure_research_archive", **settings)
+    preview=dispatch(store,"configure_research_archive",preview=True,**settings)
+    assert preview['pending'][0]['receipt_id']==result['receipt_id']
+    dispatch(store, "configure_research_archive", include_receipts=[result['receipt_id']], **settings)
     ResearchIntake(store).maintain()
     result = dispatch(store, "receive_research", **data)
     assert (
@@ -325,7 +327,9 @@ def test_competing_producers_claim_one_receipt(workspace):
         assert sorted(pool.map(submit,['a','b']))==['use_original_delivery_identity','waiting_project']
     info=ResearchIntake(store).diagnostics('p','race')
     assert info['versions'][0]['count']==1 and info['target']=='not_configured'
-    dispatch(store,'configure_research_archive',**settings)
+    preview=dispatch(store,'configure_research_archive',preview=True,**settings)
+    assert len(preview['pending'])==1
+    dispatch(store,'configure_research_archive',include_receipts=[preview['pending'][0]['receipt_id']],**settings)
     ResearchIntake(store).maintain()
     assert len(list(vault.rglob('总报告.md')))==1
 
@@ -381,6 +385,9 @@ def test_list_targets_detects_revocation_and_never_replays(workspace):
     assert dispatch(store, 'list_targets')['status'] == 'project_required'
     pending = ResearchIntake(store).status(waiting['receipt_id'])
     assert pending['status'] == 'waiting_project'
+    assert pending['next_action']=='preview_and_select_pending_receipts'
+    dispatch(store,'configure_research_archive',include_receipts=[waiting['receipt_id']],**settings)
+    pending=ResearchIntake(store).status(waiting['receipt_id'])
     assert pending['next_action'] == 'await_original_delivery'
     assert pending['archive']['missing_fields'] == []
     assert not list(local.iterdir()) and not list(vault.iterdir())
@@ -423,3 +430,105 @@ def test_native_automatic_batches_roundtrip_and_replay(workspace):
     assert native_closeout(item,str(report),store=store,delivery=delivery)['receipt_id']==receipt['receipt_id']
     assert receipt['status']=='delivered', receipt
     assert any(p.read_text('utf-8').endswith('END') or 'END' in p.read_text('utf-8') for p in vault.rglob('*.md'))
+
+
+def test_local_default_and_explicit_history(workspace):
+    store,local,vault,settings=workspace
+    old=dispatch(store,'receive_research',**fields())
+    config={k:v for k,v in settings.items() if not k.startswith('vault')}
+    dispatch(store,'configure_research_archive',**config)
+    assert dispatch(store,'list_targets',project_id='p')['local_only']
+    assert dispatch(store,'receive_research',**fields())['status']=='waiting_project'
+    new=dispatch(store,'receive_research',**{**fields(),'source_task_id':'two'})
+    assert new['status']=='local_only' and len(list(local.glob('*.md')))==1
+    assert not list(vault.rglob('*.md'))
+    dispatch(store,'configure_research_archive',include_receipts=[old['receipt_id']],**settings)
+    ResearchIntake(store).maintain()
+    assert len(list(vault.rglob('总报告.md')))==1
+    assert dispatch(store,'receive_research',**{**fields(),'source_task_id':'two'})['status']=='local_only'
+
+
+def test_no_target_report_is_readable_after_restart_without_duplicate(workspace):
+    from runtime.knowledge import Search, Fetch, read
+    store,local,vault,settings=workspace
+    req=fields(sources=[dict(title='例外',reference='sample',coverage='document_text',text='不包括实习生')])
+    receipt=dispatch(store,'receive_research',**req)
+    assert receipt['status']=='waiting_project' and not receipt['local_index']['external_delivery']
+    assert receipt['storage']==dict(receipt='durable',index='readable',delivery='not_delivered')
+    from runtime.research_intake import native_closeout
+    assert native_closeout({},'')['storage']['receipt']=='not_received'
+    assert not list(local.iterdir()) and not list(vault.iterdir())
+    assert ResearchIntake(store).maintain()==0
+    assets=DeliveryStore(store.root).assets
+    fixed=receipt['local_index']['version_id']
+    task=receipt['research_task_id']
+    assert task != fixed
+    assert ResearchIntake(store).status(receipt['receipt_id'])['research_task_id']==task
+    assert read(Fetch(action='fetch',version_id=fixed,project_id='p',task_id=task),assets)['text']==req['content']
+    assert read(Search(action='search',project_id='p',query='不包括'),assets)['items']
+    assert not read(Search(action='search',project_id='other',query='不包括'),assets)['items']
+    dispatch(store,'configure_research_archive',include_receipts=[receipt['receipt_id']],**settings)
+    ResearchIntake(store).maintain()
+    assert dispatch(store,'receive_research',**req)['status']=='delivered'
+    refs=read(Search(action='search',kind='report',project_id='p',history=True),assets)['items']
+    assert [x['asset']['version_id'] for x in refs]==[fixed]
+
+
+def test_observed_media_siblings_stay_searchable_and_export_their_position(workspace):
+    from runtime.knowledge import Fetch, Search, read
+    store, _, vault, settings = workspace
+    video = 'https://www.douyin.com/video/123'
+    album = 'https://www.douyin.com/note/456'
+    parts = [
+        (video, '无异响', dict(kind='speech', start_s=0, end_s=3)),
+        (video, '异响演示', dict(kind='frame', start_s=17, end_s=17)),
+        (video, '异响演示', dict(kind='subtitle', start_s=17, end_s=20)),
+        (album, '批次说明', dict(kind='image', image_index=0, image_count=3)),
+        (album, '批次说明', dict(kind='image', image_index=2, image_count=3)),
+        (video, '所有型号？', dict(kind='comment', comment_id='91')),
+        (video, '更正：仅旧批次。', dict(kind='comment', comment_id='92', parent_comment_id='91', by_creator=True, pinned=True)),
+    ]
+    sources = [dict(title='样本', reference=f'obs-{i}', url=url+'?from=test', coverage='excerpt', text=text, media=m)
+               for i, (url, text, m) in enumerate(parts)]
+    req = fields(sources=sources, result_state='partial')
+    receipt = dispatch(store, 'receive_research', **req)
+    task = receipt['research_task_id']
+    assets = DeliveryStore(store.root).assets
+    scope = dict(project_id='p', task_id=task)
+    hits, cursor = [], ''
+    while True:
+        page = read(Search(action='search', limit=3, cursor=cursor, **scope), assets)
+        hits.extend(page['items'])
+        if not page['truncated']:
+            break
+        assert page['next_cursor'] and page['next_cursor'] != cursor and len(hits) <= 10
+        cursor = page['next_cursor']
+    found = [hit['asset'] for hit in hits if hit['asset']['source_url'] in (album, video)]
+    assert len(found) == len(parts)
+    for url, text, loc in parts:
+        asset, = [a for a in found if a['provenance']['location'] == loc]
+        assert asset['coverage'] == 'partial' and asset['source_url'] == url
+        got = read(Fetch(action='fetch', version_id=asset['version_id'], **scope), assets)
+        assert got['text'] == text
+        pos, = got['locators']
+        assert (pos['start'], pos['end']) == (0, len(text))
+        assert all(pos[k] == v for k,v in loc.items() if k not in ('pinned','by_creator','image_count'))
+    dispatch(store, 'configure_research_archive', include_receipts=[receipt['receipt_id']], **settings)
+    ResearchIntake(store).maintain()
+    assert dispatch(store, 'receive_research', **req)['status'] == 'delivered'
+    docs = [p.read_text('utf8') for p in vault.rglob('*.md')]
+    assert any('置顶作者评论 92，回复 91' in d and '更正：仅旧批次。' in d for d in docs)
+    assert any('第 3 张图（共 3 张）' in d and '批次说明' in d for d in docs)
+    assert any('原声转写 0.0–3.0 秒' in d and '无异响' in d for d in docs)
+
+
+@pytest.mark.parametrize('media', [dict(kind='image',image_index=2,image_count=2),
+    dict(kind='frame',start_s=1,end_s=0), dict(kind='speech',start_s=True,end_s=2),
+    dict(kind='subtitle',start_s=1,end_s=1), dict(kind='comment',comment_id='a',parent_comment_id='a')])
+def test_invalid_media_position_cannot_be_downgraded_to_plain_text(media):
+    from runtime.research_intake import IntakeSource, ObservedSource
+    src = dict(title='sample', reference='ref', url='https://www.douyin.com/video/123', coverage='excerpt', text='text')
+    validate = TypeAdapter(ObservedSource).validate_python
+    assert validate(src).model_dump() == IntakeSource(**src).model_dump()
+    with pytest.raises(ValueError):
+        validate(dict(src, media=media))

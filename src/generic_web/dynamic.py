@@ -6,7 +6,7 @@ import asyncio
 import time
 
 import httpx
-from typing import Dict
+from typing import Callable, Dict, NamedTuple
 from urllib.parse import urlparse
 
 from .collector import collect_rendered_html
@@ -65,7 +65,32 @@ async def _observe_table_readiness(page, deadline, wait_ms):
     return 'empty_table_data_unconfirmed'
 
 
-async def _collect_dynamic_url_async(request: GenericWebRequest, *, wait_ms: int, started: float) -> GenericWebResponse:
+class _PublicDocument(NamedTuple):
+    html: str
+    headers: dict
+    allowed_hosts: frozenset[str]
+    capture: Callable
+
+
+def render_public_document(url, html, *, headers, allowed_hosts, capture, timeout=18):
+    """Render one already fetched public document, never a second navigation or login."""
+    from .browser_runtime import run
+    from runtime.execution_context import ExecutionStopped
+    request = GenericWebRequest(url=url, timeout=timeout, use_jina=False)
+    if urlparse(url).scheme != 'https' or urlparse(url).hostname not in allowed_hosts:
+        raise ValueError('render_origin_rejected')
+    try:
+        return run(_collect_dynamic_url_async(request, wait_ms=0, started=time.time(),
+            document=_PublicDocument(html,headers,frozenset(allowed_hosts),capture)), timeout=timeout)
+    except (ValueError, ExecutionStopped):
+        raise
+    except TimeoutError as exc:
+        raise ValueError('render_deadline') from exc
+    except Exception as exc:
+        raise ValueError('render_unavailable') from exc
+
+
+async def _collect_dynamic_url_async(request: GenericWebRequest, *, wait_ms: int, started: float, document=None):
 
     timeout_ms = max(1000, int(float(request.timeout or 20.0) * 1000))
     deadline = time.monotonic() + timeout_ms / 1000
@@ -77,9 +102,27 @@ async def _collect_dynamic_url_async(request: GenericWebRequest, *, wait_ms: int
     async with owned_context() as (context, browser_reused):
         navigation_redirects = {}
         navigation_error = None
+        document_served = navigation_blocked = False
         async def guarded_route(route):
+            nonlocal document_served, navigation_blocked
             nonlocal resource_bytes, resource_count, navigation_error
             req = route.request
+            if document is not None:
+                target_url = urlparse(req.url)
+                if req.is_navigation_request():
+                    if req.frame == page.main_frame:
+                        if not document_served and req.method == 'GET' and req.url == request.url:
+                            document_served = True
+                            await route.fulfill(status=200, body=document.html, headers={**document.headers, 'content-type':'text/html; charset=utf-8'})
+                            return
+                        navigation_blocked = True
+                    await route.abort('blockedbyclient')
+                    return
+                if (req.method != 'GET' or target_url.scheme != 'https' or req.url == request.url
+                        or target_url.hostname not in document.allowed_hosts or target_url.port not in (None,443)
+                        or req.resource_type not in {'script','stylesheet','fetch','xhr'}):
+                    await route.abort('blockedbyclient')
+                    return
             # Text extraction does not need large galleries, video or fonts.
             # Loading them kept the anonymous OCR landing page busy until
             # the outer subprocess deadline, even after its text rendered.
@@ -120,14 +163,14 @@ async def _collect_dynamic_url_async(request: GenericWebRequest, *, wait_ms: int
                 if remaining <= 0:
                     await route.abort("timedout")
                     return
-                for attempt in range(1 if declaration else 2):
+                for attempt in range(1 if declaration or document is not None else 2):
                     try:
                         async with fetch_slots:
                             remaining = deadline - time.monotonic()
                             if remaining <= 0:
                                 raise httpx.TimeoutException('dynamic resource deadline exceeded')
                             post_options = {'readonly_post':declaration, 'form':form} if declaration else {}
-                            fetched = await asyncio.to_thread(guarded_fetch, req.url, timeout=min(12.0, remaining), follow_redirects=not navigation,
+                            fetched = await asyncio.to_thread(guarded_fetch, req.url, timeout=min(12.0, remaining), follow_redirects=not navigation and document is None,
                                 max_bytes=min(4 * 1024 * 1024, max(1,32 * 1024 * 1024-resource_bytes)), **post_options)
                             resource_bytes += len(fetched.content)
                             if resource_bytes > 32 * 1024 * 1024:
@@ -135,9 +178,12 @@ async def _collect_dynamic_url_async(request: GenericWebRequest, *, wait_ms: int
                         break
                     except httpx.TransportError:
                         remaining = deadline - time.monotonic()
-                        if declaration or attempt or remaining <= 1:
+                        if document is not None or declaration or attempt or remaining <= 1:
                             raise
                         await asyncio.sleep(0.2)
+                if document is not None and 300 <= fetched.status_code < 400:
+                    await route.abort('blockedbyclient')
+                    return
                 if navigation and fetched.status_code in {301, 302, 303, 307, 308}:
                     # Playwright不会再次拦截HTTP重定向的下一跳。以空白成功页截住，
                     # 再由显式goto逐跳导航，避免浏览器自行访问未验证目标。
@@ -164,6 +210,23 @@ async def _collect_dynamic_url_async(request: GenericWebRequest, *, wait_ms: int
         navigation_start = time.monotonic()
         phases['browser_ready_s'] = round(time.time()-started, 3)
         target = request.url
+        if document is not None:
+            # Do not wait on unrelated application bundles before watching for a wall.
+            await page.goto(target, wait_until='commit', timeout=max(1, int((deadline-time.monotonic())*1000)))
+            if not document_served:
+                raise ValueError('render_origin_rejected')
+            from runtime.execution_context import ExecutionStopped
+            try:
+                result = await document.capture(page, deadline-1, lambda: navigation_blocked)
+            except ExecutionStopped:
+                raise
+            except Exception as exc:
+                if navigation_blocked:
+                    raise ValueError('render_navigation_blocked') from exc
+                raise
+            if navigation_blocked or page.url != target:
+                raise ValueError('render_navigation_blocked')
+            return result
         for _ in range(6):
             navigation_error = None
             try:

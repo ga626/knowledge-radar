@@ -134,6 +134,16 @@ def _terminal_summary(context: dict) -> str:
     return 'registered'
 
 
+def report_source(project,task,report_id):
+    return 'kr-report:'+sha(encoded([project,task,report_id]).encode())
+
+
+def report_metadata(project,task,report_id,parents,source_round,review_snapshot):
+    return dict(project_id=project, task_id=task, report_id=report_id, derived_from=parents,
+                source_round=source_round, review_snapshot=review_snapshot, coverage='agent_summary',
+                extractor='research-summary/v2:'+sha(encoded(parents).encode()))
+
+
 def sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
@@ -940,8 +950,7 @@ class ResearchArchive:
         draft = json.loads(row[0])
         report = draft['report']
         project, task = context['project_id'], context['task_id']
-        key = sha(encoded([project, task, report['report_id']]).encode())
-        ref = self.assets.put('kr-report:' + key, draft['content'], kind='report',
+        ref = self.assets.put(report_source(project,task,report['report_id']), draft['content'], kind='report',
                               title=draft['title'], metadata=draft['metadata'])
         versions = [ref['version_id'], *draft.get('reference_versions', [])]
         self.assets.reference_many(versions, task, project_id=project, task_id=task)
@@ -1039,9 +1048,8 @@ class ResearchArchive:
                       'include_review': request.include_review, 'local_report_path': local_path,
                       'source_watermark': self._round_get(request.source_round)['watermark'] if request.source_round else self._content_watermark(context),
                       'vault_title': '总报告' if request.report_role == 'final' else '阶段报告 - ' + _safe_name(request.title, '调研小结')}
-            metadata = {'project_id': request.project_id, 'task_id': request.task_id, 'report_id': request.report_id,
-                        'derived_from': parents, 'source_round': request.source_round, 'review_snapshot': review_snapshot,
-                        'extractor': 'research-summary/v2:' + sha(encoded(parents).encode()), 'coverage': 'agent_summary'}
+            metadata = report_metadata(request.project_id, request.task_id, request.report_id, parents,
+                                       request.source_round, review_snapshot)
             draft = {'content': content, 'title': request.title, 'report': report, 'metadata': metadata}
             context.update(report=None, report_draft=True, summary='registered', error_code='', failure_kind='', retry_at=0)
             self._ensure()
@@ -1232,7 +1240,9 @@ class ResearchArchive:
         """小任务每篇一文件；大任务按来源分卷，最多2MiB/100篇。"""
         root=self._grant(context['vault_grant_id'],context['project_id']);folder=self._task_directory(context)
         hashes={};ordinal=0;skipped={};skipped_samples=[];buffer=bytearray();buffer_name='';buffer_label='';parts=0;volume=0
-        pending=[];count=self._round_get(key)['count'];batch=count>100
+        plan=self._round_get(key)
+        annotate_roles=plan.get('map_roles',not plan.get('file_hashes'))
+        pending=[];count=plan['count'];batch=count>100
         with self._connection() as c:c.execute('DELETE FROM archive_parts WHERE round_id=?',(key,))
         def save_parts():
             if pending:
@@ -1248,6 +1258,16 @@ class ResearchArchive:
                 row=c.execute('SELECT * FROM assets WHERE version_id=?',(version,)).fetchone()
                 if row is None:raise ValueError('archive_source_missing')
                 row=dict(row);self.assets.assert_available(c,row)
+            # Only publish a bounded public role. Never copy arbitrary provider
+            # metadata into the vault, or change the bytes of an in-flight plan.
+            role={}
+            if annotate_roles:
+                meta=json.loads(row['metadata'])
+                kind=row['kind']
+                coverage=meta.get('coverage')
+                role['kind']=kind if kind in ('report','content','description','excerpt','transcript','comments','abstract','document_text','pdf_text','ocr_text') else 'other'
+                role['coverage']=coverage if coverage in ('complete','partial','excerpt','description_not_media','visible_section_only','site_page','discussion_not_external_article','package_readme','filing_html','document_text') else 'unknown'
+                role['derived']=bool(kind=='report' or meta.get('derived_from') or meta.get('parent_version_id'))
             reused=self._existing_parts(context,version,key)
             if not reused and row['kind']=='report' and (context.get('report') or {}).get('version_id')==version and context.get('vault',{}).get('status')=='local_committed':
                 original_report=context['vault'].copy();actual=self._find_committed(root,original_report)
@@ -1258,6 +1278,7 @@ class ResearchArchive:
                     'file':os.path.relpath(actual,folder),'export_start':0,'export_end':len(raw),'part_sha256':sha(raw),'source_label':'报告','title':row['title']}]
             if reused:
                 for item in reused:
+                    item.update(role)
                     name=item['file'];hashes[name]=sha(_read_safe(root,folder/name))
                     pending.append((key,ordinal,encoded(item)));ordinal+=1
                     if len(pending)>=64:save_parts()
@@ -1295,7 +1316,7 @@ class ResearchArchive:
                 item={'version_id':version,'text_version_id':readable['version_id'],'source_id':row['source_id'],'source_url':row['source_url'],
                     'captured_at':row['captured_at'],'raw_sha256':sha(raw),'original_sha256':row['raw_sha256'],'raw_bytes':len(raw),
                     'raw_start':start,'raw_end':end,'file':buffer_name,'export_start':offset,'export_end':offset+end-start,
-                    'part_sha256':sha(raw[start:end]),'source_label':label,'title':display_subject(readable)}
+                    'part_sha256':sha(raw[start:end]),'source_label':label,'title':display_subject(readable),**role}
                 pending.append((key,ordinal,encoded(item)));ordinal+=1
                 if len(pending)>=64:save_parts()
                 parts+=1;start=end;part_number+=1
@@ -1306,6 +1327,8 @@ class ResearchArchive:
         nav_title='选取资料' if record.get('role')=='selection' else '资料导航'
         nav=self._display_path(root,folder,['selection-navigation',key] if record.get('role')=='selection' else ['current-navigation',context['project_id'],context['task_id']],nav_title,suffix='.md').name
         entries={}
+        from datetime import datetime as utc_datetime, timezone as utc_zone
+        source_map={}
         selected=set(self._members(key)) if record.get('role')=='selection' else None
         with self._connection() as c:
             for raw_part,raw_record,part_round in c.execute("SELECT p.payload,r.payload,p.round_id FROM archive_parts p JOIN archive_rounds r ON r.id=p.round_id WHERE r.task_id=? AND (p.round_id=? OR json_extract(r.payload,'$.status')='local_committed') ORDER BY r.rowid,p.ordinal",(context['task_id'],key)):
@@ -1316,15 +1339,32 @@ class ResearchArchive:
                 if prior.get('file_records',{}).get(part['file']):
                     part['file']=os.path.relpath(prior['file_records'][part['file']]['path'],folder)
                 entries.setdefault(part['file'],part)
+                # One volume can hold many independent sources, or only part of one.
+                # Never export private archive paths, metadata or cross-directory links.
+                fields=('source_id','version_id','text_version_id','file','export_start','export_end',
+                        'raw_start','raw_end','part_sha256','captured_at')
+                name=part['file']
+                if (all(k in part for k in fields) and name.endswith('.md') and
+                        not any(c in name for c in '/\\:\r\n') and Path(name).name==name):
+                    mapping={k:part[k] for k in fields}
+                    if annotate_roles:
+                        mapping.update({k:part[k] for k in ('kind','coverage','derived') if k in part})
+                    mapping['captured_at']=utc_datetime.fromtimestamp(part['captured_at'],utc_zone.utc).isoformat()
+                    source_map[(name,part['export_start'],part['version_id'])]=mapping
         lines=[f'# {nav_title}', '', '项目：'+context['project_name'], '任务：'+context['task_title'], '',
             '以下为来源全文或可读转译，综合判断请看总报告。未被报告引用的资料同样保留。', '']
         for name,part in sorted(entries.items(),key=lambda item:(item[1].get('source_label',''),item[0])):
             lines.append(f'- [{name.removesuffix(".md")}]({quote(name)})')
         if skipped:
             lines.extend(['','未进入人读正文的资产（原件仍在 KR）：']+[f'- {reason}：{number} 项' for reason,number in skipped.items()])
+        # Old in-flight plans are immutable; preserve their exact navigation bytes.
+        if source_map and (not record.get('file_hashes') or '```kr-source-map-v1' in record.get('navigation_text','')):
+            lines.extend(['','```kr-source-map-v1'])
+            lines.extend(json.dumps(source_map[k],ensure_ascii=True,separators=(',',':')) for k in sorted(source_map))
+            lines.append('```')
         navigation_text='\n'.join(lines)+'\n'
         _stage_file(staging/nav,navigation_text.encode());hashes[nav]=_hash_file(staging/nav)
-        record.update(navigation_text=navigation_text,task_id=context['task_id']);self._round_save(key,record)
+        record.update(navigation_text=navigation_text,task_id=context['task_id'],map_roles=annotate_roles);self._round_save(key,record)
         return hashes,nav
 
     def _publish_flat(self, key, context):

@@ -77,6 +77,9 @@ const enrich = (rows, state) => {
   if (!state?.items?.length || !state.query || state.url !== location.href) return {};
   const params = new URL(state.url).searchParams;
   const byId = new Map();
+  const filterNames = ['experience','degree','industry','salary'].filter(name => params.has(name));
+  const verifiedIds = new Set();
+  const conflictingIds = new Set();
   const disputed = new Set();
   let observation = 'no_list_response';
   for (const row of rows) {
@@ -91,9 +94,13 @@ const enrich = (rows, state) => {
       const body = typeof row.responsePreview==='string'?JSON.parse(row.responsePreview):row.responsePreview;
       if (body?.code !== 0 || !Array.isArray(body.zpData?.jobList)) continue;
       observation = 'no_matching_id';
+      const matches = filterNames.length > 0 && ['query','city',...filterNames].every(name =>
+        !params.has(name) || (params.getAll(name).length === 1 && url.searchParams.getAll(name).length === 1 &&
+                              url.searchParams.get(name) === params.get(name)));
       for (const job of body.zpData.jobList) {
         const id = job?.encryptJobId;
         if (!id) continue;
+        (matches ? verifiedIds : conflictingIds).add(id);
         const prior = byId.get(id);
         if (prior?.salaryDesc && job.salaryDesc && prior.salaryDesc !== job.salaryDesc) disputed.add(id);
         byId.set(id,job);
@@ -116,7 +123,8 @@ const enrich = (rows, state) => {
       salary:useList?listed:item.salary, salary_source:useList?'job_list':'dom',
       salary_status:useList?'readable_list':item.salary_status, salary_conflict:disputed.has(item.id) || Boolean(conflict)};
   });
-  return {items, matched_jobs, list_observation:matched_jobs?'joined':observation};
+  const filter_match = filterNames.length && items.every(x => verifiedIds.has(x.id) && !conflictingIds.has(x.id));
+  return {items, matched_jobs, filtered_list_joined:Boolean(filter_match), list_observation:matched_jobs?'joined':observation};
 };
 return {
  enrich,

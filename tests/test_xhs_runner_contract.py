@@ -339,12 +339,14 @@ def test_comment_tree_budget_and_parentage_in_browser():
         browser=pw.chromium.launch(**launch_options())
         try:
             page=browser.new_page()
-            page.set_content('''<section class="parent-comment"><div class="comment-item" data-comment-id="0123456789abcdef01234567"><span class="content">first</span></div>
-                <div class="reply-container"><div class="comment-item-sub"><span class="content">child</span></div></div></section>
+            page.set_content('''<section class="parent-comment"><div class="comment-item" data-comment-id="0123456789abcdef01234567"><span class="top-tag">置顶</span><span class="content">first</span></div>
+                <div class="reply-container"><div class="comment-item-sub" data-parent-comment-id="0123456789abcdef01234567"><span class="author-tag">作者</span><span class="content">child</span></div></div></section>
                 <section class="parent-comment"><div class="comment-item"><span class="content">second</span></div></section>''')
             result=page.evaluate('(async function readCommentTree'+js+')',{ 'roots':2,'replies':1,'rounds':0,'budget':2})
             assert [r['text'] for r in result['results']]==['first','child']
             assert result['results'][0]['native_comment_id']==NOTE and result['results'][1]['root_index']==0
             assert result['results'][1]['is_reply'] and result['krBudgetReached']
+            assert result['results'][0]['pinned'] and 'by_creator' not in result['results'][0]
+            assert result['results'][1]['by_creator'] and result['results'][1]['native_parent_comment_id']==NOTE
         finally:
             browser.close()

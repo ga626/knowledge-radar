@@ -241,6 +241,23 @@
       "promise": "MCP注册与入参合同；真实业务以独立用例验证。"
     },
     {
+      "capability_id": "mcp.search_public_catalog",
+      "version": 1,
+      "lifecycle": "active",
+      "entries": [
+        "search_public_catalog"
+      ],
+      "aliases": [],
+      "dependencies": [
+        "src/server.py",
+        "src/runtime/source_follow.py",
+        "src/collectors/platform/public_catalog.py",
+        "src/collectors/platform/public_pages.py"
+      ],
+      "depends_on": [],
+      "promise": "MCP注册与入参合同；真实业务以独立用例验证。"
+    },
+    {
       "capability_id": "mcp.search_recruitment",
       "version": 1,
       "lifecycle": "active",

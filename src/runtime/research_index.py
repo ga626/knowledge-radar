@@ -40,6 +40,8 @@ def query_outcome(result):
     status = result.get('status')
     if status == 'waiting_for_user':
         return status
+    if status == 'ok' and result.get('window') and not result.get('items') and not result['window'].get('zero_confirmed'):
+        return 'partial'
     if status == 'partial':
         return 'partial'
     if status in {'blocked', 'failed', 'error'} or result.get('failure_type'):
@@ -114,6 +116,33 @@ from runtime.evaluation_maintenance import EvaluationWrite
 ResearchRequest = Annotated[ResearchWrite | RequirementWrite | AttemptWrite | CoverageWrite |
     ExplorationWrite | ExplorationDisposition | PurposeWrite | ClaimWrite | AlternativesWrite |
     WithdrawalWrite | ReportReviewWrite | LocalObservationWrite | InvestigationWrite | EvaluationWrite, Field(discriminator='action')]
+
+
+def _citation_scope(task_id, assessments, assets):
+    """Count overlaps in reviewed ranges, never estimate independent witnesses."""
+    from kr_core.evidence_assets import EvidenceAssets
+    from runtime.knowledge import _origin
+    refs = [ref for a in assessments for key in ('evidence_refs','counterevidence_refs')
+            for ref in a.get(key, [])]
+    if not refs:
+        return {'cited_ranges':0,'independent_sources':None}
+    versions = sorted({ref['version_id'] for ref in refs})
+    repository = assets or EvidenceAssets(read_only=True)
+    origins = []
+    with repository.connection() as db:
+        for offset in range(0,len(versions),250):
+            batch = versions[offset:offset+250]
+            placeholders = ','.join('?' for _ in batch)
+            sql = (f'SELECT a.* FROM assets a JOIN sources s USING(source_id) WHERE s.withdrawn=0 '
+                   f'AND a.version_id IN ({placeholders}) AND EXISTS(SELECT 1 FROM asset_scopes sc '
+                   'WHERE sc.version_id=a.version_id AND sc.task_id=?)')
+            origins.extend(_origin(repository._ref(dict(row))) for row in db.execute(sql, [*batch, task_id]))
+    return dict(cited_ranges=len({(r['version_id'],r['start'],r['end']) for r in refs}),
+                scoped_versions=len(origins), outside_current_scope=len(versions)-len(origins),
+                distinct_work_urls=len({o['work_key'] for o in origins}),
+                repeated_text_versions=len(origins)-len({o['content_sha256'] for o in origins}),
+                derivative_versions=sum(o['derived'] for o in origins), independent_sources=None,
+                basis='reviewed_citations_only_check_reposts_and_shared_origins')
 
 
 class ResearchIndex:
@@ -376,6 +405,8 @@ class ResearchIndex:
                         result["suggestions_omitted"]=True
                         break
                 return result
+            if view == 'notebook':
+                return self.feedback(conn,task_id,after_seq,high,base,assets,notebook=(query,limit,max_chars))
             if view == "feedback":
                 result = self.feedback(conn, task_id, after_seq, high, base, assets)
                 from runtime.research_contracts import feedback
@@ -495,7 +526,7 @@ class ResearchIndex:
                 return {"record_id": value.get("record_id"), "question_id": value.get("question_id"), "availability": "unavailable", "assessment": "excluded_from_support"}
         return value
 
-    def feedback(self, conn, task_id, after, high, base, assets):
+    def feedback(self, conn, task_id, after, high, base, assets, notebook=None):
         rows = conn.execute("SELECT c.* FROM changes c WHERE task_id=? AND seq<=? AND NOT EXISTS(SELECT 1 FROM changes n WHERE n.task_id=c.task_id AND n.kind=c.kind AND n.object_id=c.object_id AND n.seq>c.seq AND n.seq<=?)", (task_id, high, high)).fetchall()
         groups = {}
         for row in rows:
@@ -527,6 +558,34 @@ class ResearchIndex:
                                    **{'missing_'+k:v for k,v in scalar_gaps.items()},
                                    'basis':'agent_declared_scope_only', 'time_scope':q.get('time_scope',''),
                                    'content_scope':q.get('content_scope','')})
+        if notebook:
+            query,limit,max_chars=notebook
+            by_id={q['record_id']:q for q in questions}
+            for row in sorted((r for r in rows if r['kind']=='question' and r['seq']>after),key=lambda r:r['seq']):
+                key=json.loads(row['value'])['record_id']
+                if query and query!=key:continue
+                q=by_id[key]
+                def relevant(values):return [x for x in values if x.get('question_id')==key]
+                evidence=relevant(assessments)
+                groups_for_question=dict(support=relevant(support),opposing=[x for x in [*evidence,*relevant(links)]
+                    if x.get('relation')=='contradicts' or x.get('counterevidence_refs')],
+                    recheck=relevant(review_required),decisions=relevant(groups.get('decision',[])),
+                    investigations=relevant(groups.get('investigation',[])))
+                card=dict(question_id=key,revision=q.get('revision',1),question=str(q.get('question') or q.get('text',''))[:280],
+                    closed=q.get('closed',False),scope_gaps=relevant(scope_gaps),
+                    citation_scope=_citation_scope(task_id,evidence,assets),
+                    records={k:dict(total=len(v),ids=[x['record_id'] for x in v[:3]]) for k,v in groups_for_question.items()},
+                    next_read='recheck_versions' if relevant(review_required) else 'collect_missing_scope' if relevant(scope_gaps)
+                        else 'review_support_and_counterevidence',basis='agent_declared_not_truth_verdict')
+                if len(base['items'])>=limit:
+                    base['truncated']=True;break
+                base['items'].append(card)
+                if len(encoded(base))+24>max_chars:
+                    base['items'].pop()
+                    if not base['items']:raise ValueError('budget_too_small_increase_max_chars')
+                    base['truncated']=True;break
+                base['next_after_seq']=row['seq']
+            return base
         queries = groups.get("query", [])
         parents = {x.get('parent_family_id') for x in queries if x.get('parent_family_id')}
         queries = [x for x in queries if not (x.get('status') == 'planned' and x.get('family_id') in parents)]
@@ -536,12 +595,13 @@ class ResearchIndex:
         new_materials = conn.execute("SELECT COUNT(*) FROM (SELECT object_id,MIN(seq) first_seq FROM changes WHERE task_id=? AND kind='candidate' AND seq<=? GROUP BY object_id HAVING first_seq>?)",(task_id,high,after)).fetchone()[0]
         stages = groups.get("stage",[])
         progress = {name:sum(x.get("stage")==name for x in stages) for name in ("discovered_candidate","selected","detail_extracted","identity_checked","cross_checked","counterevidence","deferred","degraded_or_blocked")}
+        ever_extracted = conn.execute("SELECT COUNT(DISTINCT object_id) FROM changes WHERE task_id=? AND kind='stage' AND seq<=? AND json_extract(value,'$.stage')='detail_extracted'",(task_id,high)).fetchone()[0]
         from runtime.research_queries import inquiry_followups
         candidates=groups.get('candidate',[])
         return {**base, 'followup_suggestions':inquiry_followups(questions,queries,scope_gaps,candidates),
                 'reading_scope':{'candidates':len(candidates),'with_snippet':sum(bool(c.get('snippet')) for c in candidates),
                     'truncated':sum(bool(c.get('truncated')) for c in candidates),
-                    'body_extracted':progress['detail_extracted'], 'scope':'observed_only_not_support'},
+                    'body_extracted':ever_extracted, 'current_detail_stage':progress['detail_extracted'], 'scope':'observed_only_not_support'},
                 "next_after_seq": high, "counts": counts, "change_counts": dict(delta),
                 "new_materials":new_materials,"material_progress":progress,
                 "scope_registration": "recorded" if questions else "missing",
@@ -560,7 +620,8 @@ class ResearchIndex:
                 "unplanned_receipts": [x['receipt_id'] for x in groups.get('receipt', [])
                     if x.get('tool') != 'kr_research' and not (x.get('research_action') or {}).get('action_id') and not (x.get('research_action') or {}).get('exploration_id') and not any(a.get('receipt_id') == x['receipt_id'] for a in groups.get('action', []))
                     and not any(q.get('receipt_id') == x['receipt_id'] for q in queries)],
-                "unresolved_counterevidence": [l["record_id"] for l in [*links, *assessments] if l.get("relation") == "contradicts" or l.get('counterevidence_refs')],
+                "unresolved_counterevidence": [l["record_id"] for l in [*links, *assessments] if l.get("relation") == "contradicts" or (l.get('counterevidence_refs') and not (
+                    l.get('counterevidence_effect') in ('limits','no_change') and str(l.get('counterevidence_reason') or '').strip()))],
                 "query_outcomes": {s: sum(q.get("status") == s for q in queries) for s in ("planned", "running", "ok", "partial", "waiting_for_user", "failed", "skipped", "shared")},
                 "zero_result_queries": sum(q.get("status") == "ok" and q.get("returned_count") == 0 for q in queries),
                 "origin_relations": relation_counts, "origin_independence": "not_inferred_from_domain_or_receipt_count",

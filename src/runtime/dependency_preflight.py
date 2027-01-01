@@ -54,6 +54,13 @@ def _version(package: str) -> str:
         return ""
 
 
+def media_downloader_ready() -> bool:
+    # The acquisition path imports YoutubeDL, it cannot use a standalone CLI.
+    import re
+    version = re.match(r'^(\d+)\.(\d+)', _version('yt-dlp'))
+    return bool(importlib.util.find_spec('yt_dlp') and version and tuple(map(int,version.groups())) >= (2025,1))
+
+
 def _env_path(name: str) -> str:
     return str(os.environ.get(name) or "").strip()
 
@@ -153,7 +160,7 @@ def external_dependency_preflight_summary() -> Dict[str, object]:
             "version": _run_version(ffmpeg, ["-version"]),
         },
         "yt_dlp": {
-            "available": bool(yt_dlp_import or yt_dlp_cli),
+            "available": media_downloader_ready(),
             "cli_path": yt_dlp_cli,
             "import_available": yt_dlp_import,
             "version": _version("yt-dlp"),

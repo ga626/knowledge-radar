@@ -9,16 +9,15 @@ description: 求职薪资、创作者收入、视频说法或社区体验缺一�
 
 宿主搜索首次无可用载荷便停止该入口；若暴露 `search_service`，可改用它，不把空载荷当零结果。选中需要留存的网页用 `extract_web_page` 固定正文；宿主摘录仍按摘录保存，不自动变成全文。遵守宿主更高优先级工具要求。
 
-## 什么时候用哪种能力
+## 从问题到结论
 
-| 需要 | 能力入口 |
-| --- | --- |
-| 公开网页发现与阅读 | 直接用 Codex 官方搜索；需要固定正文、复杂页面或文件时用 `extract_web_page` |
-| 学术发现与可获得的全文 | `search_academic`、`get_content_detail` 的学术详情；收费、机构权限和摘要不冒充全文 |
-| 登录平台、职位详情、社区原文和评论 | `search_recruitment`、`search_zhihu`、`search_xiaohongshu` 等发现工具及 `get_content_detail`；先挑值得深入的对象，列表不等于详情 |
-| 视频字幕、无字幕音频转写、图片/画面文字 | `get_content_detail` 的媒体选项；本地文件用 `process_local_evidence`。按主张选择内容，不默认把简介当视频正文 |
-| 固定材料、完整展开与跨任务复用 | `read_knowledge` 按固定 `version_id` 和 `next_start` 续读；`manage_research_artifacts(action=attach_evidence)` 显式复用，不重新抓取 |
-| 持久研究任务与成果归档 | `kr_research` 可建立任务；`manage_research_artifacts` 绑定目标、提交总结和查看投递状态 |
+普通提问按需用 queries 提供实体、别名和反向词，prior_research 仅为项目内候选；核 skipped_count 和 truncated，缺项单查。单个问句未命中时可能按题中名称补查；requires_identity_check 须先辨同名，指代不明先从上下文找主体，仍不明再问。明确项目后按实体、同义词、反向条件分开用 `read_knowledge(search)`；命中不是通读。短关键文直接 fetch，长文用 inspect 看标题、例外、全部字面命中和 compare_to 前后范围，按 version_id、next_start 连续读定义、附注和反证。区分原件可用、实际返回、语义支持和样本覆盖。按问题用 research/notebook、feedback 看缺口；旧结论失效时标明变化依据。有限总体按[名单规则](references/customer-evidence.md)逐 ID 核对分母和上下界，开放归纳保留少数反例。
+
+个人经历等需要本人笔记且获准时，另查可用的 MensLink 只读入口。依赖线索先查笔记，其余与 KR 可并行；未授权、离线、未索引与未命中分开。禁止绕过权限扫描 Vault。仅在两端校验一致后按来源、版本和区间去重；归档、索引与助手可读分别核。私人结果未获复制授权不送其他角色、不写入报告。KR 独立读取当前固定版本，不等索引。项目配置默认只接新任务；历史先 preview 再按 include_receipts 指定，单本地可不填 Vault 两项。
+
+`search_public_catalog` 的 [分站操作](references/customer-evidence.md) 按需查。目录提示不等于已执行，window.next 区分页内剩余、远端续页与终点未知；未展开回复、站内筛选未确认、仅见推荐窗口不报全量。
+
+按题选 `search_academic`、`search_recruitment`、`search_xiaohongshu` 等。用 `get_content_detail` 读正文、媒体和评论；本地文件用 `process_local_evidence`。跨任务显式复用用 `manage_research_artifacts(action=attach_evidence)`。
 
 工具字段以 `get_capabilities(tool_name=...)` 为准。首次用原生 `health_check(mode="summary")` 和 `get_capabilities(summary=true)` 确认。缺卡或 `Transport closed` 先读[维护与恢复](references/maintenance.md)，区分宿主和后端；命令行可用不等于原生恢复。
 
@@ -41,9 +40,9 @@ description: 求职薪资、创作者收入、视频说法或社区体验缺一�
 
 需要持久成果时，建立研究任务并把 `research_task_id` 传给相关 KR 调用；`research_context` 可关联已有动作，未登记关系保持未知。要保存官方搜索结果或页面文字，再读[官方来源交回](references/official-evidence.md)；宿主引用与 KR 原生取证必须区分，摘要/截断文字不冒充全文。
 
-归档前读[项目绑定与授权](references/official-evidence.md)。用宿主稳定 `project_id` 查 `list_targets`（仅在已声明时），不用目录、显示名或线程号代替。缺授权时保留本地成果和原回执，不重交；有授权才用 `configure_research_archive`。单项仅本机：首次登记 `archive_local_only=true`，外部交接 `local_only=true`。
+归档前读[项目绑定与授权](references/official-evidence.md)。用明确 project_id，缺目标保留本地；首次仅本机选 archive_local_only=true。KR 任务用 finalize_research_task 交回真实 summary_text 或获准的 report_path，报告、转译全文、未引用材料、反证分别核回执。
 
-KR 原生调研完成时，用 `finalize_research_task` 提交已授权目录内最终 Markdown 的确切 `report_path`，或用 `summary_text` 交回作者的实际结论。有作者总结时，在 `delivery.result_state` 明确 completed、partial、cancelled 或 no_result；参与工具填 tools，获准来源填 sources。无总结仅记录研究进展。审查意见可放 findings（区分原话、出处、主研决定和理由）；自报不等于独立验证。手工绑定、`submit_report` 和固定来源仍然可用。分别读取报告与来源回执；有效取得的转译材料（含未引用与反证）一并保留。
+媒体简介、评论、画面、字幕、OCR 和原声分开核。按[媒体定位](references/media.md)交回。
 
 官方搜索或插件主导且没有 KR 任务时，读[外部成果交接](references/official-evidence.md)，用 `manage_research_artifacts(action=receive_research)` 按原时间和稳定编号交回；混合来源只交一份，已有 KR 任务走 `finalize_research_task`。超量来源先分批。`durably_received` 只说明本机收妥；用 `research_intake_status` 核对报告和来源。缺目标或冲突须告知，不覆盖人改、不重建已删内容。
 

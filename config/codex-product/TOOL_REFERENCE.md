@@ -3,7 +3,7 @@
 来源：入口中立的类型化应用合同。禁止手改；MCP可能包result，表中是解包后的业务合同。
 错误信封独立列出；CLI按需暴露同源能力。
 
-合同指纹：`da54a06efeedf56cdfee974936269be615bda4ae2d35320362ab40014c2dc6ba`
+合同指纹：`acd9f10770694eba070d03657874269ded0a0551fc6740a1d981a4eacf67099e`
 
 ## advance_research_candidate
 
@@ -1497,6 +1497,64 @@
   },
   "input": {
     "$defs": {
+      "CommentExcerpt": {
+        "additionalProperties": false,
+        "properties": {
+          "by_creator": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "By Creator"
+          },
+          "comment_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,100}$",
+            "title": "Comment Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "comment",
+            "title": "Kind",
+            "type": "string"
+          },
+          "parent_comment_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_-]{1,100}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parent Comment Id"
+          },
+          "pinned": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pinned"
+          }
+        },
+        "required": [
+          "kind",
+          "comment_id"
+        ],
+        "title": "CommentExcerpt",
+        "type": "object"
+      },
       "DeliveryOptions": {
         "additionalProperties": false,
         "properties": {
@@ -1546,7 +1604,14 @@
           },
           "sources": {
             "items": {
-              "$ref": "#/$defs/IntakeSource"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/IntakeSource"
+                },
+                {
+                  "$ref": "#/$defs/MediaExcerpt"
+                }
+              ]
             },
             "title": "Sources",
             "type": "array"
@@ -1622,6 +1687,41 @@
         "title": "EcologyOutcome",
         "type": "object"
       },
+      "ImageExcerpt": {
+        "additionalProperties": false,
+        "properties": {
+          "image_count": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Image Count"
+          },
+          "image_index": {
+            "description": "原图顺序，从 0 开始。",
+            "minimum": 0,
+            "title": "Image Index",
+            "type": "integer"
+          },
+          "kind": {
+            "const": "image",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "image_index"
+        ],
+        "title": "ImageExcerpt",
+        "type": "object"
+      },
       "IntakeSource": {
         "additionalProperties": false,
         "description": "One exportable source as observed by the producer; intake never refetches it.",
@@ -1666,6 +1766,65 @@
           "coverage"
         ],
         "title": "IntakeSource",
+        "type": "object"
+      },
+      "MediaExcerpt": {
+        "additionalProperties": false,
+        "description": "One observed fragment, not a claim that the entire work was read.",
+        "properties": {
+          "coverage": {
+            "const": "excerpt",
+            "title": "Coverage",
+            "type": "string"
+          },
+          "media": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TimedExcerpt"
+              },
+              {
+                "$ref": "#/$defs/ImageExcerpt"
+              },
+              {
+                "$ref": "#/$defs/CommentExcerpt"
+              }
+            ],
+            "title": "Media"
+          },
+          "reference": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reference",
+            "type": "string"
+          },
+          "text": {
+            "default": "",
+            "maxLength": 2097152,
+            "title": "Text",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "description": "作品原页，不传临时播放地址。",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "reference",
+          "url",
+          "coverage",
+          "media"
+        ],
+        "title": "MediaExcerpt",
         "type": "object"
       },
       "ResearchClaim": {
@@ -1784,6 +1943,37 @@
           "observation"
         ],
         "title": "ResearchFinding",
+        "type": "object"
+      },
+      "TimedExcerpt": {
+        "additionalProperties": false,
+        "properties": {
+          "end_s": {
+            "minimum": 0,
+            "title": "End S",
+            "type": "number"
+          },
+          "kind": {
+            "enum": [
+              "speech",
+              "subtitle",
+              "frame"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "start_s": {
+            "minimum": 0,
+            "title": "Start S",
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind",
+          "start_s",
+          "end_s"
+        ],
+        "title": "TimedExcerpt",
         "type": "object"
       }
     },
@@ -5521,6 +5711,64 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
         "title": "BindContext",
         "type": "object"
       },
+      "CommentExcerpt": {
+        "additionalProperties": false,
+        "properties": {
+          "by_creator": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "By Creator"
+          },
+          "comment_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,100}$",
+            "title": "Comment Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "comment",
+            "title": "Kind",
+            "type": "string"
+          },
+          "parent_comment_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_-]{1,100}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parent Comment Id"
+          },
+          "pinned": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pinned"
+          }
+        },
+        "required": [
+          "kind",
+          "comment_id"
+        ],
+        "title": "CommentExcerpt",
+        "type": "object"
+      },
       "ConfigureArchive": {
         "additionalProperties": false,
         "properties": {
@@ -5534,10 +5782,24 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
             "title": "Enable Inbox",
             "type": "boolean"
           },
+          "include_receipts": {
+            "description": "仅补投预览中明确选定、未绑定的旧回执。默认只对新任务生效。",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Include Receipts",
+            "type": "array"
+          },
           "local_grant_id": {
             "pattern": "^[a-f0-9]{32}$",
             "title": "Local Grant Id",
             "type": "string"
+          },
+          "preview": {
+            "default": false,
+            "title": "Preview",
+            "type": "boolean"
           },
           "project_id": {
             "maxLength": 200,
@@ -5552,13 +5814,14 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
             "type": "string"
           },
           "vault_grant_id": {
-            "pattern": "^[a-f0-9]{32}$",
+            "default": "",
+            "pattern": "^([a-f0-9]{32})?$",
             "title": "Vault Grant Id",
             "type": "string"
           },
           "vault_project_dir": {
+            "default": "",
             "maxLength": 120,
-            "minLength": 1,
             "title": "Vault Project Dir",
             "type": "string"
           }
@@ -5567,9 +5830,7 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
           "action",
           "project_id",
           "project_name",
-          "local_grant_id",
-          "vault_grant_id",
-          "vault_project_dir"
+          "local_grant_id"
         ],
         "title": "ConfigureArchive",
         "type": "object"
@@ -5680,6 +5941,41 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
           "sha256"
         ],
         "title": "ExistingNote",
+        "type": "object"
+      },
+      "ImageExcerpt": {
+        "additionalProperties": false,
+        "properties": {
+          "image_count": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Image Count"
+          },
+          "image_index": {
+            "description": "原图顺序，从 0 开始。",
+            "minimum": 0,
+            "title": "Image Index",
+            "type": "integer"
+          },
+          "kind": {
+            "const": "image",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "image_index"
+        ],
+        "title": "ImageExcerpt",
         "type": "object"
       },
       "ImportHistoricalEvidence": {
@@ -5830,6 +6126,65 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
           "action"
         ],
         "title": "ListTargets",
+        "type": "object"
+      },
+      "MediaExcerpt": {
+        "additionalProperties": false,
+        "description": "One observed fragment, not a claim that the entire work was read.",
+        "properties": {
+          "coverage": {
+            "const": "excerpt",
+            "title": "Coverage",
+            "type": "string"
+          },
+          "media": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TimedExcerpt"
+              },
+              {
+                "$ref": "#/$defs/ImageExcerpt"
+              },
+              {
+                "$ref": "#/$defs/CommentExcerpt"
+              }
+            ],
+            "title": "Media"
+          },
+          "reference": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reference",
+            "type": "string"
+          },
+          "text": {
+            "default": "",
+            "maxLength": 2097152,
+            "title": "Text",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "description": "作品原页，不传临时播放地址。",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "reference",
+          "url",
+          "coverage",
+          "media"
+        ],
+        "title": "MediaExcerpt",
         "type": "object"
       },
       "OrphanReportScan": {
@@ -6105,7 +6460,14 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
           "sources": {
             "description": "Producer-observed sources, including uncited material. Link-only entries carry no document text.",
             "items": {
-              "$ref": "#/$defs/IntakeSource"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/IntakeSource"
+                },
+                {
+                  "$ref": "#/$defs/MediaExcerpt"
+                }
+              ]
             },
             "title": "Sources",
             "type": "array"
@@ -6371,7 +6733,14 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
           },
           "sources": {
             "items": {
-              "$ref": "#/$defs/IntakeSource"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/IntakeSource"
+                },
+                {
+                  "$ref": "#/$defs/MediaExcerpt"
+                }
+              ]
             },
             "maxItems": 100,
             "minItems": 1,
@@ -6500,6 +6869,37 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
           "title"
         ],
         "title": "SubmitReport",
+        "type": "object"
+      },
+      "TimedExcerpt": {
+        "additionalProperties": false,
+        "properties": {
+          "end_s": {
+            "minimum": 0,
+            "title": "End S",
+            "type": "number"
+          },
+          "kind": {
+            "enum": [
+              "speech",
+              "subtitle",
+              "frame"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "start_s": {
+            "minimum": 0,
+            "title": "Start S",
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind",
+          "start_s",
+          "end_s"
+        ],
+        "title": "TimedExcerpt",
         "type": "object"
       }
     },
@@ -7409,7 +7809,7 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
 
 ## read_knowledge
 
-检索本机固定证据和报告；按命中版本/位置渐进读取，不扫描私人目录。action=evaluation读取评测观察、候选、维护谱系、等待Agent队列和题卡样本片段；只读，不启动评测。
+检索本机固定证据和报告；search返回候选与省略次数；inspect按版本分页列出标题、例外或字面命中，compare_to对照同源修订；fetch按字符连续读；cohort 核对明确给出的冻结 ID、去重、分类和未知项上下界，不推断总体。指定项目或任务可校验范围，不扫描私人目录。action=evaluation读取评测观察、候选、维护谱系、等待Agent队列和题卡样本片段；只读，不启动评测。
 
 ```json
 {
@@ -7553,6 +7953,73 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
   },
   "input": {
     "$defs": {
+      "Cohort": {
+        "additionalProperties": false,
+        "description": "Reconcile a bounded, explicitly frozen roster. Do not infer semantics from search rank.",
+        "properties": {
+          "action": {
+            "const": "cohort",
+            "title": "Action",
+            "type": "string"
+          },
+          "duplicates": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "重复 ID 到保留 ID 的对应；不能成链或循环。",
+            "title": "Duplicates",
+            "type": "object"
+          },
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20000,
+            "minItems": 1,
+            "title": "Ids",
+            "type": "array"
+          },
+          "labels": {
+            "additionalProperties": {
+              "enum": [
+                "yes",
+                "no",
+                "unreadable",
+                "unreviewed",
+                "ambiguous"
+              ],
+              "type": "string"
+            },
+            "title": "Labels",
+            "type": "object"
+          },
+          "limit": {
+            "default": 50,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "roster_sha256": {
+            "default": "",
+            "pattern": "^([a-f0-9]{64})?$",
+            "title": "Roster Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "ids"
+        ],
+        "title": "Cohort",
+        "type": "object"
+      },
       "EvaluationRead": {
         "additionalProperties": false,
         "properties": {
@@ -7682,11 +8149,21 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
             "title": "Max Chars",
             "type": "integer"
           },
+          "project_id": {
+            "default": "",
+            "title": "Project Id",
+            "type": "string"
+          },
           "start": {
             "default": 0,
             "minimum": 0,
             "title": "Start",
             "type": "integer"
+          },
+          "task_id": {
+            "default": "",
+            "title": "Task Id",
+            "type": "string"
           },
           "version_id": {
             "pattern": "^[a-f0-9]{64}$",
@@ -7695,10 +8172,74 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
           }
         },
         "required": [
-          "action",
-          "version_id"
+          "version_id",
+          "action"
         ],
         "title": "Fetch",
+        "type": "object"
+      },
+      "Inspect": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "inspect",
+            "title": "Action",
+            "type": "string"
+          },
+          "compare_to": {
+            "default": "",
+            "pattern": "^([a-f0-9]{64})?$",
+            "title": "Compare To",
+            "type": "string"
+          },
+          "context": {
+            "default": 80,
+            "maximum": 160,
+            "minimum": 0,
+            "title": "Context",
+            "type": "integer"
+          },
+          "limit": {
+            "default": 20,
+            "maximum": 50,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "project_id": {
+            "default": "",
+            "title": "Project Id",
+            "type": "string"
+          },
+          "query": {
+            "default": "",
+            "description": "逐字查找，可连续翻页；空值返回标题和可能的例外条款。",
+            "maxLength": 500,
+            "title": "Query",
+            "type": "string"
+          },
+          "task_id": {
+            "default": "",
+            "title": "Task Id",
+            "type": "string"
+          },
+          "version_id": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Version Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version_id",
+          "action"
+        ],
+        "title": "Inspect",
         "type": "object"
       },
       "ResearchRead": {
@@ -7760,6 +8301,7 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
               "changes",
               "queries",
               "questions",
+              "notebook",
               "links",
               "relations",
               "feedback",
@@ -7896,8 +8438,10 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
       "request": {
         "discriminator": {
           "mapping": {
+            "cohort": "#/$defs/Cohort",
             "evaluation": "#/$defs/EvaluationRead",
             "fetch": "#/$defs/Fetch",
+            "inspect": "#/$defs/Inspect",
             "research": "#/$defs/ResearchRead",
             "search": "#/$defs/Search"
           },
@@ -7909,6 +8453,12 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
           },
           {
             "$ref": "#/$defs/Fetch"
+          },
+          {
+            "$ref": "#/$defs/Inspect"
+          },
+          {
+            "$ref": "#/$defs/Cohort"
           },
           {
             "$ref": "#/$defs/ResearchRead"
@@ -8057,6 +8607,11 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
             "title": "Passages",
             "type": "array"
           },
+          "reading": {
+            "additionalProperties": true,
+            "title": "Reading",
+            "type": "object"
+          },
           "start": {
             "title": "Start",
             "type": "integer"
@@ -8071,6 +8626,86 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
           "match_reason"
         ],
         "title": "Hit",
+        "type": "object"
+      },
+      "InspectResult": {
+        "additionalProperties": false,
+        "properties": {
+          "comparison": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Comparison"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "kind": {
+            "const": "inspect",
+            "default": "inspect",
+            "title": "Kind",
+            "type": "string"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          },
+          "scope": {
+            "default": "literal_or_structural_hints_not_complete_reading",
+            "title": "Scope",
+            "type": "string"
+          },
+          "status": {
+            "const": "ok",
+            "default": "ok",
+            "title": "Status",
+            "type": "string"
+          },
+          "total_chars": {
+            "title": "Total Chars",
+            "type": "integer"
+          },
+          "unit": {
+            "default": "unicode_code_point_half_open",
+            "title": "Unit",
+            "type": "string"
+          },
+          "version_id": {
+            "title": "Version Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version_id",
+          "total_chars",
+          "count",
+          "items",
+          "next_offset"
+        ],
+        "title": "InspectResult",
         "type": "object"
       },
       "ResearchResult": {
@@ -8188,6 +8823,9 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
       },
       {
         "$ref": "#/$defs/ResearchResult"
+      },
+      {
+        "$ref": "#/$defs/InspectResult"
       }
     ]
   }
@@ -9421,6 +10059,442 @@ gh与REST是同一只读API的传输。身份在请求前冻结，错误/空结�
 }
 ```
 
+## search_public_catalog
+
+公开目录检索与同对象跟进。search 用 query；latest/popular/browse 看列表；detail/author/replies 等用 object_id。续页原参数加 cursor=next_cursor。仅表示该窗口；正文按 version_id 用 read_knowledge 读。无登录、付费或站外兜底。
+
+```json
+{
+  "error": {
+    "$defs": {
+      "AgentError": {
+        "properties": {
+          "automatic_investigation": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Automatic Investigation"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "contract_tool": {
+            "default": "get_capabilities",
+            "title": "Contract Tool",
+            "type": "string"
+          },
+          "execution_state": {
+            "default": "unknown",
+            "title": "Execution State",
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/$defs/FieldIssue"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "layer": {
+            "default": "application",
+            "title": "Layer",
+            "type": "string"
+          },
+          "next_action": {
+            "default": "Inspect the task/result before repeating a command.",
+            "title": "Next Action",
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Request Id"
+          },
+          "retryable": {
+            "default": false,
+            "title": "Retryable",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "AgentError",
+        "type": "object"
+      },
+      "FieldIssue": {
+        "properties": {
+          "constraint": {
+            "title": "Constraint",
+            "type": "string"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "constraint",
+          "message"
+        ],
+        "title": "FieldIssue",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "error": {
+        "$ref": "#/$defs/AgentError"
+      },
+      "execution_owner": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Execution Owner"
+      },
+      "runtime": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Runtime"
+      },
+      "status": {
+        "default": "error",
+        "title": "Status",
+        "type": "string"
+      }
+    },
+    "required": [
+      "error"
+    ],
+    "title": "ErrorResponse",
+    "type": "object"
+  },
+  "input": {
+    "$defs": {
+      "PublicRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "latest",
+              "popular",
+              "jobs",
+              "browse",
+              "search",
+              "detail",
+              "answers",
+              "replies",
+              "history",
+              "author",
+              "topic",
+              "episodes",
+              "series",
+              "playlist",
+              "citations",
+              "references",
+              "compare",
+              "releases"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "cursor": {
+            "default": "",
+            "pattern": "^([0-9a-f]{32})?$",
+            "title": "Cursor",
+            "type": "string"
+          },
+          "limit": {
+            "default": 10,
+            "maximum": 50,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "object_id": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Object Id",
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "hn",
+              "stackoverflow",
+              "reddit",
+              "apple_podcasts",
+              "npm",
+              "github",
+              "sec",
+              "wayback",
+              "openalex",
+              "bilibili",
+              "v2ex",
+              "youtube",
+              "nowcoder",
+              "nowcoder_feed",
+              "nowcoder_jobs",
+              "linkedin",
+              "linkedin_posts",
+              "douyin",
+              "douyin_note",
+              "xiaoyuzhou"
+            ],
+            "title": "Platform",
+            "type": "string"
+          },
+          "query": {
+            "default": "",
+            "maxLength": 300,
+            "title": "Query",
+            "type": "string"
+          },
+          "region": {
+            "default": "",
+            "maxLength": 100,
+            "title": "Region",
+            "type": "string"
+          }
+        },
+        "required": [
+          "platform",
+          "action"
+        ],
+        "title": "PublicRequest",
+        "type": "object",
+        "x-kr-catalog": {
+          "basis": "declared_not_probed",
+          "limits": "anonymous_only_except_explicit_youtube_key; directory_is_not_body",
+          "read": "read_knowledge:fetch(version_id)",
+          "resume": "repeat_same_request_with_next_cursor",
+          "routes": {
+            "apple_podcasts": [
+              "search",
+              "popular",
+              "detail",
+              "episodes"
+            ],
+            "bilibili": [
+              "popular",
+              "author",
+              "series",
+              "replies"
+            ],
+            "douyin": [
+              "browse",
+              "search",
+              "detail",
+              "author",
+              "topic"
+            ],
+            "douyin_note": [
+              "browse",
+              "search",
+              "detail"
+            ],
+            "github": [
+              "releases",
+              "history",
+              "compare",
+              "replies"
+            ],
+            "hn": [
+              "search",
+              "latest",
+              "popular",
+              "jobs",
+              "author",
+              "detail",
+              "replies"
+            ],
+            "linkedin": [
+              "browse",
+              "search",
+              "detail"
+            ],
+            "linkedin_posts": [
+              "search",
+              "detail"
+            ],
+            "nowcoder": [
+              "browse",
+              "search",
+              "detail",
+              "replies"
+            ],
+            "nowcoder_feed": [
+              "browse",
+              "search",
+              "detail",
+              "replies"
+            ],
+            "nowcoder_jobs": [
+              "browse",
+              "search",
+              "detail"
+            ],
+            "npm": [
+              "search",
+              "detail",
+              "history"
+            ],
+            "openalex": [
+              "detail",
+              "citations",
+              "references"
+            ],
+            "reddit": [
+              "search",
+              "latest",
+              "popular",
+              "author",
+              "detail",
+              "replies"
+            ],
+            "sec": [
+              "history",
+              "detail"
+            ],
+            "stackoverflow": [
+              "search",
+              "latest",
+              "detail",
+              "answers",
+              "replies",
+              "history"
+            ],
+            "v2ex": [
+              "author",
+              "replies"
+            ],
+            "wayback": [
+              "history"
+            ],
+            "xiaoyuzhou": [
+              "browse",
+              "search",
+              "detail",
+              "author"
+            ],
+            "youtube": [
+              "author",
+              "series",
+              "playlist"
+            ]
+          },
+          "tool": "search_public_catalog"
+        }
+      },
+      "ResearchContext": {
+        "additionalProperties": false,
+        "properties": {
+          "action_id": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Action Id",
+            "type": "string"
+          },
+          "exploration_id": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Exploration Id",
+            "type": "string"
+          },
+          "question_id": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Question Id",
+            "type": "string"
+          },
+          "requirement_id": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Requirement Id",
+            "type": "string"
+          }
+        },
+        "title": "ResearchContext",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "request": {
+        "$ref": "#/$defs/PublicRequest"
+      },
+      "request_id": {
+        "default": "",
+        "description": "可选的调用者动作ID。写动作重试必须沿用原ID；不同意图用新ID。查询旧回执用get_task_status(receipt_request_id=...)。",
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9_-]*$",
+        "title": "Request Id",
+        "type": "string"
+      },
+      "research_context": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ResearchContext"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "可选的研究意图关联：action_id与question_id/requirement_id，或预先登记的exploration_id；不填保持未关联。"
+      },
+      "research_task_id": {
+        "default": "",
+        "title": "Research Task Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "request"
+    ],
+    "title": "search_public_catalogArguments",
+    "type": "object"
+  },
+  "output": {
+    "additionalProperties": true,
+    "type": "object"
+  }
+}
+```
+
 ## search_recruitment
 
 搜索国内招聘平台职位。
@@ -9606,6 +10680,22 @@ gh与REST是同一只读API的传输。身份在请求前冻结，错误/空结�
     },
     "additionalProperties": false,
     "properties": {
+      "boss_filters": {
+        "anyOf": [
+          {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "仅 BOSS 站内：experience、degree、industry、salary，使用站内已确认的数字筛选值。回读网址仅说明参数保留，不证明每个岗位符合。",
+        "title": "Boss Filters"
+      },
       "city": {
         "default": "",
         "description": "城市中文名；不限城市时留空。",
@@ -9676,14 +10766,14 @@ gh与REST是同一只读API的传输。身份在请求前冻结，错误/空结�
       },
       "v2ex_offset": {
         "default": 0,
-        "description": "jobs 页内续取：与 page 一起传回。",
+        "description": "V2EX 页内续取：岗位用 continuation.offset，社区用 metadata.continuation.v2ex_offset。与页码一起传回。",
         "minimum": 0,
         "title": "V2Ex Offset",
         "type": "integer"
       },
       "v2ex_page": {
         "default": 1,
-        "description": "jobs 分页：用上次 continuation.page。",
+        "description": "V2EX 分页：沿用原节点与筛选；岗位用 continuation.page，社区用 metadata.continuation.v2ex_page。",
         "minimum": 1,
         "title": "V2Ex Page",
         "type": "integer"
@@ -10168,6 +11258,13 @@ gh与REST是同一只读API的传输。身份在请求前冻结，错误/空结�
     },
     "additionalProperties": false,
     "properties": {
+      "author_id": {
+        "default": "",
+        "description": "仅 author 使用已核实的作者 ID。",
+        "pattern": "^([a-f0-9]{24})?$",
+        "title": "Author Id",
+        "type": "string"
+      },
       "keyword": {
         "description": "小红书搜索关键词。返回笔记标题、URL、作者、摘要、图文/视频类型和平台元数据。",
         "title": "Keyword",
@@ -10179,6 +11276,18 @@ gh与REST是同一只读API的传输。身份在请求前冻结，错误/空结�
         "minimum": 1,
         "title": "Limit",
         "type": "integer"
+      },
+      "listing": {
+        "default": "search",
+        "description": "search 综合、latest 最新；feed 可见发现页、author 公开作者页的笔记列表，后两者 keyword 传空。",
+        "enum": [
+          "search",
+          "latest",
+          "feed",
+          "author"
+        ],
+        "title": "Listing",
+        "type": "string"
       },
       "request_id": {
         "default": "",

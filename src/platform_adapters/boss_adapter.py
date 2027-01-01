@@ -55,7 +55,7 @@ class BossAdapter(BorrowedSearchAdapter):
 
 def search_from_request(request):
     from collectors.platform.boss import search
-    return search(request.keyword, city=request.options.get("city", ""), limit=request.limit)
+    return search(request.keyword, city=request.options.get("city", ""), limit=request.limit, **({"filters":request.options["boss_filters"]} if request.options.get("boss_filters") else {}))
 
 
 def detail_strategy():

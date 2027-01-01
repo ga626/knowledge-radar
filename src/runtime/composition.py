@@ -393,7 +393,7 @@ def _xhs_route_receipt(result: Dict, *, run_id: str) -> Dict:
     metadata["xhs_route_receipt"] = {"schema": "knowledgeradar-xhs-search-route-receipt/v2",
         "run_id": run_id, "transport": "opencli", "ownership": "borrowed",
         "fallback_used": bool(metadata.get("fallback_used")),
-        "terminal_status": "failed" if result.get("error") else "ok"}
+        "terminal_status": "failed" if result.get("error") else (result.get("status") or "ok")}
     return result
 
 
@@ -1162,6 +1162,8 @@ def _research_first_wave(plan: Dict, limit: int, research_task_id: str = "") -> 
             results.append({'family_id': family['family_id'], 'source_ecology': family['source_ecology'], 'status':'skipped', 'reason':reason})
     for ecology in plan.get("selected_source_ecologies") or []:
         for family in families:
+            if family['source_ecology']=='*' and ecology not in plan.get('wildcard_targets',selected):
+                continue
             if family["source_ecology"] not in {"*", ecology}:
                 continue
             family = {**family, "source_ecology": ecology, 'parent_family_id':family['family_id'], "family_id": family["family_id"] + ":" + ecology}
@@ -1180,8 +1182,8 @@ def _research_first_wave(plan: Dict, limit: int, research_task_id: str = "") -> 
                 continue
             index.query(research_task_id,family)
             try:
-                task = service.submit("research_query", {"family":family,"limit":max(1,min(limit,8)),"research_task_id":research_task_id}, scope={"research_task_id":research_task_id})
-                entry = {"source_ecology":ecology,"status":task["status"],"family_id":family["family_id"],"task":compact_task_ref(task)}
+                task = service.submit("research_query", {"family":family,"limit":limit,"research_task_id":research_task_id}, scope={"research_task_id":research_task_id})
+                entry = {"source_ecology":ecology,"requested_limit":limit,"status":task["status"],"family_id":family["family_id"],"task":compact_task_ref(task)}
                 if ecology in PUBLIC_INDEX:
                     entry.update(scope='public_index_candidates_only', tool='kr_web_search')
                 results.append(entry)
@@ -1209,13 +1211,13 @@ def execute_research_query(payload):
     try:
         check_execution()
         if ecology == "academic_literature_ecology":
-            result = search_academic(query=query,limit=min(limit,5),provider="auto",research_task_id=tid)
+            result = search_academic(query=query,limit=limit,provider="auto",research_task_id=tid)
         elif ecology == "github_repository_ecology":
             result = search_github_repositories(query=query,limit=limit,research_task_id=tid)
         elif ecology == "youtube_video_ecology":
             result = search_youtube(keyword=query,limit=limit,research_task_id=tid)
         elif ecology == "wechat_public_article_ecology":
-            result = search_wechat_articles(query=query,limit=limit,research_task_id=tid)
+            result = search_wechat_articles(query=query,limit=limit,research_task_id=tid,source="web")
         elif ecology in PUBLIC_INDEX:
             route = discovery_route(ecology, query)
             result = kr_web_search(**route, candidates_only=True, limit=limit, provider='auto', research_task_id=tid,
@@ -1269,6 +1271,11 @@ def kr_research(
     hints = _split_hint_list(source_ecology_hints)
     from runtime.research_ledger import query_fingerprint
     log.info("kr_research: mode=%s budget=%s objective_fingerprint=%s", clean_mode, clean_budget, query_fingerprint(task))
+    from runtime.research_queries import query_families
+    families = query_families(task, queries)
+    wildcard_targets = _infer_research_ecologies(task, hints, evidence_needs)
+    hints = list(dict.fromkeys([*hints, *(row['source_ecology'] for row in families
+        if row['source_ecology'] != '*' and row.get('ecology_resolution') != 'unsupported')]))
     plan = _research_route_plan(
         task=task,
         mode=clean_mode,
@@ -1276,8 +1283,11 @@ def kr_research(
         source_ecology_hints=hints,
         evidence_needs=evidence_needs,
     )
-    from runtime.research_queries import query_families
-    plan["query_families"] = query_families(task, queries)
+    from runtime.source_follow import suggested_routes
+    plan['catalog_options'] = suggested_routes(task, evidence_needs, *hints,
+                                                *(f['query'] for f in families))
+    plan['wildcard_targets'] = wildcard_targets
+    plan['query_families'] = families
     ledger = open_research_task(
         objective=task, budget=clean_budget,
         considered=list(plan.get("considered_source_ecologies") or []), task_id=research_task_id,
@@ -1355,6 +1365,8 @@ def kr_research(
             "server_import": "Use only for local development/tests; user-facing research should prefer MCP tool calls.",
         },
     }
+    from runtime.knowledge import prior_candidates
+    result['prior_research'] = prior_candidates(ledger.get('project_id', ''), families)
     if clean_mode == "first_wave":
         result["first_wave"] = _research_first_wave(plan, limit=limit, research_task_id=ledger["research_task_id"])
         result["candidate_set"] = [
@@ -1378,7 +1390,7 @@ def kr_research(
         # The ledger/route receipt retains the full plan; avoid reprinting the
         # capability catalog in ordinary task creation responses.
         result['route_plan'] = {key: plan[key] for key in
-            ('schema', 'mode', 'budget', 'selected_source_ecologies', 'query_families') if key in plan}
+            ('schema', 'mode', 'budget', 'selected_source_ecologies', 'query_families','catalog_options') if key in plan}
         result['route_plan']['considered_source_ecologies'] = [
             {key: card[key] for key in ('source_ecology', 'status', 'relevance_signals') if key in card}
             for card in plan.get('considered_source_ecologies', [])]
@@ -1705,6 +1717,17 @@ def search_wechat_articles(
 # 工具 2.5: search_academic
 # ═══════════════════════════════════════════════════════════════════════
 
+from runtime.source_follow import PublicRequest
+
+
+@application_tool(group='search')
+@traced_tool('search_public_catalog', strategy='public_catalog')
+def search_public_catalog(request: PublicRequest, research_task_id: str = '') -> Dict:
+    """公开目录检索与同对象跟进。search 用 query；latest/popular/browse 看列表；detail/author/replies 等用 object_id。续页原参数加 cursor=next_cursor。仅表示该窗口；正文按 version_id 用 read_knowledge 读。无登录、付费或站外兜底。"""
+    from runtime.source_follow import follow
+    return follow(request,research_task_id)
+
+
 @application_tool()
 @traced_tool("search_academic", strategy="academic_api_metadata")
 def search_academic(
@@ -1866,6 +1889,8 @@ def search_xiaohongshu(
     limit: Annotated[int, Field(description="站内跨批目标数量；公开索引按来源窗口。", ge=1)] = 10,
     search_type: Annotated[Literal["all", "image", "video", "normal", "force_probe", "public_index"], Field(description="public_index 仅公开笔记链接，不打开浏览器。内容类型过滤。all/normal 为综合，image 为图文，video 为视频，force_probe 为低频诊断探测。")] = "all",
     research_task_id: Annotated[str, Field(description="可选的 kr_research 任务 ID；提供后返回 research_receipt。")]= "",
+    listing: Annotated[Literal['search','latest','feed','author'],Field(description='search 综合、latest 最新；feed 可见发现页、author 公开作者页的笔记列表，后两者 keyword 传空。')] = 'search',
+    author_id: Annotated[str,Field(pattern=r'^([a-f0-9]{24})?$',description='仅 author 使用已核实的作者 ID。')] = '',
 ) -> Dict:
     """小红书笔记搜索。
 
@@ -1873,6 +1898,10 @@ def search_xiaohongshu(
     这是站内搜索。只找公开候选时可用 kr_web_search 配合 include_domains=["xiaohongshu.com"]，无须浏览器。
     依赖可用登录态和平台页面状态；验证、冷却或反爬会导致降级、跳过或结果为空。
     """
+    if (listing=='author') != bool(author_id) or (listing in {'feed','author'} and keyword.strip()):
+        raise ValueError('invalid_listing_scope')
+    if listing!='search' and search_type not in {'all','normal'}:
+        raise ValueError('listing_requires_all_types')
     if search_type == 'public_index':
         return _platform_candidates(keyword, 'xiaohongshu.com', limit)
     probe_mode = search_type in {"force", "probe", "force_probe"}
@@ -1888,9 +1917,10 @@ def search_xiaohongshu(
         limit=limit,
         platform="小红书",
         search_type="all" if probe_mode else search_type,
-        options={"probe_mode": probe_mode, "research_task_id": research_task_id, "cache_buster": "force_probe" if probe_mode else ""},
+        options={"listing":listing,"author_id":author_id,"probe_mode": probe_mode, "research_task_id": research_task_id, "cache_buster": "force_probe" if probe_mode else ""},
     )
     cache_search_type = f"{search_type}|probe" if probe_mode else search_type
+    cache_search_type += f"|{listing}|{author_id}"
     cache_search_type += "|adapter=" + json.dumps(registry.runtime_identity("小红书"), sort_keys=True)
     result = _cached_search("小红书", keyword, limit, lambda: registry.get("小红书").search(request).to_mcp_dict(), search_type=cache_search_type)
     result = _attach_xiaohongshu_error_context(result)
@@ -1899,13 +1929,17 @@ def search_xiaohongshu(
         metadata.setdefault("budget", _xhs_budget_state())
         metadata["requested_limit"] = requested_limit
         metadata["effective_limit"] = limit
+        if (result.get('items') and not result.get('error') and result.get('status') in (None,'ok')
+                and metadata.get('requested_scope_complete') is False):
+            result['status']='partial'
         metadata["xhs_search_run_id"] = run_id
         result["metadata"] = metadata
     if isinstance(result, dict):
         result = _xhs_route_receipt(result, run_id=run_id)
     _record_search_evidence("小红书", keyword, result)
     return _persist_discovery_cooldown(result, tool='search_xiaohongshu', platform='小红书',
-        arguments={'keyword': keyword, 'limit': requested_limit, 'search_type': search_type, 'research_task_id': research_task_id})
+        arguments={'keyword': keyword, 'limit': requested_limit, 'search_type': search_type, 'research_task_id': research_task_id,
+                   'listing': listing, 'author_id': author_id})
 
 
 def _persist_discovery_cooldown(result, *, tool, platform, arguments):
@@ -2207,9 +2241,10 @@ def search_recruitment(
     limit: Annotated[int, Field(description="目标职位数量；只支持一页的来源会标明。", ge=1)] = 10,
     research_task_id: Annotated[str, Field(description="所属 kr_research 任务 ID；提供后记录本次招聘调用与结果回执。")]= "",
     public_only: Annotated[bool, Field(description='只查公开岗位或讨论线索，不启动站内登录。')] = False,
-    v2ex_page: Annotated[int, Field(ge=1, description='jobs 分页：用上次 continuation.page。')] = 1,
-    v2ex_offset: Annotated[int, Field(ge=0, description='jobs 页内续取：与 page 一起传回。')] = 0,
+    v2ex_page: Annotated[int, Field(ge=1, description='V2EX 分页：沿用原节点与筛选；岗位用 continuation.page，社区用 metadata.continuation.v2ex_page。')] = 1,
+    v2ex_offset: Annotated[int, Field(ge=0, description='V2EX 页内续取：岗位用 continuation.offset，社区用 metadata.continuation.v2ex_offset。与页码一起传回。')] = 0,
     v2ex_node: Annotated[str, Field(description='V2EX 默认 jobs；hot 热门，latest 最新，也可指定节点名。',pattern='^[a-zA-Z0-9_]{1,40}$')] = 'jobs',
+    boss_filters: Annotated[Dict[str,str] | None,Field(description='仅 BOSS 站内：experience、degree、industry、salary，使用站内已确认的数字筛选值。回读网址仅说明参数保留，不证明每个岗位符合。')] = None,
 ) -> Dict:
     """搜索国内招聘平台职位。
 
@@ -2219,17 +2254,18 @@ def search_recruitment(
     登录态、平台页面变化、反爬或公开入口下线可能导致降级、回退或结果为空。
     """
     # V2EX 社区来源单独处理。
-    if (v2ex_page != 1 or v2ex_offset) and (platform != 'v2ex' or v2ex_node != 'jobs' or public_only):
-        raise ValueError('pagination_requires_v2ex_jobs')
+    if (v2ex_page != 1 or v2ex_offset) and platform != 'v2ex':
+        raise ValueError('pagination_requires_v2ex')
     if platform != 'v2ex' and v2ex_node != 'jobs':
         raise ValueError('v2ex_node_requires_v2ex')
+    if boss_filters and (platform!='boss' or public_only):raise ValueError('boss_filters_require_site')
     if public_only and platform in {'boss','liepin','maimai'}:
         domain = {'boss':'zhipin.com','liepin':'liepin.com','maimai':'maimai.cn'}[platform]
         return _platform_candidates(' '.join(filter(None,[keyword,city])), domain, limit)
     if platform == 'v2ex' and (v2ex_node != 'jobs' or public_only):
         from collectors.platform.v2ex import community
         result = _with_recruitment_runtime_guards(platform, keyword, city,
-            lambda: community(v2ex_node, keyword, limit, city))
+            lambda: community(v2ex_node, keyword, limit, city, **({'number':v2ex_page,'offset':v2ex_offset} if v2ex_page!=1 or v2ex_offset else {})))
         _record_search_evidence('V2EX', f'{v2ex_node}:{keyword}', result)
         return result
     if platform == "v2ex":
@@ -2316,7 +2352,7 @@ def search_recruitment(
         keyword=keyword,
         limit=limit,
         platform=platform,
-        options={"city": city} if city else {},
+        options={**({"city": city} if city else {}),**({"boss_filters":boss_filters} if boss_filters else {})},
     )
     try:
         result = _with_recruitment_runtime_guards(platform, keyword, city, lambda: func(request))
@@ -2327,22 +2363,25 @@ def search_recruitment(
                 stop_reason='target_met' if observed>=limit else 'visible_window_only')
             if observed and observed < limit:
                 result['status'] = 'partial'
+        resume_args = dict(platform=platform, keyword=keyword, city=city, limit=limit,
+                           research_task_id=research_task_id)
+        if boss_filters:
+            resume_args['boss_filters'] = dict(boss_filters)
+            metadata = result.setdefault('metadata', {})
+            filters = metadata.setdefault('site_filters', {'requested': dict(boss_filters)})
+            if not filters.get('results_verified'):
+                metadata['requested_scope_complete'] = False
+                if not result.get('error') and result.get('items'):
+                    result['status'] = 'partial'
+                    metadata['stop_reason'] = 'site_filter_results_unverified'
         promoted = _promote_manual_interaction_result(
-            result,
-            platform=platform,
-            original_tool="search_recruitment",
-            original_args={"platform": platform, "keyword": keyword, "city": city, "limit": limit, "research_task_id": research_task_id},
-        )
-        final = _recruitment_open_web_fallback_after_route_failure(
-            platform=platform,
-            keyword=keyword,
-            city=city,
-            limit=limit,
-            direct_result=promoted,
-        )
+            result, platform=platform, original_tool="search_recruitment", original_args=resume_args)
+        # A public index cannot honor site-native filters. Keep the original
+        # pending/error result instead of substituting a broader population.
+        final = promoted if boss_filters else _recruitment_open_web_fallback_after_route_failure(
+            platform=platform, keyword=keyword, city=city, limit=limit, direct_result=promoted)
         return _persist_discovery_cooldown(final, tool='search_recruitment',
-            platform=_RECRUITMENT_DISPLAY_PLATFORM.get(platform, platform),
-            arguments={'platform': platform, 'keyword': keyword, 'city': city, 'limit': limit, 'research_task_id': research_task_id})
+            platform=_RECRUITMENT_DISPLAY_PLATFORM.get(platform, platform),arguments=resume_args)
     except Exception as e:
         log.error(f"招聘搜索异常 [{platform}]: {e}")
         return {"error": str(e), "platform": platform}
@@ -2366,6 +2405,9 @@ def get_capabilities(
     from runtime.agent_contracts import catalog
     if tool_name or summary:
         result = catalog(tool_name)
+        if tool_name=='search_public_catalog':
+            from runtime.source_follow import action_catalog
+            result['catalog_operations']=action_catalog()
         if not tool_name or tool_name in {'kr_research', 'get_content_detail'}:
             from runtime.capability_routing import compact_routes
             result['read_routes'] = compact_routes(registry)
@@ -2383,6 +2425,8 @@ def get_capabilities(
         provider_status=provider_status,
     )
     from runtime.platform_diagnostics import operation_routes
+    from runtime.source_follow import action_catalog
+    result['catalog_operations']=action_catalog()
     result["platform_routes"] = operation_routes()
     result["platform_routes_scope"] = "declared_routes_not_live_probes"
     result["mcp_observability"] = mcp_observability_snapshot(
@@ -3103,7 +3147,7 @@ def update_research(request: ResearchRequest) -> Dict:
 
 @application_tool( group="knowledge", read_only=True)
 def read_knowledge(request: ReadRequest) -> ReadResult:
-    """检索本机固定证据和报告；按命中版本/位置渐进读取，不扫描私人目录。action=evaluation读取评测观察、候选、维护谱系、等待Agent队列和题卡样本片段；只读，不启动评测。"""
+    """检索本机固定证据和报告；search返回候选与省略次数；inspect按版本分页列出标题、例外或字面命中，compare_to对照同源修订；fetch按字符连续读；cohort 核对明确给出的冻结 ID、去重、分类和未知项上下界，不推断总体。指定项目或任务可校验范围，不扫描私人目录。action=evaluation读取评测观察、候选、维护谱系、等待Agent队列和题卡样本片段；只读，不启动评测。"""
     from runtime.knowledge import read
     return read(request)
 

@@ -1119,7 +1119,7 @@ def test_media_component_plans_are_console_owned_and_separate_runtime_from_model
 
     downloader = installer.capability_plan(install_root, "media_downloader")
     model = installer.capability_plan(install_root, "transcription_model")
-    assert downloader['details']['command'][-1] == 'yt-dlp>=2024.8.6'
+    assert downloader['details']['command'][-1] == 'yt-dlp>=2025.1'
     assert model['details']['label'] == '本地语音转写（Qwen3-ASR 0.6B · sherpa INT8）'
     assert model['details']['command'][-2:] == ['qwen3-asr-0.6b', '--acknowledge-download']
     assert '隔离' in model['details']['boundary']

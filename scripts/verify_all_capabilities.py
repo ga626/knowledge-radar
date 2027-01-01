@@ -503,6 +503,8 @@ def _review_research_progress_smoke(server: Any) -> dict[str, Any]:
 
 
 def _server_tools(server: Any, *, safe: bool, wait_multimodal_s: float, include_multimodal: bool, include_xhs_fallback: bool) -> dict[str, Callable[[], Any]]:
+    from runtime.source_follow import PublicRequest
+
     calls: dict[str, Callable[[], Any]] = {
         "expand_keywords": lambda: server.expand_keywords("KnowledgeRadar MCP"),
         "plan_research": lambda: server.plan_research("KnowledgeRadar productization"),
@@ -519,6 +521,9 @@ def _server_tools(server: Any, *, safe: bool, wait_multimodal_s: float, include_
         "analyze_decision_logs": lambda: server.analyze_decision_logs(limit=5, compact=True),
         "get_task_status": lambda: server.get_task_status(task_id="summary", limit=5, compact=True),
         "kr_web_search": lambda: server.kr_web_search("KnowledgeRadar MCP", limit=1, provider="auto"),
+        "search_public_catalog": lambda: server.search_public_catalog(
+            request=PublicRequest(**_inputs_for("search_public_catalog")["request"])
+        ),
         "search_github_repositories": lambda: server.search_github_repositories("model context protocol", limit=1),
         "search_youtube": lambda: server.search_youtube("model context protocol", limit=1),
         "search_wechat_articles": lambda: server.search_wechat_articles("台湾青年 政治态度", limit=1),
@@ -588,6 +593,7 @@ def _inputs_for(tool: str) -> dict[str, Any]:
         "analyze_decision_logs": {"limit": 5, "compact": True},
         "get_task_status": {"task_id": "summary", "limit": 5, "compact": True},
         "kr_web_search": {"query": "KnowledgeRadar MCP", "limit": 1, "provider": "auto"},
+        "search_public_catalog": {"request": {"platform": "hn", "action": "latest", "limit": 1}},
         "search_github_repositories": {"query": "model context protocol", "limit": 1},
         "search_youtube": {"keyword": "model context protocol", "limit": 1},
         "search_wechat_articles": {"query": "台湾青年 政治态度", "limit": 1},

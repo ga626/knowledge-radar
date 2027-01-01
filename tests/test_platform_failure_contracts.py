@@ -251,3 +251,11 @@ def test_application_result_and_capability_catalog_expose_scoped_contracts():
     capabilities=composition.get_capabilities(summary=True, tool_name="search_xiaohongshu")
     assert capabilities["platform_routes"] == {"xiaohongshu":{"search":["opencli_visible_cards", "public_index_candidates"]}}
     assert capabilities["platform_routes_scope"] == "declared_routes_not_live_probes"
+
+
+def test_catalog_diagnostics_distinguish_unconfirmed_from_empty():
+    args={'request':{'platform':'reddit','action':'replies'}}
+    obs=operation_observation('search_public_catalog',args,dict(status='ok',items=[]))
+    assert obs['states']=={'replies':'unconfirmed'}
+    assert operation_observation('search_public_catalog',args,dict(status='partial'))['states']=={'replies':'partial'}
+    assert {'liepin','v2ex'}<=operation_routes('search_recruitment').keys()

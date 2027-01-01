@@ -1267,3 +1267,21 @@ def test_local_fingerprint_url_is_not_a_webpage():
            'source_url':'https://local-evidence.invalid/sha256/' + 'a'*64}
     assert source_label(row) == '本地资料'
     assert source_label(dict(row, source_url='https://example.org/article')) == '网页'
+
+
+def test_manifest_volume_and_fixed_utf8_ranges(archive):
+    engine,_,_,vault=archive
+    expected={}
+    for i in range(101):
+        text=f'松针样本{i}：仅正式员工，\r\n😀不含实习生'
+        ref=evidence(engine,text,'https://example.org/sample/'+str(i))
+        expected[ref['version_id']]=text.encode()
+    assert not engine.run('task-a')['error_code']
+    nav=next(vault.rglob('资料导航.md'))
+    entries=[json.loads(row) for row in nav.read_text('utf8').split('```kr-source-map-v1\n')[1].split('```')[0].splitlines()]
+    assert len(entries)==len(expected) and len({x['file'] for x in entries})==2
+    for x in entries:
+        assert (x['kind'],x['coverage'],x['derived'])==('content','complete',False)
+        piece=(nav.parent/x['file']).read_bytes()[x['export_start']:x['export_end']]
+        assert hashlib.sha256(piece).hexdigest()==x['part_sha256']
+        assert expected[x['version_id']][x['raw_start']:x['raw_end']]==piece

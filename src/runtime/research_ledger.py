@@ -224,6 +224,8 @@ def record_tool_receipt(
                 str(item["version_id"]) for item in result.get("evidence_assets", [])
                 if isinstance(item, dict) and re.fullmatch(r"[a-f0-9]{64}", str(item.get("version_id") or ""))
             ]
+            if tool=='search_public_catalog' and (result.get('content_coverage') or {}).get('mode')=='catalog_detail_text' and len(receipt['evidence_versions'])==1:
+                receipt['catalog_detail']=True
             rows = []
             for container in (result, result.get("detail_metadata") or {}, result.get("metadata") or {}):
                 if not isinstance(container, dict):
@@ -490,7 +492,7 @@ def link_tool_result(*, task_id, tool, result, receipt):
     from .research_workspace import _ecology_for_tool
     from generic_web.url_policy import canonical_url
     ecology = receipt.get('source_ecology') or _ecology_for_tool(tool)
-    if str(tool).startswith('search_') or tool == 'kr_web_search':
+    if (str(tool).startswith('search_') or tool == 'kr_web_search') and not receipt.get('catalog_detail'):
         items = result.get('acquired_items') or result.get('items') or result.get('results') or []
         if isinstance(items, list):
             rows = record_candidates(task_id=task_id, source_ecology=ecology or 'unclassified', tool=tool, items=items, receipt_id=receipt['receipt_id'])
@@ -655,7 +657,8 @@ def update_candidate_stage(
         if stage in {'detail_extracted', 'counterevidence', 'cross_checked', 'identity_checked'}:
             # 发现回执只能证明执行过搜索；不能冒充已取得正文或核实主张。
             valid = valid and all(row.get('evidence_versions') and row.get('status') in {'ok', 'partial'}
-                                  and not str(row.get('tool', '')).startswith(('search_', 'kr_web_search'))
+                                  and (not str(row.get('tool', '')).startswith(('search_', 'kr_web_search'))
+                                       or (row.get('tool')=='search_public_catalog' and row.get('catalog_detail')))
                                   for row in receipts)
             if valid:
                 from kr_core.evidence_assets import EvidenceAssets

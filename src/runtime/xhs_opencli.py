@@ -489,11 +489,14 @@ def _recover_or_fallback(response, operation, *, task_id="", **payload):
 
 def search(keyword, limit, search_type, *, options=None):
     options = options or {}
-    response = invoke("search", keyword=keyword, limit=limit, search_type=search_type)
+    listing=options.get('listing','search')
+    extra={'listing':listing,'author_id':options.get('author_id','')} if listing!='search' else {}
+    response = invoke("search", keyword=keyword, limit=limit, search_type=search_type,**extra)
     if response.get("ok") and not response.get("data"):
         response = _failure("empty_results")
-    response = _recover_or_fallback(response, "search", task_id=options.get("research_task_id", ""),
-        keyword=keyword, limit=min(20,limit), search_type=search_type)
+    if listing=='search':
+        response = _recover_or_fallback(response, "search", task_id=options.get("research_task_id", ""),
+            keyword=keyword, limit=min(20,limit), search_type=search_type)
     if not response.get("ok"):
         return {**response, "items": [], "total": 0}
     from generic_web.url_policy import canonical_url
@@ -515,7 +518,7 @@ def search(keyword, limit, search_type, *, options=None):
             if search_type in {'image', 'video'} and observed_type != search_type:
                 filter_mismatch = True
                 continue
-        items.append({"title": row.get("title",""), "author": row.get("author",""),
+        items.append({"title": row.get("title",""), "author": row.get("author",""),"author_id":row.get("author_id", ""),
             "url": canonical_url(public_url), "canonical_url": canonical_url(public_url),
             "fetch_url": fetch_url, "note_id": note[1], "likes": row.get("likes"),
             # 只有页面返回了明确类型才填写类型；不能把 requested filter
@@ -541,6 +544,22 @@ def search(keyword, limit, search_type, *, options=None):
                 "observed_note_types": sorted(observed_types),
                 "filter_verification": ("verified" if verified_count == len(items) and not filter_mismatch else
                                         "partial" if verified_count else "unverified") if typed_request else "not_requested"}
+    metadata['listing']=listing
+    if typed_request or listing=='latest':
+        signal=(metadata.get('search_navigation') or {}).get('filter') or {}
+        confirmed=(signal.get('panel_verified') is True and not signal.get('mixed')
+                   and signal.get('refresh') in ('ids_changed','loading_finished','already_selected')
+                   and (metadata.get('card_recovery') or {}).get('reason')!='filter_not_confirmed')
+        if typed_request:
+            metadata['site_filter_confirmed']=confirmed
+            if not confirmed or filter_mismatch:
+                metadata.update(complete=False, requested_scope_complete=False,
+                                filter_verification='partial' if verified_count else 'unverified',
+                                stop_reason='site_filter_unconfirmed' if not confirmed else 'filter_mismatch_observed')
+        else:
+            metadata['sort_confirmed']=confirmed
+            if not confirmed:
+                metadata.update(complete=False,requested_scope_complete=False,stop_reason='sort_unconfirmed')
     if metadata.get('card_recovery'):
         metadata['coverage'] = 'visible_cards_only'
         metadata['complete'] = False
@@ -770,13 +789,13 @@ def _normalize_comments(data, scope):
             row['relationship_confidence'] = 'native_parent' if row['parent_comment_id'] else 'dom_root_only' if root else 'unknown'
         normalized.append(row)
     data['comments'] = normalized
-    observed_zero = data.get('comments_coverage') == 'observed_zero_comments'
+    observed_zero = not observed and data.get('comments_coverage') == 'observed_zero_comments' and str(data.get('comment_count', '0')).strip()=='0'
     root_count = sum(not row.get('is_reply') for row in normalized)
     total = data.get('comment_count')
     total = int(total) if str(total).isdigit() else None
     budget_hit = len(raw) > scope['comment_budget'] or data.get('comments_budget_truncated', False)
     observation = data.get('comments_observation') or {}
-    full_observed = (total is not None and len(raw) == total and observation.get('skipped_empty') == 0
+    full_observed = (total is not None and total > 0 and len(seen) == len(raw) == total and observation.get('skipped_empty') == 0
         and observation.get('expanders_remaining') == 0 and not budget_hit)
     # 根评论够数不代表回复窗口满足；仍有展开按钮时不可报完整。
     reply_limit = scope.get('comment_reply_limit', 10)
@@ -805,6 +824,10 @@ def _normalize_comments(data, scope):
         'reply_window_complete':reply_complete,
         'total_budget_reached':bool(budget_hit),
         'returned_replies_by_root':reply_counts,
+        'visible_creator_comments':[r['comment_id'] for r in normalized if r.get('by_creator') is True],
+        'visible_pinned_comments':[r['comment_id'] for r in normalized if r.get('pinned') is True],
+        'unresolved_parents':sum(bool(r.get('is_reply') and not r.get('parent_comment_id')) for r in normalized),
+        'label_basis':'visible_badges_only_absence_unknown',
         'stop_reason':'observed_total' if full_observed else 'root_window' if window else 'total_budget' if budget_hit else 'upstream_bounded_no_exhaustion_proof',
         'has_more':False if observed_zero or full_observed else None,'comment_images_ocr':'not_requested'}
 
@@ -900,6 +923,9 @@ def detail(request):
                 _comment_position(request,note_id,key).write({'cursor':key,'ids':ids})
                 meta['continuation'] = {'continue_comments':key}
                 meta['unique_observed'] = len(ids)
+            else:
+                meta.update(continuation_unavailable='no_progress',request_window_complete=False,stop_reason='no_progress')
+                data['comments_complete']=False
         elif rows and not meta.get('complete_source'):
             meta['continuation_unavailable'] = 'unstable_comment_identity'
         if observation.get('skipped_empty') or (observation.get('expanders_remaining')

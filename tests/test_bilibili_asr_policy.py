@@ -82,6 +82,7 @@ def test_all_parts_are_enhanced_and_never_overwrite_previous_transcripts(monkeyp
     assert len(seen) == 2
     assert result['transcript'] == '正文11\n正文22'
     assert result['part_scope']['completed_pages'] == [1, 2]
+    assert result['part_scope']['unread_pages'] == []
     assert result['part_scope']['complete'] is True
     assert result['transcript_metadata']['parts'][1]['start'] == 5
 
@@ -94,3 +95,21 @@ def test_blocked_video_preserves_explicit_no_retry_to_outer_scheduler(monkeypatc
     result = strategy.extract(DetailRequest(platform='YouTube', url='https://www.youtube.com/watch?v=UBx4Zudvf8s')).data
     assert result['automatic_retry'] is False
     assert result['resume_policy'] == 'stop_no_auto_resume'
+
+
+def test_part_manifest_cannot_reuse_one_cid_as_two_episodes(monkeypatch):
+    monkeypatch.setattr(bili, 'get_bilibili_info', lambda _: {'parts':[dict(page=1,cid=3),dict(page=2,cid=3)]})
+    r=bili.collect_video_detail(DetailRequest(url='https://www.bilibili.com/video/BV1ELGY6sExb'))
+    assert r['failure_type']=='video_part_identity_unconfirmed'
+
+
+def test_creator_and_other_video_are_separated(monkeypatch):
+    import httpx
+    def get(url,**kwargs):
+        data={'aid':123,'owner':{'mid':7}} if url.endswith('/view') else {
+          'replies':[{'oid':123,'rpid':3,'member':{'mid':'7'}},{'oid':124,'rpid':4}], 'cursor':{'is_end':True}}
+        return httpx.Response(200,json={'code':0,'data':data},request=httpx.Request('GET',url))
+    monkeypatch.setattr(bili,'_routed_get',get)
+    result=bili.collect_comments('BV1ELGY6sExb')
+    assert [c['comment_id'] for c in result['comments']]==['3'] and result['comments'][0]['by_creator']
+    assert not result['comments_complete'] and result['comments_metadata']['gaps'][0]['reason']=='comment_video_mismatch'

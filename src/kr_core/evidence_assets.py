@@ -96,7 +96,13 @@ class EvidenceAssets:
             raise ValueError('empty_evidence')
         raw = text.encode('utf-8')
         url = canonical_url(str(url))
-        source_id = digest(url.encode('utf-8'))[:24]
+        identity_url = url
+        # A discussion page can contain many independently revised replies. Keep
+        # the canonical link usable, but do not collapse their source identities.
+        object_key = (metadata or {}).get('catalog_object_key')
+        if object_key:
+            identity_url = json.dumps([url,object_key],ensure_ascii=False,separators=(',',':'))
+        source_id = digest(identity_url.encode('utf-8'))[:24]
         raw_sha = digest(raw)
         normalized = text.replace('\r\n', '\n').replace('\r', '\n')
         meta = public_evidence_payload(dict(metadata or {}))
@@ -160,7 +166,7 @@ class EvidenceAssets:
         provenance = {key: provenance[key] for key in ('provider_id', 'source_url', 'resolved_url', 'mode', 'coverage', 'pdf_processing', 'ocr_images', 'comments_metadata', 'academic', 'github', 'host', 'input_sha256', 'structure', 'reuse', 'location', 'salary_ocr', 'quality_warnings', 'asr_boundary_diagnostics') if key in provenance}
         if meta.get('utf8_blocks'):
             provenance['utf8_blocks'] = meta['utf8_blocks']
-        provenance.update({key: meta[key] for key in ('parent_version_id', 'legacy_source_sha256', 'completeness_proven', 'derived_from', 'project_id', 'task_id', 'report_id', 'input_sha256') if key in meta})
+        provenance.update({key: meta[key] for key in ('catalog_object_key','parent_version_id', 'legacy_source_sha256', 'completeness_proven', 'derived_from', 'project_id', 'task_id', 'report_id', 'input_sha256') if key in meta})
         return {k: v for k, v in row.items() if k != 'metadata'} | {'locator_unit': 'unicode_code_point', 'coverage': meta.get('coverage', 'unknown'), 'extractor': meta.get('extractor', 'unknown'), 'locator_count': len(meta.get('locators') or []), 'provenance': provenance}
 
     def _verified_text(self, row):

@@ -21,13 +21,18 @@ def authenticated(data):
     return bool(data.get('authenticated_ui') and not data.get('login') and not data.get('risk'))
 
 
-def search_url(keyword: str, city: str = "") -> str:
+def search_url(keyword: str, city: str = "", filters=None) -> str:
     resolution = resolve_recruitment_city("boss", city)
     if city and resolution.get("status") == "missing":
         raise ValueError("city_mapping_missing")
     params = {"query": keyword}
     if resolution.get("param_value"):
         params["city"] = resolution["param_value"]
+    import re
+    for k,v in (filters or {}).items():
+        if k not in {'experience','degree','industry','salary'} or not re.fullmatch(r'[0-9]{1,8}(?:,[0-9]{1,8}){0,9}',v):
+            raise ValueError('invalid_boss_filters')
+        params[k]=v
     return HOME + "?" + urlencode(params)
 
 
@@ -267,11 +272,11 @@ def _salary_ocr(data):
     return data
 
 
-def _search(keyword: str, city: str = "", limit: int = 10):
+def _search(keyword: str, city: str = "", limit: int = 10, filters=None):
     try:
-        url = search_url(keyword, city)
-    except ValueError:
-        return {**_failure("city_mapping_missing"), 'request_executed': False}
+        url = search_url(keyword, city, filters)
+    except ValueError as exc:
+        return {**_failure(str(exc)), 'request_executed': False}
     started = time.monotonic()
     response = _site().invoke("search", url=url, keyword=keyword, city=city, limit=limit)
     data=response.get('data') or {}
@@ -281,6 +286,17 @@ def _search(keyword: str, city: str = "", limit: int = 10):
         return _site().failure('search_query_not_applied')
     result = _map_response(response, operation="search")
     if result.get("status") in {"ok", "empty"}:
+        if filters:
+            from urllib.parse import parse_qs,urlsplit
+            observed=parse_qs(urlsplit(data.get('url') or '').query)
+            retained=all(observed.get(k)==[v] for k,v in filters.items())
+            verified = retained and bool(result.get('items')) and data.get('filtered_list_joined') is True
+            result.setdefault('metadata',{})['site_filters']=dict(
+                requested=filters,parameters_retained=retained,results_verified=verified,
+                verification_basis='matching_filtered_list_and_rendered_ids' if verified else 'unconfirmed',
+                scope='returned_list_not_individual_job_eligibility')
+            if not verified:
+                result['status']='partial';result['metadata']['complete']=False
         items = result.get("items") or []
         from collectors.platform.job_domain import _apply_city_filter
         items,city_filter=_apply_city_filter(items,city)
@@ -321,9 +337,9 @@ def health():
     return _bridge().health()
 
 
-def search(keyword: str, city: str = '', limit: int = 10):
+def search(keyword: str, city: str = '', limit: int = 10,filters=None):
     from runtime.recruitment_governance import execute_operation
-    return execute_operation('boss', 'search', lambda: _search(keyword, city, limit), keyword=keyword, city=city)
+    return execute_operation('boss', 'search', lambda: _search(keyword, city, limit, **({"filters":filters} if filters else {})), keyword=keyword, city=city)
 
 
 def _public_job(url):

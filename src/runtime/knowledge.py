@@ -38,19 +38,69 @@ class Search(Contract):
     cursor: str = Field(default="", max_length=2000)
 
 
-class Fetch(Contract):
+class ScopedVersion(Contract):
+    project_id: str = ''
+    task_id: str = ''
+    version_id: str = Field(pattern=r'^[a-f0-9]{64}$')
+
+
+class Inspect(ScopedVersion):
+    action: Literal['inspect']
+    query: str = Field(default='', max_length=500, description='逐字查找，可连续翻页；空值返回标题和可能的例外条款。')
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=20, ge=1, le=50)
+    context: int = Field(default=80, ge=0, le=160)
+    compare_to: str = Field(default='', pattern=r'^([a-f0-9]{64})?$')
+
+
+class Fetch(ScopedVersion):
     action: Literal["fetch"]
-    version_id: str = Field(pattern=r"^[a-f0-9]{64}$")
     start: int = Field(default=0, ge=0)
     max_chars: int = Field(default=8000, ge=2000, le=24000, description='正文 Unicode 字符预算；不含信封和定位信息。locators最多100项，截断明确标记；next_start连续续读正文。')
     line_start: int | None = Field(default=None, ge=1, description='可选原文起始行；与非零start互斥。GitHub固定源码可直接按行读取。')
     line_end: int | None = Field(default=None, ge=1, description='可选原文结束行，包含该行；须同时提供line_start。')
 
 
+class Cohort(Contract):
+    """Reconcile a bounded, explicitly frozen roster. Do not infer semantics from search rank."""
+    action: Literal['cohort']
+    ids: list[str] = Field(min_length=1,max_length=20000)
+    labels: dict[str,Literal['yes','no','unreadable','unreviewed','ambiguous']] = Field(default_factory=dict)
+    duplicates: dict[str,str] = Field(default_factory=dict,description='重复 ID 到保留 ID 的对应；不能成链或循环。')
+    roster_sha256: str = Field(default='',pattern=r'^([a-f0-9]{64})?$')
+    offset: int = Field(default=0,ge=0)
+    limit: int = Field(default=50,ge=1,le=100)
+
+
+def reconcile_cohort(request):
+    from collections import Counter
+    ids=set(request.ids);duplicates=request.duplicates;labels=request.labels
+    if len(ids)!=len(request.ids) or any(not k.strip() or len(k)>256 for k in ids):
+        raise ValueError('invalid_roster')
+    if not (set(duplicates)|set(duplicates.values())|set(labels))<=ids or set(duplicates)&(set(duplicates.values())|set(labels)):
+        raise ValueError('invalid_duplicate_or_label')
+    frozen=hashlib.sha256(encoded([request.ids,sorted(duplicates.items())]).encode()).hexdigest()
+    if request.roster_sha256 and request.roster_sha256!=frozen:raise ValueError('roster_changed')
+    roster=[k for k in request.ids if k not in duplicates]
+    counts=Counter(labels.get(k,'unreviewed') for k in roster)
+    unknown=[k for k in roster if labels.get(k) not in ('yes','no')]
+    # Offset is a position in the frozen, deduplicated roster. Labeling earlier
+    # rows must not shift later entries under an already issued cursor.
+    positions=[i for i in range(request.offset,len(roster)) if labels.get(roster[i]) not in ('yes','no')]
+    page=positions[:request.limit]
+    next_offset=positions[request.limit] if len(positions)>request.limit else None
+    return ResearchResult(status='ok',view='cohort',roster_sha256=frozen,roster_size=len(ids),
+        duplicates=len(duplicates),denominator=len(roster),counts=dict(counts),unknown=len(unknown),
+        yes_count_bounds=[counts['yes'],counts['yes']+len(unknown)],
+        coverage_scope='declared_roster_only_not_population_or_semantic_verdict',
+        items=[dict(object_id=roster[i],state=labels.get(roster[i],'unreviewed')) for i in page],
+        offset_unit='deduplicated_roster_position',next_offset=next_offset).model_dump()
+
+
 class ResearchRead(Contract):
     action: Literal["research"]
     task_id: str = Field(min_length=1,max_length=96,pattern=r"^[A-Za-z0-9_-]+$")
-    view: Literal["candidates","changes","queries","questions","links","relations","feedback","duplicates","host_batches","scopes","assessments","decisions","actions","requirements","attempts","coverages","explorations","exploration_dispositions","review","withdrawal_scenarios","claims","purposes","alternatives_reviews","withdrawal_reviews","report_reviews","local_observations","investigations"] = "candidates"
+    view: Literal["candidates","changes","queries","questions","notebook","links","relations","feedback","duplicates","host_batches","scopes","assessments","decisions","actions","requirements","attempts","coverages","explorations","exploration_dispositions","review","withdrawal_scenarios","claims","purposes","alternatives_reviews","withdrawal_reviews","report_reviews","local_observations","investigations"] = "candidates"
     after_seq: int = Field(default=0,ge=0)
     before_seq: int = Field(default=0,ge=0)
     limit: int = Field(default=20,ge=1,le=100)
@@ -59,7 +109,7 @@ class ResearchRead(Contract):
     query: str = Field(default="",max_length=500)
 
 
-ReadRequest = Annotated[Search | Fetch | ResearchRead | EvaluationRead, Field(discriminator="action")]
+ReadRequest = Annotated[Search | Fetch | Inspect | Cohort | ResearchRead | EvaluationRead, Field(discriminator="action")]
 
 
 class AssetRef(BaseModel):
@@ -79,6 +129,7 @@ class Hit(Contract):
     end: int
     citation: str
     match_reason: str
+    reading: dict = Field(default_factory=dict)
     passages: list[dict] = Field(default_factory=list)
 
 
@@ -114,11 +165,88 @@ class ResearchResult(BaseModel):
     read_only: bool = True
 
 
-ReadResult = SearchResult | FetchResult | ResearchResult
+class InspectResult(Contract):
+    kind: Literal['inspect'] = 'inspect'
+    status: Literal['ok'] = 'ok'
+    version_id: str
+    total_chars: int
+    count: int
+    items: list[dict]
+    next_offset: int | None
+    comparison: dict | None = None
+    unit: str = 'unicode_code_point_half_open'
+    scope: str = 'literal_or_structural_hints_not_complete_reading'
+
+
+ReadResult = SearchResult | FetchResult | ResearchResult | InspectResult
 
 
 def encoded(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _scoped_row(conn, assets, request, version):
+    row = conn.execute('SELECT * FROM assets WHERE version_id=?', (version,)).fetchone()
+    if row is None:
+        raise ValueError('version_not_found_or_withdrawn')
+    if request.project_id or request.task_id:
+        scopes = conn.execute('SELECT project_id,task_id FROM asset_scopes WHERE version_id=?', (version,))
+        if not any((not request.project_id or canonical_project_id(project)==request.project_id) and
+                   (not request.task_id or task==request.task_id) for project,task in scopes):
+            raise ValueError('version_not_in_scope')
+    assets.assert_available(conn, row)
+    return dict(row)
+
+
+_HEADING = re.compile(r'^(?:#{1,6}[ \t]+|第[一二三四五六七八九十百0-9]+[条章节]).{0,160}',re.M)
+_EXCEPTION = r'除外|例外|除非|但[是凡]?|不含|不适用|不包括|更正|撤销|勘误|修订|作废|失效|仅限|以[^。\n]{1,60}为准|脚注|附注|前提是|须在|不再|\b(?:except|unless|excluding|correction|however|erratum|retracted|superseded|amended|subject to)\b'
+
+
+def inspect_version(assets, request):
+    with assets.connection() as conn:
+        row = _scoped_row(conn, assets, request, request.version_id)
+        text = assets._verified_text(row)
+        comparison = None
+        if request.compare_to:
+            other = _scoped_row(conn, assets, request, request.compare_to)
+            if (row['source_id'],row['kind']) != (other['source_id'],other['kind']):
+                raise ValueError('different_source_or_kind')
+            old = assets._verified_text(other)
+            # Give the outer changed interval, not a claim that every character changed.
+            n = min(len(old),len(text))
+            left = next((i for i in range(n) if old[i]!=text[i]), n)
+            suffix = next((i for i in range(n-left) if old[-1-i]!=text[-1-i]), n-left)
+            comparison = dict(other_version=request.compare_to, identical=old==text,
+                other_range=[left,len(old)-suffix], current_range=[left,len(text)-suffix],
+                other_captured_at=other['captured_at'], captured_at=row['captured_at'])
+    headings = iter(_HEADING.finditer(text))
+    upcoming, section = next(headings,None), None
+    pattern = re.escape(request.query) if request.query else _HEADING.pattern+'|'+_EXCEPTION
+    items, count = [], 0
+    for match in re.finditer(pattern,text,re.I|re.M):
+        count += 1
+        if count <= request.offset or len(items) >= request.limit:
+            continue
+        while upcoming and upcoming.start() <= match.start():
+            section, upcoming = upcoming, next(headings,None)
+        start, end = max(0,match.start()-request.context), min(len(text),match.end()+request.context)
+        items.append(dict(match=[match.start(),match.end()],start=start,end=end,text=text[start:end],
+            section_start=section.start() if section else None,
+            citation=f'kr:{request.version_id}#chars={start}-{end}'))
+    resume = request.offset+len(items)
+    return InspectResult(version_id=request.version_id,total_chars=len(text),items=items,count=count,
+                         next_offset=resume if resume<count else None,comparison=comparison).model_dump()
+
+
+def _preview_scope(text, terms, hit):
+    ranges = sorted({(p['start'],p['end']) for p in [hit,*hit['passages']]})
+    total = shown = 0
+    for term in terms:
+        for m in re.finditer(re.escape(term),text,re.I):
+            total += 1
+            shown += any(a<=m.start() and m.end()<=b for a,b in ranges)
+    return dict(total_chars=len(text),returned_ranges=ranges,term_occurrences=total,
+                omitted_occurrences=total-shown,unit='unicode_code_point',next_action='inspect_or_fetch')
 
 
 def search(assets: EvidenceAssets, request: Search):
@@ -232,8 +360,12 @@ def search(assets: EvidenceAssets, request: Search):
             else:
                 hit['match_reason']='preview_without_body_match'
             hit["passages"] = [{"start":left,"end":right,"text":text[left:right],"citation":f"kr:{row['version_id']}#chars={left}-{right}"} for left,right in spans]
+            hit["reading"] = _preview_scope(text, terms, hit)
             result["items"].append(hit)
             result.update(next_cursor=cursor(consumed+1),truncated=True)
+            while consumed==0 and hit['passages'] and len(encoded(result)) > request.max_chars:
+                hit['passages'].pop()
+                hit['reading'] = _preview_scope(text, terms, hit)
             if len(encoded(result)) > request.max_chars:
                 result["items"].pop()
                 if not result["items"]: raise ValueError("budget_too_small_increase_max_chars")
@@ -246,7 +378,89 @@ def search(assets: EvidenceAssets, request: Search):
         return result
 
 
+def _origin(asset):
+    # Group same-work excerpts without merging revisions or treating reposts as independent.
+    provenance = asset.get('provenance') or {}
+    url = asset.get('source_url') or ''
+    return dict(work_key=hashlib.sha256(url.encode('utf-8')).hexdigest()[:24] if url else asset['source_id'],
+                source_id=asset['source_id'], content_sha256=asset['normalized_sha256'],
+                derived=bool(provenance.get('derived_from') or provenance.get('parent_version_id') or asset['kind']=='report'),
+                independence='not_established')
+
+
+def _question_subject(query):
+    """One literal hint from the question, never resolve pronouns or invent aliases."""
+    quoted = re.search(r'“([^”\n]{2,48})”|《([^》\n]{2,48})》|"([^"\n]{2,48})"', query)
+    if quoted:
+        term = quoted[quoted.lastindex].strip()
+        return term if len(term) >= 2 else ''
+    head = re.sub(r'^(?:请问|想了解|关于|帮我查一下|之前提到的)[，, ]*', '', query)
+    if re.match(r'^(?:这|那|他|她|它|我|你|谁|上次|原来|之前|以前|现在|后来|大家|什么|如何|是否|有没有|多少|什么时候|哪里|该|同一)', head):
+        return ''
+    match = re.match(r'([一-鿿A-Za-z0-9][一-鿿A-Za-z0-9_.+-]{1,23}?)(?=的|还在|还用|是否|有没有|能否|什么时候|现在|后来|最近|到底|反馈|评价|评论|口碑|价格|收费|付费|订阅|更新|招聘|[，,：:])', head)
+    if not match or match[1] in {'作者','博主','用户','岗位','公司','论文','文章','问题','评论','视频','产品'}:
+        return ''
+    return match[1]
+
+
+def prior_candidates(project_id, families, *, assets=None):
+    """Round-robin previews of explicit queries. Never fall back to a global search."""
+    if not project_id or not project_id.strip():
+        return dict(status='unbound', reason='explicit_project_required', versions=[], searched_count=0)
+    queries = list(dict.fromkeys(f['query'].strip() for f in families if f.get('query','').strip()))
+    results, checks, versions = [], [], {}
+    # A short receipt, not an unbounded side-effect of opening a research task.
+    def lookup(i, query):
+        try:
+            page = read(Search(action='search', project_id=project_id, query=query,
+                               match='phrase', limit=4, max_chars=12000), assets)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            checks.append(dict(query_index=i, status='unavailable', reason=type(exc).__name__))
+            return
+        results.append((i, page))
+        checks.append(dict(query_index=i, status=page['status'], candidates=len(page['items']),
+                           truncated=page['truncated'], unavailable_count=page['unavailable_count']))
+    for i, query in enumerate(queries[:8]):
+        lookup(i, query)
+    # A question is rarely a verbatim source sentence. Only retry a clean miss,
+    # within the original project and search budget, and disclose the weaker match.
+    hint = ''
+    if len(queries)==1 and checks[0]['status']=='ok' and not any(
+            checks[0][k] for k in ('candidates','unavailable_count','truncated')):
+        hint = _question_subject(queries[0])
+        if hint and hint != queries[0]:
+            queries.append(hint)
+            lookup(1, hint)
+            checks[-1]['basis']='inferred_literal_subject_verify_identity'
+    for offset in range(4):
+        for i, page in results:
+            if len(page['items']) <= offset:
+                continue
+            asset = page['items'][offset]['asset']
+            version = asset['version_id']
+            candidate = versions.setdefault(version, dict(version_id=version, captured_at=asset['captured_at'],
+                title=asset['title'][:150], origin=_origin(asset), matched_queries=[],
+                inspect=dict(action='inspect', project_id=project_id, version_id=version)))
+            candidate['matched_queries'].append(i)
+            if hint and i==1:
+                candidate['requires_identity_check']=True
+    missing = sum(p['unavailable_count'] for _,p in results)
+    truncated = len(queries)>len(checks) or len(versions)>8 or any(p['truncated'] for _,p in results)
+    states = {c['status'] for c in checks}
+    status = 'ok' if states == {'ok'} and not missing else 'partial'
+    if len(states)==1 and 'ok' not in states:
+        status = next(iter(states))
+    return dict(status=status, scope='project_query_candidates_only', versions=list(versions.values())[:8],
+                query_checks=checks, searched_count=len(checks), skipped_count=len(queries)-len(checks),
+                queries=queries[:8], unavailable_count=missing, truncated=truncated,
+                next_action='verify_identity_and_read' if versions else (
+                    'supply_subject_or_clarify_scope' if status=='ok' and not truncated else 'check_search_scope_and_availability'),
+                outcome='candidates' if versions else 'no_literal_match' if status=='ok' and not truncated else 'unknown')
+
+
 def read(request: ReadRequest, assets=None):
+    if isinstance(request, Cohort):
+        return reconcile_cohort(request)
     if isinstance(request, EvaluationRead):
         from .evaluation_maintenance import Maintenance
         return Maintenance().read(request)
@@ -256,9 +470,20 @@ def read(request: ReadRequest, assets=None):
         return ResearchIndex().read(**request.model_dump(exclude={"action"}),assets=assets)
     if isinstance(request, Search):
         return search(assets, request)
+    if isinstance(request, Inspect):
+        return inspect_version(assets, request)
+    if request.project_id or request.task_id:
+        with assets.connection() as conn:
+            _scoped_row(conn, assets, request, request.version_id)
     value = assets.fetch(request.version_id, start=request.start, max_chars=request.max_chars,
                          line_start=request.line_start, line_end=request.line_end)
     locations=value.get('locators',[])
+    left, right = value['locator']['start'], value['locator']['end']
+    value['origin'] = _origin(value['asset'])
+    value['reading'] = dict(returned_range=[left, right], total_chars=value['asset']['chars'],
+                            omitted_before=left, omitted_after=value['asset']['chars']-right,
+                            entire_version_returned=left==0 and right==value['asset']['chars'],
+                            basis='this_response_only_not_semantic_review')
     value.update(kind='fetch',status='ok',body_budget_chars=request.max_chars,
         budget_unit='unicode_code_points_body',locators_total=len(locations),
         locators_truncated=len(locations)>100,locators=locations[:100],

@@ -17,11 +17,11 @@ export async function insertSearchQuery(page, text) {
 
 // Independent of OpenCLI's masonry measurements. Only read this query's
 // rendered, signed search results; never infer image from a missing video icon.
-export function visibleSearchCards(doc, location, query, kind, limit, loaded=[], background=false) {
+export function visibleSearchCards(doc, location, query, kind, limit, loaded=[], background=false, listingPath="") {
   const page=new URL(location.href);
-  if(page.origin!=='https://www.xiaohongshu.com' || !['/search_result','/search_result_ai'].includes(page.pathname))return [];
+  if(page.origin!=='https://www.xiaohongshu.com' || (listingPath ? page.pathname!==listingPath : !['/search_result','/search_result_ai'].includes(page.pathname)))return [];
   const keyword=page.searchParams.get('keyword');
-  if(!query || (keyword!==query && !(page.pathname==='/search_result_ai' && keyword===encodeURIComponent(query))))return [];
+  if(!listingPath && (!query || (keyword!==query && !(page.pathname==='/search_result_ai' && keyword===encodeURIComponent(query)))))return [];
   const visible=el=>{
     const r=el?.getBoundingClientRect();
     return r?.width>0 && r.height>0 && (!el.checkVisibility || el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}));
@@ -46,7 +46,8 @@ export function visibleSearchCards(doc, location, query, kind, limit, loaded=[],
     const title=text('.title,.footer .desc,[class*="note-title"]') || loaded.find(x=>x.noteId===id)?.title;
     if(typeof title!=='string' || !title.trim())continue;
     seen.add(id);
-    rows.push({title,author:text('.author .name,.author-wrapper .name,.author-name,.nick-name'),likes:text('.like-wrapper .count,.like-count,.count'),url:url.href,type,rank:rows.length+1});
+    const author_id=root.querySelector('a[href*="/user/profile/"]')?.pathname?.match(/^\/user\/profile\/([a-f0-9]{24})$/)?.[1];
+    rows.push({title,...(author_id?{author_id}:{}),author:text('.author .name,.author-wrapper .name,.author-name,.nick-name'),likes:text('.like-wrapper .count,.like-count,.count'),url:url.href,type,rank:rows.length+1});
     if(rows.length>=limit)break;
   }
   return rows;
@@ -131,9 +132,9 @@ export async function searchAction(action, query, kind, buttons, sameQuery, card
   };
   const option=()=>{
     if(panels().length!==1)return;
-    const groups=find('.filters',panels()[0]).filter(g=>[...g.children].some(c=>c.tagName==='SPAN'&&c.innerText.trim()==='笔记类型'));
+    const groups=find('.filters',panels()[0]).filter(g=>[...g.children].some(c=>c.tagName==='SPAN'&&c.innerText.trim()===(kind==='latest'?'排序依据':'笔记类型')));
     if(groups.length!==1)return;
-    const choices=find('.tag-container > .tags',groups[0]).filter(c=>c.innerText.trim()===(kind==='image'?'图文':'视频'));
+    const choices=find('.tag-container > .tags',groups[0]).filter(c=>c.innerText.trim()===(kind==='latest'?'最新':kind==='image'?'图文':'视频'));
     if(choices.length===1)return choices[0];
   };
   const selected=el=>!!el && (el.matches?.('.active,.selected,.is-active,[aria-pressed=true],[aria-selected=true],[data-state=checked]') || el.classList.contains('active') || !!el.querySelector?.('.active,.selected,.is-active,[aria-pressed=true],[aria-selected=true],[data-state=checked]'));
@@ -177,7 +178,9 @@ export async function searchAction(action, query, kind, buttons, sameQuery, card
 }
 
 export async function runSearch(page, attention, request) {
-  const {keyword,search_type:kind}=request;
+  const {keyword}=request;
+  const kind=request.listing==='latest'?'latest':request.search_type;
+  if(request.listing==='feed'||request.listing==='author')return readListing(page,request);
   const typed=['image','video'].includes(kind), limit=Math.max(1,request.limit||10);
   async function act(action) {
     const args=JSON.stringify([action,keyword,kind]);
@@ -195,7 +198,7 @@ export async function runSearch(page, attention, request) {
   });
   const navigation=await act('wait');
   if(!navigation?.query_match)throw Error('search_navigation_timeout');
-  const filter=typed && !navigation.empty ? await act('filter') : {panel_verified:false,refresh:'not_requested'};
+  const filter=(typed||kind==='latest') && !navigation.empty ? await act('filter') : {panel_verified:false,refresh:'not_requested'};
   const items=new Map();let idle=0, mixed=false, empty=false, background=false;
   const deadline=Date.now()+30000;
   while(Date.now()<deadline && idle<4 && items.size<limit){
@@ -217,9 +220,43 @@ export async function runSearch(page, attention, request) {
     await page.wait({time:0.4,timeout:2});
   }
   if(!items.size&&!empty)throw Object.assign(Error('search cards unconfirmed'),{code:'search_cards_unconfirmed'});
-  const unconfirmed=typed && (!filter.panel_verified || filter.refresh==='not_confirmed' || mixed);
+  const unconfirmed=(typed||kind==='latest') && (!filter.panel_verified || filter.refresh==='not_confirmed' || mixed);
   return {rows:[...items.values()],navigation:{...navigation,filter:{...filter,mixed}},
     recovery:unconfirmed || background ? {source:background?'background_signed_cards':'visible_signed_cards',
       reason:unconfirmed?'filter_not_confirmed':'minimized_layout',
       filter_panel_verified:filter.panel_verified,returned:items.size} : undefined};
+}
+
+
+async function readListing(page,request){
+  const author=request.listing==='author';
+  if(author&&!/^[a-f0-9]{24}$/.test(request.author_id))throw Error('invalid_author_id');
+  const path=author?'/user/profile/'+request.author_id:'/explore';
+  await page.goto('https://www.xiaohongshu.com'+path);
+  const rows=new Map(),deadline=Date.now()+30000;
+  for(let idle=0;idle<6 && rows.size<request.limit && Date.now()<deadline;){
+    const view=await page.evaluate(`(() => {
+      if(document.querySelector('.captcha-container,.verify-container'))return {error:'SECURITY_BLOCK'};
+      if(document.querySelector('#login-btn'))return {error:'AUTH_REQUIRED'};
+      const path=${JSON.stringify(path)};
+      if(location.origin!=='https://www.xiaohongshu.com'||location.pathname!==path)return {error:'listing_identity_mismatch'};
+      const cards=(${visibleSearchCards})(document,location,'','all',500,${request.searchCardState||'[]'},false,path);
+      return {cards};
+    })()`);
+    if(view.error)throw Object.assign(Error(view.error),{code:view.error});
+    const before=rows.size;
+    for(const row of view.cards){
+      if(author&&row.author_id!==request.author_id)continue;
+      const id=new URL(row.url).pathname.split('/').pop();
+      if(!rows.has(id))rows.set(id,{...row,rank:rows.size+1});
+      if(rows.size>=request.limit)break;
+    }
+    idle=before===rows.size?idle+1:0;
+    if(rows.size<request.limit){
+      if(view.cards.length)await page.evaluateOnce(`(() => {document.querySelectorAll('section.note-item').item(document.querySelectorAll('section.note-item').length-1)?.scrollIntoView({block:'end'});return true})()`);
+      await page.wait({time:0.55,timeout:2});
+    }
+  }
+  if(!rows.size)throw Error('search_cards_unconfirmed');
+  return {rows:[...rows.values()],navigation:{listing:request.listing,author_id:request.author_id,coverage:'visible_signed_cards'}};
 }
