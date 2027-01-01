@@ -14,8 +14,6 @@ PAGES = {
         '/feed/main/detail/{id}',r'/feed/main/detail/([a-z0-9]+)','.feed-content-text,article,.feed-content,.post-content'),
     'nowcoder_jobs': ('https://www.nowcoder.com','/jobs/school/jobs','/jobs/school/jobs?query={q}&page={page}',
         '/jobs/detail/{id}',r'/jobs/detail/(\d+)','.job-detail-infos,.job-detail,.job-description'),
-    '51job': ('https://we.51job.com','https://www.51job.com/','/pc/search?keyword={q}&pageNum={page}',
-        'https://jobs.51job.com/{id}.html',r'/([a-z0-9-]+/\d+)\.html','.job_msg,.job-description'),
     'linkedin': ('https://www.linkedin.com','/jobs/','/jobs/search/?keywords={q}&location={region}&start={offset}',
         '/jobs/view/{id}',r'/jobs/view/(?:[\w%-]+-)?(\d+)','.show-more-less-html__markup,.description__text'),
     'linkedin_posts': ('https://www.linkedin.com','','/search/results/content/?keywords={q}',
@@ -54,7 +52,7 @@ def _next_page(soup,url,template,page):
     expected=parse_qs(current.query,keep_blank_values=True)
     for field,values in list(expected.items()):
         if field=='start' and '{offset}' in template:expected[field]=[str(page*25)]
-        elif field in ('page','pageNum') and '{page}' in template:expected[field]=[str(page+1)]
+        elif field=='page' and '{page}' in template:expected[field]=[str(page+1)]
         else:continue
         for a in soup.select('a[href]'):
             link=urlsplit(urljoin(url,a['href']))
@@ -90,9 +88,7 @@ def _podcast_page(soup,key,action,root):
 _WALL=re.compile(r'验证码中间页|请完成验证|访问验证|安全验证|请先登录|登录后查看|Sign in to view|captcha|verify you are human',re.I)
 
 
-def _checked_page(site,html):
-    if site=='51job' and re.search(r'"_waf_[a-z0-9]+"\s*:',html[:4096],re.I):
-        raise ValueError('manual_action_required')
+def _checked_page(html):
     soup=BeautifulSoup(html,'lxml')
     text=soup.get_text(' ',strip=True)
     if '页面找不到了' in text[:100]:raise ValueError('platform_page_not_found')
@@ -139,9 +135,8 @@ def visible_page(req,page,get):
     if site not in PAGES:raise ValueError('action_not_supported')
     root,listing,search,detail,pattern,selector=PAGES[site]
     if action in ('detail','replies'):
-        if site=='51job':require(key,r'[a-z0-9-]+/[0-9]+')
-        elif site in ('douyin','douyin_note'):require(key,r'[0-9]+')
-        else:require(key,r'[\w%-]+(?:/\d+)?')
+        if site in ('douyin','douyin_note'):require(key,r'[0-9]+')
+        else:require(key,r'[\w%-]+')
         template=detail
     elif action=='author' and site in ('douyin','xiaoyuzhou'):
         require(key,r'[\w-]+')
@@ -157,7 +152,7 @@ def visible_page(req,page,get):
     url=urljoin(root,template.format(q=quote(req.query,safe=''),region=quote(req.region,safe=''),page=page,zero=page-1,offset=(page-1)*25,id=key))
     if site=='nowcoder_jobs' and action in ('browse','search'):
         url=root+listing
-    allowed_host='jobs.51job.com' if site=='51job' else urlsplit(root).hostname
+    allowed_host=urlsplit(root).hostname
     def identify(href):
         try:parts=urlsplit(urljoin(url,href))
         except ValueError:return None
@@ -165,18 +160,16 @@ def visible_page(req,page,get):
         match=re.fullmatch(pattern,parts.path.rstrip('/'))
         return match.group(1) if match else None
     html=get(url,html=True)
-    soup=_checked_page(site,html)
-    if site in ('51job','douyin','douyin_note') and hasattr(get,'render'):
+    soup=_checked_page(html)
+    if site in ('douyin','douyin_note') and hasattr(get,'render'):
         target=selector if action=='detail' else 'a[href]'
         has_target=(soup.select_one(selector) is not None if action=='detail' else
                     any(identify(a['href']) for a in soup.select(target)))
         if not has_target and (soup.find('noscript') or soup.script):
-            hosts=({'www.51job.com','we.51job.com','jobs.51job.com','fecdn.51jobcdn.com',
-                    'fccdn.51jobcdn.com','img04.51jobcdn.com'} if site=='51job' else
-                   {'www.douyin.com','lf-douyin-pc-web.douyinstatic.com','lf-cdn-tos.bytescm.com'})
+            hosts={'www.douyin.com','lf-douyin-pc-web.douyinstatic.com','lf-cdn-tos.bytescm.com'}
             async def capture(browser_page,deadline,blocked):
                 return await _visible_snapshot(browser_page,deadline,blocked,target,pattern)
-            soup=_checked_page(site,get.render(url,html,allowed_hosts=hosts,capture=capture))
+            soup=_checked_page(get.render(url,html,allowed_hosts=hosts,capture=capture))
     if action in ('detail','replies') or (site=='xiaoyuzhou' and action=='author'):
         declarations=[x.get('href') or x.get('content') for x in soup.select('link[rel=canonical][href],meta[property="og:url"][content]')]
         if site=='xiaoyuzhou' and action=='author':
@@ -219,12 +212,9 @@ def visible_page(req,page,get):
         ident=identify(a['href'])
         if ident:rows.append(item(ident,a.get_text(' ',strip=True),urljoin(root,detail.format(id=ident))))
     if not rows:
-        if site in ('51job','douyin','douyin_note') and (soup.find('noscript') or (soup.script and not text)):
+        if site in ('douyin','douyin_note') and (soup.find('noscript') or (soup.script and not soup.get_text(strip=True))):
             raise ValueError('dynamic_content_unavailable')
         raise ValueError('no_verified_visible_cards')
-    if site=='51job':
-        if action=='browse':return rows,None,'homepage_job_links_only'
-        return rows,None,'search_page_job_links_unverified'
     if site in ('douyin','douyin_note') and action=='search':
         return rows,None,'search_page_links_unverified'
     return rows,_next_page(soup,url,template,page),'visible_cards_only'

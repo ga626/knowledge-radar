@@ -1286,7 +1286,7 @@ def kr_research(
     from runtime.source_follow import action_catalog
     route_terms=' '.join([task,evidence_needs,*hints]).casefold()
     platform_aliases={'hn':['hacker news'],'stackoverflow':['stack overflow'],'apple_podcasts':['苹果播客','apple podcast'],
-                      'wayback':['internet archive','网页快照'],'nowcoder':['牛客'],'51job':['前程无忧'],
+                      'wayback':['internet archive','网页快照'],'nowcoder':['牛客'],
                       'douyin':['抖音'],'xiaoyuzhou':['小宇宙'],'bilibili':['b站'],'linkedin':['领英']}
     plan['catalog_options']={key:actions for key,actions in action_catalog()['routes'].items()
         if any((term in route_terms if not term.isascii() else re.search(r'(?<![a-z0-9])'+re.escape(term)+r'(?![a-z0-9])',route_terms))

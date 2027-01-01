@@ -3,7 +3,7 @@
 来源：入口中立的类型化应用合同。禁止手改；MCP可能包result，表中是解包后的业务合同。
 错误信封独立列出；CLI按需暴露同源能力。
 
-合同指纹：`de999eb4edff18fa25d193c71de9e2039c08065f191da5872aa4b78569424ca5`
+合同指纹：`8707eb02438d39a6b692e15a9a89e26213359b4f87699e486843fa04743de0da`
 
 ## advance_research_candidate
 
@@ -9881,7 +9881,6 @@ gh与REST是同一只读API的传输。身份在请求前冻结，错误/空结�
               "nowcoder",
               "nowcoder_feed",
               "nowcoder_jobs",
-              "51job",
               "linkedin",
               "linkedin_posts",
               "douyin",
@@ -9916,11 +9915,6 @@ gh与REST是同一只读API的传输。身份在请求前冻结，错误/空结�
           "read": "read_knowledge:fetch(version_id)",
           "resume": "repeat_same_request_with_next_cursor",
           "routes": {
-            "51job": [
-              "browse",
-              "search",
-              "detail"
-            ],
             "apple_podcasts": [
               "search",
               "popular",

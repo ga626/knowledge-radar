@@ -246,33 +246,6 @@ def test_topic_can_follow_video_but_site_header_is_not_description():
     assert EvidenceAssets().fetch(result['items'][0]['version_id'])['text']=='作品文案'
 
 
-def test_51job_public_links_do_not_turn_into_search_or_access_claims():
-    req=PublicRequest(platform='51job',action='browse',limit=1)
-    def home(url,**kw):
-        assert url=='https://www.51job.com/'
-        return ('<a href="https://jobs.51job.com/hangzhou/123.html">Engineer</a>'
-                '<a href="https://jobs.51job.com/all/co112.html">Employer</a>'
-                '<a href="https://other.example/hangzhou/789.html">Different site</a>'
-                '<a href="https://jobs.51job.com/suzhou/456.html">Developer</a>')
-    result=follow(req,get=home)
-    assert result['status']=='partial' and result['scope']=='homepage_job_links_only' and not result['end_proven']
-    second=follow(req.model_copy(update={'cursor':result['next_cursor']}),get=home)
-    assert second['items'][0]['object_id']=='suzhou/456' and not second['next_cursor']
-    detail=PublicRequest(**result['items'][0]['follow'][0])
-    assert detail.object_id=='hangzhou/123'
-    wall=follow(detail,get=lambda *a,**kw:'<script type="application/json">{"_waf_123":"test"}</script>')
-    assert wall['failure_type']=='manual_action_required' and not wall['items']
-    def shell(url,**kw):
-        assert url.startswith('https://we.51job.com/pc/search?keyword=python')
-        return '<noscript>Please enable JavaScript.</noscript><div id="app"></div>'
-    search=follow(PublicRequest(platform='51job',action='search',query='python'),get=shell)
-    assert search['failure_type']=='dynamic_content_unavailable' and not search['end_proven']
-    recommendation='<a href="//jobs.51job.com/hangzhou/123.html">Designer</a>'
-    search=follow(PublicRequest(platform='51job',action='search',query='python'),get=lambda *a,**kw:recommendation)
-    assert search['status']=='partial' and search['scope']=='search_page_job_links_unverified'
-    assert not search['end_proven'] and not search.get('evidence_assets')
-
-
 def test_xhs_route_receipt_preserves_incomplete_filter_scope(monkeypatch):
     from runtime import composition as api
     monkeypatch.setattr(api,'_cached_search',lambda *a,**kw:dict(items=[{}],metadata={'requested_scope_complete':False}))
@@ -284,7 +257,6 @@ def test_xhs_route_receipt_preserves_incomplete_filter_scope(monkeypatch):
 
 
 @pytest.mark.parametrize('site,key,selector,scope',[
-    ('51job','hangzhou/123','job_msg','visible_section_only'),
     ('douyin','726','video-info-detail','description_not_media'),
     ('douyin_note','727','note-detail','description_not_media'),
 ])
@@ -314,7 +286,6 @@ def test_challenge_after_render_is_not_a_search_hit_or_auto_retry():
         renders=0
         def __call__(self,url,**kw):
             self.page_url=url
-            if '51job.com' in url:return '<script>window.data={"_waf_42":"challenge"}</script>'
             return '<div id="app"></div><noscript>JS required</noscript>'
         def render(self,url,html,**kw):
             self.renders+=1
@@ -325,8 +296,8 @@ def test_challenge_after_render_is_not_a_search_hit_or_auto_retry():
     assert g.renders==1 and result['failure_type']=='manual_action_required'
     assert result['manual_action_required'] and not result['retryable'] and not result['items']
     assert result['page_url']=='https://www.douyin.com/search/%E4%B8%AD%E6%96%87%2Fabc'
-    assert follow(PublicRequest(platform='51job',action='search',query='Python'),get=g)['failure_type']=='manual_action_required'
-    assert g.renders==1
+    shell=follow(req,get=lambda *a,**kw:'<script src="app.js"></script>')
+    assert shell['failure_type']=='dynamic_content_unavailable' and not shell['items']
 
 
 def test_douyin_search_window_does_not_prove_relevance():

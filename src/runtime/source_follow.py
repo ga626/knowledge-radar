@@ -30,7 +30,7 @@ ACTIONS = {
     'bilibili':'popular author series replies','v2ex':'author replies',
     'youtube':'author series playlist',
     'nowcoder':'browse search detail replies','nowcoder_jobs':'browse search detail',
-    'nowcoder_feed':'browse search detail replies','51job':'browse search detail',
+    'nowcoder_feed':'browse search detail replies',
     'linkedin':'browse search detail','linkedin_posts':'search detail',
     'douyin':'browse search detail author topic','douyin_note':'browse search detail',
     'xiaoyuzhou':'browse search detail author',
@@ -47,7 +47,7 @@ def action_catalog(platform='',action=''):
 class PublicRequest(BaseModel):
     model_config=ConfigDict(extra='forbid', json_schema_extra={'x-kr-catalog':action_catalog()})
     platform: Literal['hn','stackoverflow','reddit','apple_podcasts','npm','github','sec','wayback','openalex','bilibili','v2ex','youtube',
-                      'nowcoder','nowcoder_feed','nowcoder_jobs','51job','linkedin','linkedin_posts','douyin','douyin_note','xiaoyuzhou']
+                      'nowcoder','nowcoder_feed','nowcoder_jobs','linkedin','linkedin_posts','douyin','douyin_note','xiaoyuzhou']
     action: Literal['latest','popular','jobs','browse','search','detail','answers','replies','history','author','topic',
                     'episodes','series','playlist','citations','references','compare','releases']
     query: str=Field(default='',max_length=300)
@@ -183,7 +183,7 @@ def follow(req, research_task_id='', *, get=None):
                 code=str(exc) if type(exc) is ValueError and str(exc).isascii() and str(exc).replace('_','').isalnum() else type(exc).__name__
                 result=dict(platform=req.platform,status='failed',failure_type=code,items=[],observed_at=at,retryable=False,
                             last_confirmed_count=len(seen),end_proven=False)
-                if req.platform in ('51job','douyin','douyin_note') and getattr(getter,'page_url',''):
+                if req.platform in ('douyin','douyin_note') and getattr(getter,'page_url',''):
                     result.update(action=req.action,page_url=getter.page_url,
                                   render_attempted=bool(getattr(getter,'render_attempted',False)),
                                   manual_action_required=code=='manual_action_required',
@@ -207,7 +207,7 @@ def follow(req, research_task_id='', *, get=None):
             if options:row['follow']=[dict(platform=req.platform,action=act,object_id=obj) for act,obj in options.items()]
             if row.get('version_id'):row['read']=dict(action='fetch',version_id=row['version_id'],task_id=research_task_id)
         resume=None
-        if kind in ('school_recommendations_only','local_filter_recommendations_only','homepage_job_links_only','search_page_job_links_unverified','search_page_links_unverified'):
+        if kind in ('school_recommendations_only','local_filter_recommendations_only','search_page_links_unverified'):
             blocked=kind
         if pending or (not blocked and pos is not None):
             resume=uuid.uuid4().hex
