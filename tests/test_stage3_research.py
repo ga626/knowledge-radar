@@ -96,9 +96,12 @@ def test_feedback_not_saturation_and_withdrawal(research):
     index.annotate(ResearchWrite(action='link',task_id=tid,question_id=q,version_id=ref['version_id'],relation='contradicts',rationale='evidence'),assets=assets)
     f=index.read(tid,view='feedback',assets=assets)
     assert f['unresolved_counterevidence'] and not f['questions_without_valid_links']
+    card=index.read(tid,view='notebook',query=q,assets=assets)['items'][0]
+    assert card['question']=='why?' and card['records']['opposing']['total']==1
     assets.withdraw(ref['source_id'])
     f=index.read(tid,view='feedback',assets=assets)
     assert f['questions_without_valid_links']==[q] and not f['unresolved_counterevidence']
+    assert index.read(tid,view='notebook',query=q,assets=assets)['items'][0]['records']['opposing']['total']==0
     assert f['semantic_saturation']=='not_computed' and f['stop_decision']=='agent_owned'
 
 

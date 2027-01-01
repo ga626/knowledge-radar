@@ -198,7 +198,7 @@ def test_twenty_short_stdio_sessions_preserve_supervised_generation(isolated):
                 async with stdio_client(params) as (reader, writer):
                     async with ClientSession(reader,writer) as session:
                         await session.initialize()
-                        assert len((await session.list_tools()).tools) == 27
+                        assert len((await session.list_tools()).tools) == 28
                         value = await session.call_tool('read_knowledge', {
                             'request': Fetch(action='fetch',version_id=item['version_id']).model_dump()})
                         assert not value.isError

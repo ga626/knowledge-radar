@@ -32,8 +32,17 @@ class ConfigureArchive(Contract):
     project_id: str = Field(min_length=1, max_length=200)
     project_name: str = Field(min_length=1, max_length=80)
     local_grant_id: str = Field(pattern="^[a-f0-9]{32}$")
-    vault_grant_id: str = Field(pattern="^[a-f0-9]{32}$")
-    vault_project_dir: str = Field(min_length=1, max_length=120)
+    vault_grant_id: str = Field(default="",pattern="^([a-f0-9]{32})?$")
+    vault_project_dir: str = Field(default="",max_length=120)
+    preview: bool = False
+    include_receipts: list[str] = Field(default_factory=list,max_length=100,description='仅补投预览中明确选定、未绑定的旧回执。默认只对新任务生效。')
+
+    @model_validator(mode='after')
+    def paired_grant(self):
+        if bool(self.vault_grant_id) != bool(self.vault_project_dir):
+            raise ValueError('vault_grant_and_directory_required_together')
+        return self
+
     enable_inbox: bool = False
 
 
@@ -274,7 +283,8 @@ class ResearchIntake:
             return {**result, "status": "not_configured",
                     "next_action": "configure_research_archive_with_authorized_targets"}
         unavailable = []
-        for side in ("local", "vault"):
+        result['local_only'] = not settings.vault_grant_id
+        for side in (("local", "vault") if settings.vault_grant_id else ("local",)):
             try:
                 grant = getattr(settings, side + "_grant_id")
                 root = self.store._grant(
@@ -294,9 +304,9 @@ class ResearchIntake:
             self.store._grant(
                 SimpleNamespace(grant_id=g, project_id=request.project_id)
             )
-            for g in [request.local_grant_id, request.vault_grant_id]
+            for g in [request.local_grant_id, request.vault_grant_id] if g
         ]
-        if roots[0] == roots[1]:
+        if len(roots)>1 and roots[0] == roots[1]:
             raise ValueError("distinct_local_and_vault_roots_required")
         leaf = request.vault_project_dir
         if (
@@ -306,7 +316,19 @@ class ResearchIntake:
             or "\\" in leaf
         ):
             raise ValueError("vault_project_directory_must_be_a_single_name")
-        self._check_vault_folder(roots[1], leaf)
+        if request.vault_grant_id:
+            self._check_vault_folder(roots[1], leaf)
+        if request.preview:
+            pending=[]
+            if self.enabled():
+                with closing(sqlite3.connect(self.store.db.resolve().as_uri()+'?mode=ro',uri=True)) as conn:
+                    pending=[dict(receipt_id=key,title=title,state=state,local_only=bool(local))
+                        for key,title,state,local in conn.execute("""SELECT id,json_extract(envelope,'$.title'),state,json_extract(envelope,'$.local_only')
+                        FROM intake_items WHERE project=? AND state IN ('queued','waiting_project','awaiting_summary')
+                        AND NOT EXISTS (SELECT 1 FROM intake_targets t WHERE t.id=intake_items.id) ORDER BY rowid LIMIT 101""",(request.project_id,))]
+            return dict(status='preview',local_only=not request.vault_grant_id,pending=pending[:100],truncated=len(pending)>100)
+        selected=set(request.include_receipts)
+        request=request.model_copy(update={'include_receipts':[]})
         self._ensure()
         folder = self.inbox_root / inbox_leaf(request.project_id)
         if request.enable_inbox:
@@ -318,17 +340,15 @@ class ResearchIntake:
                 "INSERT OR REPLACE INTO intake_projects VALUES (?,?)",
                 (request.project_id, request.model_dump_json()),
             )
-            conn.execute(
-                """INSERT OR IGNORE INTO intake_targets
-                            SELECT id, ? FROM intake_items WHERE project=? AND state IN ('queued','waiting_project','awaiting_summary')""",
-                (request.model_dump_json(), request.project_id),
-            )
-            conn.execute(
-                "UPDATE intake_items SET due=0 WHERE project=? AND state='waiting_project'",
-                (request.project_id,),
-            )
+            for key in selected:
+                cur=conn.execute("""INSERT OR IGNORE INTO intake_targets SELECT id, ? FROM intake_items
+                    WHERE project=? AND id=? AND state IN ('queued','waiting_project','awaiting_summary')""",
+                    (request.model_dump_json(),request.project_id,key))
+                if not cur.rowcount:
+                    raise ValueError('receipt_not_pending_or_already_bound')
+                conn.execute("UPDATE intake_items SET due=0 WHERE id=? AND state='waiting_project'",(key,))
         return {
-            "status": "configured",
+            "status": "configured", "local_only":not request.vault_grant_id, "history_selected":len(selected),
             "project_id": request.project_id,
             "inbox": str(folder) if request.enable_inbox else None,
         }
@@ -406,10 +426,13 @@ class ResearchIntake:
             if target_pinned:
                 reason = "project_configured_delivery_pending"
                 action["next_action"] = "await_original_delivery"
+            elif self.config(project):
+                reason = 'history_not_selected'
+                action['next_action'] = 'preview_and_select_pending_receipts'
             else:
                 action["next_action"] = "configure_research_archive_with_authorized_targets"
             details = {**details, **action, "project_id": project,
-                       "missing_fields": [] if target_pinned else ["local_grant_id", "vault_grant_id", "vault_project_dir"]}
+                       "missing_fields": [] if target_pinned else (["include_receipts"] if reason=="history_not_selected" else ["local_grant_id"])}
         if (
             state in {"delivered", "local_only"}
             and details.get("completion") != "complete"
@@ -473,14 +496,13 @@ class ResearchIntake:
                 previous = self._owners(conn, request.project_id, task, request.previous_version)
                 if request.version == request.previous_version or len(previous) != 1 or json.loads(previous[0][1])['result_state'] == 'awaiting_summary':
                     raise ValueError('previous_version_not_found_or_ambiguous')
-            conn.execute(
+            inserted=conn.execute(
                 "INSERT OR IGNORE INTO intake_items VALUES (?,?,?,?,?,'queued','',0)",
                 (key, request.project_id, task, fingerprint, body),
             )
-            conn.execute(
-                "INSERT OR IGNORE INTO intake_targets SELECT ?, settings FROM intake_projects WHERE project=?",
-                (key, request.project_id),
-            )
+            if inserted.rowcount:
+                conn.execute("INSERT OR IGNORE INTO intake_targets SELECT ?, settings FROM intake_projects WHERE project=?",
+                             (key,request.project_id))
             fixed, previous = conn.execute(
                 "SELECT fingerprint,envelope FROM intake_items WHERE id=?", (key,)
             ).fetchone()
@@ -570,6 +592,8 @@ class ResearchIntake:
         bound = self.archive._context(task)
         if not settings and not bound:
             return "waiting_project", "configure_project_destinations"
+        if settings and not settings.vault_grant_id and not bound:
+            request = request.model_copy(update={'local_only':True})
         existing = ledger._read(task)
         if request.research_task_id and not existing:
             raise ValueError("specified_research_task_does_not_exist")
@@ -760,7 +784,8 @@ def native_registration(item):
 
     intake = ResearchIntake(DeliveryStore())
     project = item.get("project_id")
-    if not project or not intake.config(project):
+    target=intake.config(project) if project else None
+    if not target:
         return {
             "status": "context_pending",
             "missing_fields": (["project_id"] if not project else []) + ["local_grant_id", "local_report_path"],
@@ -778,7 +803,7 @@ def native_registration(item):
         source_class="kr_native",
         title=item.get("display_title") or item["objective"][:80],
         occurred_at=item["created_at"],
-        local_only=bool(item.get("archive_local_only")),
+        local_only=bool(item.get("archive_local_only") or not target.vault_grant_id),
         result_state="awaiting_summary",
     )
     try:
@@ -892,7 +917,8 @@ def native_closeout(item, report_path, *, store=None, summary_text="", delivery=
                 or (bound and not bound.get("vault_grant_id"))
             ),
             result_state=delivery.result_state if delivery else (
-                "partial" if item.get("status") == "recorded_with_gaps" else "completed"
+                "partial" if item.get("status") == "recorded_with_gaps" else (
+                    "completed" if summary_text.strip() else "awaiting_summary")
             ),
         )
         return intake.receive(request, defer=defer, native_batches=batches)

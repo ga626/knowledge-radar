@@ -1306,6 +1306,8 @@ class ResearchArchive:
         nav_title='选取资料' if record.get('role')=='selection' else '资料导航'
         nav=self._display_path(root,folder,['selection-navigation',key] if record.get('role')=='selection' else ['current-navigation',context['project_id'],context['task_id']],nav_title,suffix='.md').name
         entries={}
+        from datetime import datetime as utc_datetime, timezone as utc_zone
+        source_map={}
         selected=set(self._members(key)) if record.get('role')=='selection' else None
         with self._connection() as c:
             for raw_part,raw_record,part_round in c.execute("SELECT p.payload,r.payload,p.round_id FROM archive_parts p JOIN archive_rounds r ON r.id=p.round_id WHERE r.task_id=? AND (p.round_id=? OR json_extract(r.payload,'$.status')='local_committed') ORDER BY r.rowid,p.ordinal",(context['task_id'],key)):
@@ -1316,12 +1318,27 @@ class ResearchArchive:
                 if prior.get('file_records',{}).get(part['file']):
                     part['file']=os.path.relpath(prior['file_records'][part['file']]['path'],folder)
                 entries.setdefault(part['file'],part)
+                # One volume can hold many independent sources, or only part of one.
+                # Never export private archive paths, metadata or cross-directory links.
+                fields=('source_id','version_id','text_version_id','file','export_start','export_end',
+                        'raw_start','raw_end','part_sha256','captured_at')
+                name=part['file']
+                if (all(k in part for k in fields) and name.endswith('.md') and
+                        not any(c in name for c in '/\\:\r\n') and Path(name).name==name):
+                    mapping={k:part[k] for k in fields}
+                    mapping['captured_at']=utc_datetime.fromtimestamp(part['captured_at'],utc_zone.utc).isoformat()
+                    source_map[(name,part['export_start'],part['version_id'])]=mapping
         lines=[f'# {nav_title}', '', '项目：'+context['project_name'], '任务：'+context['task_title'], '',
             '以下为来源全文或可读转译，综合判断请看总报告。未被报告引用的资料同样保留。', '']
         for name,part in sorted(entries.items(),key=lambda item:(item[1].get('source_label',''),item[0])):
             lines.append(f'- [{name.removesuffix(".md")}]({quote(name)})')
         if skipped:
             lines.extend(['','未进入人读正文的资产（原件仍在 KR）：']+[f'- {reason}：{number} 项' for reason,number in skipped.items()])
+        # Old in-flight plans are immutable; preserve their exact navigation bytes.
+        if source_map and (not record.get('file_hashes') or '```kr-source-map-v1' in record.get('navigation_text','')):
+            lines.extend(['','```kr-source-map-v1'])
+            lines.extend(json.dumps(source_map[k],ensure_ascii=True,separators=(',',':')) for k in sorted(source_map))
+            lines.append('```')
         navigation_text='\n'.join(lines)+'\n'
         _stage_file(staging/nav,navigation_text.encode());hashes[nav]=_hash_file(staging/nav)
         record.update(navigation_text=navigation_text,task_id=context['task_id']);self._round_save(key,record)

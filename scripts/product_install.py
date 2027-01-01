@@ -792,7 +792,7 @@ def restore_selected_runtime_components(program: Path, runtime: Path, data_root:
     env = dict(os.environ)
     env["PLAYWRIGHT_BROWSERS_PATH"] = str(data_root / "playwright")
     packages = {
-        "media_downloader": ("import yt_dlp", ("yt-dlp>=2024.8.6",)),
+        "media_downloader": ("import yt_dlp; from importlib.metadata import version; assert tuple(map(int,version('yt-dlp').split('.')[:2])) >= (2025,1)", ("yt-dlp>=2025.1",)),
     }
     for capability, (check_code, requirements) in packages.items():
         if not _capability_enabled(data_root, capability):
@@ -909,7 +909,7 @@ def capability_plan(install_root: Path, capability: str) -> dict[str, Any]:
             "may_use_paid_api": False,
             "restart_required": False,
             "target": tree_summary(target),
-            "command": ["python", "-m", "pip", "install", "yt-dlp>=2024.8.6"],
+            "command": ["python", "-m", "pip", "install", "yt-dlp>=2025.1"],
             "boundary": "只安装本地媒体下载运行时；实际任务仍遵守内容访问规则，不会自动发起下载。",
         }
     else:
@@ -1028,7 +1028,7 @@ def capability_apply(install_root: Path, capability: str, confirmation: str) -> 
                 "--disable-pip-version-check",
                 "--no-input",
                 "--prefer-binary",
-                "yt-dlp>=2024.8.6",
+                "yt-dlp>=2025.1",
             ],
             cwd=program,
             env=dict(os.environ),

@@ -1,0 +1,147 @@
+"""Bounded public requests; no private browser, paid fallback or redirect following."""
+from __future__ import annotations
+from datetime import datetime, timezone
+import json
+import hashlib
+import time
+import uuid
+from urllib.parse import urlsplit
+from typing import Literal
+import httpx
+from pydantic import BaseModel, ConfigDict, Field
+from runtime.execution_context import check_execution
+from runtime.proxy_config import http_client
+from runtime.operation_checkpoint import OperationCheckpoint
+from runtime.paths import runtime_state_dir
+from runtime.file_write_lock import file_write_lock
+from kr_core.evidence_assets import EvidenceAssets
+from collectors.platform.public_catalog import catalog
+
+
+class PublicRequest(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    platform: Literal['hn','stackoverflow','reddit','apple_podcasts','npm','github','sec','wayback','openalex','bilibili','v2ex','youtube',
+                      'nowcoder','nowcoder_feed','nowcoder_jobs','51job','linkedin','linkedin_posts','douyin','douyin_note','xiaoyuzhou']
+    action: Literal['latest','popular','jobs','browse','search','detail','answers','replies','history','author','topic',
+                    'episodes','series','playlist','citations','references','compare','releases']
+    query: str=Field(default='',max_length=300)
+    object_id: str=Field(default='',max_length=500)
+    region: str=Field(default='',max_length=100)
+    limit: int=Field(default=10,ge=1,le=50)
+    cursor: str=Field(default='',pattern=r'^([0-9a-f]{32})?$')
+
+
+class PublicGet:
+    has_next=False
+    backoff=0
+
+    def __call__(self,url,*,html=False):
+        check_execution()
+        if urlsplit(url).scheme!='https':raise ValueError('https_required')
+        with http_client(timeout=12,follow_redirects=False) as client:
+            with client.stream('GET',url,headers={'User-Agent':'KnowledgeRadar public research/1.0'}) as r:
+                if r.status_code!=200:raise ValueError('http_'+str(r.status_code))
+                self.has_next='next' in r.links
+                data=bytearray();deadline=time.monotonic()+25
+                for chunk in r.iter_bytes(65536):
+                    check_execution()
+                    if len(data)+len(chunk)>12*1024*1024:raise ValueError('catalog_response_too_large')
+                    if time.monotonic()>deadline:raise ValueError('catalog_time_budget')
+                    data.extend(chunk)
+                if html:
+                    if 'html' not in r.headers.get('Content-Type',''):raise ValueError('unexpected_content_type')
+                    return bytes(data).decode(r.encoding or 'utf-8')
+                result=json.loads(data)
+                if isinstance(result,dict):self.backoff=int(result.get('backoff',0))
+                return result
+
+
+def _store(rows,scope,site,tid):
+    from runtime.research_ledger import _read
+    assets=EvidenceAssets()
+    for row in rows:
+        check_execution()
+        body=row.pop('body','')
+        if not body.strip():continue
+        ref=assets.put(row['url'],body,kind='description' if scope=='description_not_media' else 'content',
+            title=row['title'],metadata={'coverage':scope,'extractor':site+'/public-v1',
+                      'catalog_object_key':site+':'+row['object_id']})
+        if tid:
+            assets.reference_many([ref['version_id']],tid,project_id=(_read(tid) or {}).get('project_id',''),task_id=tid)
+        row.update(version_id=ref['version_id'],source_id=ref['source_id'],total_chars=len(body))
+
+
+def _available(result):
+    # Never use a checkpoint as permission to recover withdrawn material.
+    rows=[]
+    for row in result.get('items',[]):
+        if row.get('version_id'):
+            try:EvidenceAssets(read_only=True).fetch(row['version_id'],max_chars=1)
+            except (OSError,ValueError):continue
+        rows.append(row)
+    if len(rows)==len(result.get('items',[])):return result
+    return {**result,'status':'partial','items':rows,'returned_count':len(rows),
+            'stop_reason':'unavailable_version','end_proven':False}
+
+
+def follow(req, research_task_id='', *, get=None):
+    from runtime.research_ledger import _read
+    if research_task_id and not _read(research_task_id):raise ValueError('unknown_research_task')
+    getter=get or PublicGet()
+    digest=hashlib.sha256(req.model_dump_json(exclude={'cursor'}).encode()).hexdigest()
+    actor='anonymous'
+    if req.platform=='youtube':
+        from collectors.platform.youtube import youtube_api_key
+        if not youtube_api_key():return dict(status='failed',failure_type='youtube_api_key_missing',items=[],request_executed=False)
+        actor=hashlib.sha256(youtube_api_key().encode()).hexdigest()
+    scope=dict(task=research_task_id,query_hash=digest,actor=actor,contract=1)
+    root=runtime_state_dir()/'public-catalog'
+    def checkpoint(token):
+        return OperationCheckpoint(root,{'token':token},scope,max_age_s=None)
+    token=req.cursor or uuid.uuid4().hex
+    state=checkpoint(token)
+    with file_write_lock(state.path.with_suffix('.inflight')):
+        saved=state.read()
+        if req.cursor and not saved:raise ValueError('cursor_scope_or_version_mismatch')
+        if saved.get('inflight'):return dict(status='failed',failure_type='request_outcome_unknown',retryable=False)
+        if saved and saved.get('expires',0)<time.time():raise ValueError('cursor_expired_restart_with_overlap')
+        if 'receipt' in saved:
+            return _available({**saved['receipt'],'reused':True})
+        if time.time()<saved.get('resume_after',0):return dict(status='pending',resume_after=saved['resume_after'],next_cursor=token)
+        seen=set(saved.get('seen',[]));pending=saved.get('pending',[])
+        pos=saved.get('position');at=saved.get('observed_at')
+        kind=saved.get('kind','');blocked=None;duplicates=0
+        if not pending:
+            state.write(dict(inflight=True))
+            try:
+                at=datetime.now(timezone.utc).isoformat()
+                rows,pos,kind=catalog(req,pos,getter)
+                unique=[]
+                for row in rows:
+                    ident=row['object_id']
+                    if ident in seen:duplicates+=1;continue
+                    seen.add(ident);unique.append(row)
+                if (rows or pos is not None) and not unique:blocked='no_progress'
+                if kind in ('not_found','no_closest_snapshot'):blocked=kind
+                if req.action=='detail' and not unique:blocked='detail_not_returned'
+                if len(unique)>20000:raise ValueError('collection_too_large')
+                _store(unique,kind,req.platform,research_task_id)
+                pending=unique
+            except (httpx.HTTPError,ValueError,KeyError,TypeError,IndexError,AttributeError,OverflowError,LookupError) as exc:
+                code=str(exc) if type(exc) is ValueError and str(exc).isascii() and str(exc).replace('_','').isalnum() else type(exc).__name__
+                result=dict(platform=req.platform,status='failed',failure_type=code,items=[],observed_at=at,retryable=False,
+                            last_confirmed_count=len(seen),end_proven=False)
+                state.write(dict(receipt=result,expires=time.time()+1800));return result
+        batch,pending=pending[:req.limit],pending[req.limit:]
+        resume=None
+        if not blocked and (pending or pos is not None):
+            resume=uuid.uuid4().hex
+            checkpoint(resume).write(dict(position=pos,seen=sorted(seen),pending=pending,kind=kind,observed_at=at,
+                expires=time.time()+1800,resume_after=max(saved.get('resume_after',0),time.time()+getattr(getter,'backoff',0))))
+        result=dict(platform=req.platform,action=req.action,status='partial' if blocked else 'ok',scope=kind,observed_at=at,
+                    requested_limit=req.limit,items=batch,returned_count=len(batch),pending_count=len(pending),duplicates=duplicates,
+                    next_cursor=resume,stop_reason=blocked or ('continue' if resume else 'no_more_confirmed_positions'),
+                    end_proven=not blocked and not resume and kind in {'site_page','listed_ids','published_versions','references','immediate_children_only'},
+                    coverage='returned_window_not_population')
+        state.write(dict(receipt=result,expires=time.time()+1800))
+        return _available(result)

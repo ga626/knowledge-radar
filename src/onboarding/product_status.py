@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sqlite3
 from runtime.process import silent_subprocess_run
+from runtime.dependency_preflight import media_downloader_ready as downloader_ready
 import sys
 import time
 from typing import Any
@@ -220,7 +221,7 @@ def optional_capabilities() -> list[dict[str, Any]]:
         )
         for path in browser_root.glob(pattern)
     )
-    media_downloader_ready = bool(importlib.util.find_spec("yt_dlp"))
+    media_downloader_ready = downloader_ready()
     from runtime.optional_media import component_plan
     from runtime.model_roles import ASR_COMPONENT
 
@@ -418,7 +419,7 @@ def local_component_catalog() -> dict[str, Any]:
 
 
 def node_component_status():
-    executable=shutil.which('node')
+    executable=os.environ.get('KR_NODE_EXE') or shutil.which('node')
     if not executable:return {'status':'not_installed','label':'尚未安装（需要≥20.18.1）'}
     try:
         import re
@@ -829,7 +830,7 @@ def _reading_steps(snapshot: dict[str, Any]) -> dict[str, list[tuple[str, str]]]
 
     configured = _configured_keys(snapshot)
     captions = importlib.util.find_spec('youtube_transcript_api') is not None
-    downloader = importlib.util.find_spec('yt_dlp') is not None
+    downloader = downloader_ready()
     asr = component_plan(ASR_COMPONENT)
     return {
         'research_sources': [

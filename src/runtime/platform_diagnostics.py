@@ -184,7 +184,7 @@ def operation_observation(tool, arguments, result):
     meta=obj(result.get('metadata'))
     if tool in _SEARCH:
         if result.get('items'):
-            limited=(status=='partial' or meta.get('complete') is False or meta.get('fallback_used')
+            limited=(outcome!='unobserved' or status=='partial' or meta.get('complete') is False or meta.get('fallback_used')
                      or meta.get('coverage')=='visible_cards_only' or result.get('fallback_from') or result.get('error'))
             states['search']='partial' if limited else 'candidates'
         else:
@@ -201,17 +201,17 @@ def operation_observation(tool, arguments, result):
             elif phase in ('failed','missing','blocked') and signal.get('requested'):
                 states[op]='blocked'
             if result.get(part) or phase in ('acquired','complete'):
-                limited=(signal.get('coverage')=='partial' or (op=='comments' and result.get('comments_complete') is False)
+                limited=(outcome!='unobserved' or phase in ('pending','queued','running','failed','blocked','missing') or signal.get('coverage')=='partial' or (op=='comments' and result.get('comments_complete') is False)
                          or (op=='detail' and (result.get('body_complete') is False or obj(result.get('detail_quality')).get('coverage')=='limited')))
                 states[op]='partial' if limited else 'observed'
         if 'comments' in states and result.get('comments_empty_confirmed'):
             states['comments']='empty'
         if 'salary' in states and 'salary_claim_allowed' in result:
             states['salary']='observed' if result['salary_claim_allowed'] and result.get('salary') else 'unconfirmed'
-        if 'media' in states and result.get('media_manifest'):states['media']='observed'
+        if 'media' in states and result.get('media_manifest'):states['media']='manifest_only'
         if 'transcript' in states and not result.get('transcript'):
             tr=obj(result.get('transcript_metadata')) or obj(result.get('transcript_result'))
             if tr.get('failure_type')=='verification_required':states['transcript']='needs_interaction'
             elif tr.get('status') in ('failed','blocked','error','missing'):states['transcript']='blocked'
             elif tr.get('status')=='skipped':states['transcript']='skipped'
-    return {'platform':key,'scope':'this_result_only','states':states}
+    return {'platform':key,'scope':'this_result_only','states':states,**({'operation_outcome':outcome} if outcome!='unobserved' else {})}

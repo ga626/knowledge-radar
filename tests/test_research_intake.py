@@ -68,7 +68,9 @@ def test_three_sources_and_mixed_tools(workspace, actor):
     data = fields(actor, tools=["Codex", "Plugin"])
     result = dispatch(store, "receive_research", **data)
     assert result["durably_received"] and result["status"] == "waiting_project"
-    dispatch(store, "configure_research_archive", **settings)
+    preview=dispatch(store,"configure_research_archive",preview=True,**settings)
+    assert preview['pending'][0]['receipt_id']==result['receipt_id']
+    dispatch(store, "configure_research_archive", include_receipts=[result['receipt_id']], **settings)
     ResearchIntake(store).maintain()
     result = dispatch(store, "receive_research", **data)
     assert (
@@ -325,7 +327,9 @@ def test_competing_producers_claim_one_receipt(workspace):
         assert sorted(pool.map(submit,['a','b']))==['use_original_delivery_identity','waiting_project']
     info=ResearchIntake(store).diagnostics('p','race')
     assert info['versions'][0]['count']==1 and info['target']=='not_configured'
-    dispatch(store,'configure_research_archive',**settings)
+    preview=dispatch(store,'configure_research_archive',preview=True,**settings)
+    assert len(preview['pending'])==1
+    dispatch(store,'configure_research_archive',include_receipts=[preview['pending'][0]['receipt_id']],**settings)
     ResearchIntake(store).maintain()
     assert len(list(vault.rglob('总报告.md')))==1
 
@@ -381,6 +385,9 @@ def test_list_targets_detects_revocation_and_never_replays(workspace):
     assert dispatch(store, 'list_targets')['status'] == 'project_required'
     pending = ResearchIntake(store).status(waiting['receipt_id'])
     assert pending['status'] == 'waiting_project'
+    assert pending['next_action']=='preview_and_select_pending_receipts'
+    dispatch(store,'configure_research_archive',include_receipts=[waiting['receipt_id']],**settings)
+    pending=ResearchIntake(store).status(waiting['receipt_id'])
     assert pending['next_action'] == 'await_original_delivery'
     assert pending['archive']['missing_fields'] == []
     assert not list(local.iterdir()) and not list(vault.iterdir())
@@ -423,3 +430,19 @@ def test_native_automatic_batches_roundtrip_and_replay(workspace):
     assert native_closeout(item,str(report),store=store,delivery=delivery)['receipt_id']==receipt['receipt_id']
     assert receipt['status']=='delivered', receipt
     assert any(p.read_text('utf-8').endswith('END') or 'END' in p.read_text('utf-8') for p in vault.rglob('*.md'))
+
+
+def test_local_default_and_explicit_history(workspace):
+    store,local,vault,settings=workspace
+    old=dispatch(store,'receive_research',**fields())
+    config={k:v for k,v in settings.items() if not k.startswith('vault')}
+    dispatch(store,'configure_research_archive',**config)
+    assert dispatch(store,'list_targets',project_id='p')['local_only']
+    assert dispatch(store,'receive_research',**fields())['status']=='waiting_project'
+    new=dispatch(store,'receive_research',**{**fields(),'source_task_id':'two'})
+    assert new['status']=='local_only' and len(list(local.glob('*.md')))==1
+    assert not list(vault.rglob('*.md'))
+    dispatch(store,'configure_research_archive',include_receipts=[old['receipt_id']],**settings)
+    ResearchIntake(store).maintain()
+    assert len(list(vault.rglob('总报告.md')))==1
+    assert dispatch(store,'receive_research',**{**fields(),'source_task_id':'two'})['status']=='local_only'

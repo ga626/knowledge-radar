@@ -131,11 +131,14 @@ def _topic_item(topic):
     if not isinstance(topic,dict) or not topic.get('id') or not topic.get('title'):raise ValueError('topic_schema')
     return {'id':str(topic['id']),'title':str(topic['title']),'desc':str(topic.get('content') or '')[:500],
         'url':BASE+'/t/'+str(topic['id']),'author':(topic.get('member') or {}).get('username',''),
-        'replies':topic.get('replies',0),'created':topic.get('created'),'platform':'V2EX',
+        'replies':topic.get('replies'),'created':topic.get('created'),'platform':'V2EX',
         'content_type':'community_discussion_candidate','source':'official_api','job_verified':False}
 
 
-def community(node, keyword='', limit=10, city=''):
+def community(node, keyword='', limit=10, city='', *, number=1, offset=0):
+    has_next=False
+    if number<1 or offset<0 or (node in {'hot','latest'} and number!=1):
+        return {**_failure('invalid_window'),'request_executed':False}
     if not re.fullmatch('[a-zA-Z0-9_]{1,40}', node):
         return {**_failure('invalid_node'), 'metadata':{'scope':'community_node'}, 'request_executed':False}
     try:
@@ -146,7 +149,8 @@ def community(node, keyword='', limit=10, city=''):
                     raise ValueError('topic_schema')
                 rows = [_topic_item(t) for t in body if isinstance(t,dict) and str(t.get('id','')).isdigit()]
             else:
-                page = _get(client, '/go/'+node)
+                page = _get(client, '/go/'+node+('?p='+str(number) if number>1 else ''))
+                has_next=bool(BeautifulSoup(page.text,'lxml').select_one('a.page_normal[href*="p='+str(number+1)+'"],a[rel="next"]'))
                 rows = _parse_v2ex_jobs_html(page.text, BASE+'/go/'+node, limit=100)
                 if not rows and not BeautifulSoup(page.text,'lxml').select_one('#TopicsNode'):
                     raise ValueError('node_schema')
@@ -156,9 +160,13 @@ def community(node, keyword='', limit=10, city=''):
             if keyword.casefold() in text.casefold() and _city_matches(text,city):
                 items.append({**row,'content_type':'community_discussion_candidate','job_verified':False,
                               'market_claim_allowed':False,'salary_claim_allowed':False})
-        items = items[:limit]
+        count=len(items)
+        if offset>count:return {**_failure('window_changed_restart_with_overlap'),'items':[]}
+        items = items[offset:offset+limit]
+        continuation=({'v2ex_page':number,'v2ex_offset':offset+len(items)} if offset+len(items)<count else
+                      {'v2ex_page':number+1,'v2ex_offset':0} if has_next else None)
         return {'platform':'V2EX','items':items,'total':len(items),'status':'ok' if items else 'empty',
-                'metadata':{'node':node,'coverage':'filtered_public_page','source_exhausted':False}}
+                'metadata':{'node':node,'continuation':continuation,'page':number,'offset':offset,'coverage':'filtered_public_page','source_exhausted':False}}
     except (ValueError,TypeError,AttributeError,httpx.HTTPError) as exc:
         error = _error(exc)
         error.update(metadata={'scope':'community_node','node':node})

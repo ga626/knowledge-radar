@@ -162,14 +162,22 @@ def _number(value: Any) -> int:
         return 0
 
 
-def _heat_score(raw: Dict[str, Any]) -> Tuple[float, Dict[str, int]]:
+def _heat_score(raw: Dict[str, Any]) -> Tuple[float, Dict[str, int | None]]:
     stats = raw.get("stats") if isinstance(raw.get("stats"), dict) else {}
-    view = _number(raw.get("video_play_count") or raw.get("play") or raw.get("view") or stats.get("view"))
-    like = _number(raw.get("liked_count") or raw.get("like") or stats.get("like"))
-    coin = _number(raw.get("video_coin_count") or raw.get("coin") or stats.get("coin"))
-    favorite = _number(raw.get("video_favorite_count") or raw.get("favorite") or stats.get("favorite"))
-    reply = _number(raw.get("video_comment") or raw.get("reply") or stats.get("reply"))
-
+    def count(*keys):
+        for value in [*(raw.get(key) for key in keys), stats.get(keys[-1])]:
+            if value is None or value == '':
+                continue
+            try:
+                n = int(value)
+                return n if n >= 0 else None
+            except (ValueError,TypeError,OverflowError):
+                return None
+        return None
+    observed = dict(view=count('video_play_count','play','view'),like=count('liked_count','like'),
+                    coin=count('video_coin_count','coin'),favorite=count('video_favorite_count','favorite'),
+                    reply=count('video_comment','reply'))
+    view,like,coin,favorite,reply = (n or 0 for n in observed.values())
     score = 0.0
     if view >= 1_000_000:
         score += 1.2
@@ -188,13 +196,7 @@ def _heat_score(raw: Dict[str, Any]) -> Tuple[float, Dict[str, int]]:
     if reply >= 500:
         score += 0.2
 
-    return score, {
-        "view": view,
-        "like": like,
-        "coin": coin,
-        "favorite": favorite,
-        "reply": reply,
-    }
+    return score, observed
 
 
 def _transcript_coverage(transcript_len: int, duration_min: float, transcript: str) -> Dict[str, Any]:

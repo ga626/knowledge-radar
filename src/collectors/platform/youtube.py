@@ -269,8 +269,8 @@ def get_youtube_detail(video_id_or_url: str, *, include_transcript: bool = True,
                     author=snippet.get("channelTitle", ""), channel_id=snippet.get("channelId", ""),
                     published_at=snippet.get("publishedAt", ""), stats=stats,
                     duration_original=(item.get("contentDetails") or {}).get("duration", ""),
-                    video_play_count=_int_or_zero(stats.get("viewCount")), liked_count=_int_or_zero(stats.get("likeCount")),
-                    video_comment=_int_or_zero(stats.get("commentCount")), cover=_best_thumbnail(snippet.get("thumbnails") or {}),
+                    video_play_count=_optional_count(stats.get("viewCount")), liked_count=_optional_count(stats.get("likeCount")),
+                    video_comment=_optional_count(stats.get("commentCount")), cover=_best_thumbnail(snippet.get("thumbnails") or {}),
                     metadata={"video_id": video_id, "source": "youtube_videos_list", "strategy": "http_api"})
                 from kr_core.content_contracts import duration_seconds
                 detail["duration"] = duration_seconds(detail["duration_original"])
@@ -515,11 +515,12 @@ def _best_thumbnail(thumbnails: Dict) -> str:
     return ""
 
 
-def _int_or_zero(value) -> int:
+def _optional_count(value) -> int | None:
     try:
-        return int(value or 0)
-    except Exception:
-        return 0
+        count = int(value)
+        return count if count >= 0 else None
+    except (TypeError,ValueError,OverflowError):
+        return None
 
 
 def _youtube_error(message: str, *, error_type: str = "request_failed", url: str = "") -> Dict:
@@ -679,3 +680,34 @@ def deep_analyze_youtube(video_id, basic_info, research_session_id='', scope_opt
     from runtime.video_tasks import submit_video_detail
     return submit_video_detail('YouTube', canonical_youtube_url(video_id),
         research_session_id=research_session_id, scope=(scope_options or {}).get('task_scope'), deep=True)
+
+
+def channel_directory(action, key, size, position):
+    """Resolve a channel to its uploads, or page a specific playlist. Never use a search approximation."""
+    from .public_catalog import item, require, checked
+    from runtime.execution_context import check_execution
+    if action not in ('author','playlist','series'):raise ValueError('action_not_supported')
+    require(key,r'[A-Za-z0-9_-]{8,128}')
+    def once(resource, **values):
+        check_execution()
+        url=YOUTUBE_API_BASE+'/'+resource
+        try:
+            return _youtube_get_once(url,values,api_key=youtube_api_key(),timeout_s=12,proxy=get_httpx_proxy(url))
+        except RuntimeError as exc:
+            raise ValueError('youtube_directory_rejected') from exc
+    if action=='author':
+        rows=once('channels',part='contentDetails,snippet',id=key)['items']
+        if not rows:return [],None,'not_found'
+        row=checked(rows[0],'id',key)
+        uploads=row['contentDetails']['relatedPlaylists']['uploads']
+        return [item(uploads,row['snippet']['title'],'https://www.youtube.com/playlist?list='+uploads,channel=key)],None,'uploads_playlist'
+    listing=action=='series'
+    data=once('playlists' if listing else 'playlistItems',part='snippet',maxResults=size,
+              **({'channelId':key} if listing else {'playlistId':key}),**({'pageToken':position} if position else {}))
+    rows=[]
+    for row in data['items']:
+        info=checked(row['snippet'],'channelId' if listing else 'playlistId',key)
+        ident=row['id'] if listing else info['resourceId']['videoId']
+        link='https://www.youtube.com/playlist?list='+ident if listing else canonical_youtube_url(ident)
+        rows.append(item(ident,info['title'],link,parent=key,position=info.get('position'),published=info.get('publishedAt')))
+    return rows,data.get('nextPageToken'),'playlists' if listing else 'video_directory_not_transcript'

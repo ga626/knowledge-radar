@@ -111,10 +111,10 @@ def legacy_search_bilibili(keyword: str, page_size: int = 10, page: int = 1) -> 
                         "author": item.get("author", ""),
                         "desc": (item.get("description") or item.get("desc") or "")[:200],
                         "platform": "B站",
-                        "play": item.get("play", 0),
-                        "like": item.get("like", 0),
-                        "reply": item.get("review", item.get("reply", 0)),
-                        "favorite": item.get("favorites", item.get("favorite", 0)),
+                        "play": item.get("play"),
+                        "like": item.get("like"),
+                        "reply": item.get("review", item.get("reply")),
+                        "favorite": item.get("favorites", item.get("favorite")),
                         "duration": item.get("duration", ""),
                         "published_at": item.get("pubdate", ""),
                         "metadata": {
@@ -182,12 +182,12 @@ def get_bilibili_info(bvid: str) -> Optional[Dict]:
                         for section in (d.get('ugc_season') or {}).get('sections') or []
                         for row in section.get('episodes') or [] if row.get('bvid')]},
                 "stats": stat,
-                "video_play_count": stat.get("view", 0),
-                "liked_count": stat.get("like", 0),
-                "video_coin_count": stat.get("coin", 0),
-                "video_favorite_count": stat.get("favorite", 0),
-                "video_share_count": stat.get("share", 0),
-                "video_comment": stat.get("reply", 0),
+                "video_play_count": stat.get("view"),
+                "liked_count": stat.get("like"),
+                "video_coin_count": stat.get("coin"),
+                "video_favorite_count": stat.get("favorite"),
+                "video_share_count": stat.get("share"),
+                "video_comment": stat.get("reply"),
             }
     except Exception as e:
         log.warning(f"获取视频信息失败: {e}")

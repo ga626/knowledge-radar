@@ -47,7 +47,7 @@ def test_mcp_catalog_does_not_launch_kernel(tmp_path, monkeypatch, active):
             async with ClientSession(reader, writer) as session:
                 await session.initialize()
                 tools = await session.list_tools()
-                assert len(tools.tools) == 27
+                assert len(tools.tools) == 28
                 runtime = await session.call_tool('health_check', {'mode': 'runtime', 'wait_seconds': 0})
                 assert not runtime.isError
                 runtime_value = runtime.structuredContent.get('result', runtime.structuredContent)
@@ -55,7 +55,7 @@ def test_mcp_catalog_does_not_launch_kernel(tmp_path, monkeypatch, active):
                 capabilities = await session.call_tool('get_capabilities', {'summary': True})
                 assert not capabilities.isError
                 catalog = capabilities.structuredContent.get('result', capabilities.structuredContent)
-                assert catalog['tool_count'] == 27
+                assert catalog['tool_count'] == 28
                 assert catalog['runtime']['automatic_replay'] is False
                 result = await session.call_tool('health_check', {'mode': 'summary'})
                 assert result.isError
@@ -248,7 +248,7 @@ def probe_os_user_task_starts_kernel_outside_restrictive_stdio_job(tmp_path):
         ready=wait_for(client.status,lambda value:value['status']=='ready')
         generation=ready['generation']
         assert ready['supervision']['state']=='ready'
-        assert client.call('get_capabilities',{'summary':True})['tool_count']==27
+        assert client.call('get_capabilities',{'summary':True})['tool_count']==28
         # 发起者Job早已关闭，内核/管理器仍为原代际。
         assert client.descriptor()['generation']==generation
     finally:
