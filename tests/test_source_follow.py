@@ -309,3 +309,56 @@ def test_douyin_search_window_does_not_prove_relevance():
     r=follow(req,get=lambda *a,**kw:'<a href="/video/123">unrelated</a>')
     assert r['status']=='partial' and r['scope']=='search_page_links_unverified'
     assert not r['end_proven'] and r['items'][0]['follow'][0]['object_id']=='123'
+
+
+def test_natural_directory_options_keep_subtypes_and_avoid_ascii_collisions():
+    from runtime.source_follow import suggested_routes
+    assert set(suggested_routes('牛客校招、领英帖子、B 站'))=={
+        'nowcoder_jobs','nowcoder_feed','nowcoder','linkedin','linkedin_posts','bilibili'}
+    assert not suggested_routes('secondary technical')
+    assert set(suggested_routes('douyin_note'))=={'douyin_note'}
+
+
+def test_unexpanded_replies_and_true_zero_are_not_equivalent():
+    def get(url):
+        return [{'data':{'children':[{'data':{'id':'abc'}}]}},
+                {'data':{'children':[{'kind':'more','data':{}}]}}]
+    r=follow(PublicRequest(platform='reddit',action='replies',object_id='abc'),get=get)
+    assert r['status']=='partial' and r['window']['unread_replies'] and not r['window']['zero_confirmed']
+    r=follow(PublicRequest(platform='stackoverflow',action='answers',object_id='9'),get=lambda u:dict(items=[],has_more=False))
+    assert r['window']['zero_confirmed']
+
+
+def test_remote_vs_buffered_and_answer_followups():
+    req=PublicRequest(platform='stackoverflow',action='answers',object_id='9',limit=1)
+    first=follow(req,get=lambda u:dict(items=[dict(question_id=9,answer_id=i,body='ok') for i in (11,12)],has_more=True))
+    assert first['window']['next']=='buffered_items'
+    assert {x['action'] for x in first['items'][0]['follow']}=={'history','replies'}
+    r=follow(req.model_copy(update={'cursor':first['next_cursor']}),get=lambda u:pytest.fail('buffer should not fetch'))
+    assert r['window']['next']=='remote_page'
+
+
+def test_bilibili_wrong_thread_is_not_evidence():
+    req=PublicRequest(platform='bilibili',action='replies',object_id='123',query='456')
+    r=follow(req,get=lambda u:dict(code=0,data=dict(page={},replies=[dict(root=457,oid=123)])))
+    assert r['failure_type']=='reply_parent_mismatch'
+
+
+@pytest.mark.parametrize('mode',['changed','service_failure','wall'])
+def test_school_search_separates_new_matches_from_recommendations(mode):
+    class Page:
+        def __call__(self,*a,**kw):
+            return ('<div class="school-job-tab-left"><div class="input-search-filter"><input></div></div>'
+                    '<script>window.__INITIAL_STATE__={"app":{"a":{"jobListData":[{"id":11,"jobName":"Python"}]}}}</script>')
+        def render(self,url,html,**kw):
+            if mode=='wall':raise ValueError('manual_action_required')
+            if mode=='service_failure':raise ValueError('school_search_service_unavailable')
+            return [('https://www.nowcoder.com/jobs/detail/12','Python'),('https://other.example/jobs/detail/13','Python')]
+    r=follow(PublicRequest(platform='nowcoder_jobs',action='search',query='python'),get=Page())
+    if mode=='wall':
+        assert r['failure_type']=='manual_action_required' and not r['items']
+        return
+    assert r['status']=='partial' and not r['end_proven']
+    assert r['site_search']['visible_matches']==(mode=='changed')
+    assert [x['object_id'] for x in r['items']]==(['12'] if mode=='changed' else ['11'])
+    if mode=='service_failure':assert r['site_search']['gap']=='school_search_service_unavailable'

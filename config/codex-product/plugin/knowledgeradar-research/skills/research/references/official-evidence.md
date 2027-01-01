@@ -24,3 +24,11 @@
 
 
 本版收件：收到文字后，`local_index.status=readable` 表示可按 `version_id` 通过 `read_knowledge(fetch)` 回读，`waiting_project` 仍表示未向目标目录交付。配置 `configure_research_archive` 只设本地时省略 Vault 两项，双端需同时提供；新配置不自动投递旧记录。先用同样的目标和 `preview=true` 查看未绑定回执；仅在明确选定后把 `receipt_id` 放入 `include_receipts` 提交。原任务本地限制和已有目标不随默认值变化。旧版无预览参数不得套用此行为。
+
+## 原生任务交付
+
+用宿主稳定 `project_id` 查 `list_targets`（仅在已声明时），不用目录、显示名或线程号代替。缺授权时保留本地成果和原回执，不重交；有授权才用 `configure_research_archive`。单项仅本机：首次登记 `archive_local_only=true`，外部交接 `local_only=true`。
+
+KR 原生调研完成时，用 `finalize_research_task` 提交已授权目录内最终 Markdown 的确切 `report_path`，或用 `summary_text` 交回作者的实际结论。有作者总结时，在 `delivery.result_state` 明确 completed、partial、cancelled 或 no_result；参与工具填 tools，获准来源填 sources。无总结仅记录研究进展。审查意见可放 findings（区分原话、出处、主研决定和理由）；自报不等于独立验证。手工绑定、`submit_report` 和固定来源仍然可用。分别读取报告与来源回执；有效取得的转译材料（含未引用与反证）一并保留。
+
+核 storage.receipt、index、delivery。未收件先解决身份或路径；本机已收且可读无需等外部目录。冲突保留人改。不要将投递、索引、模型可读混为一谈。

@@ -46,6 +46,42 @@ def _school_cards(soup,root,query):
     return None
 
 
+async def _school_search(page, deadline, blocked, query):
+    """Use the visible school job search once, in the existing anonymous GET-only renderer."""
+    import asyncio
+    def budget():
+        remaining = deadline-time.monotonic()
+        if blocked():raise ValueError('render_navigation_blocked')
+        if remaining<=0:raise ValueError('render_deadline')
+        return max(1, int(remaining*1000))
+    await page.wait_for_load_state('domcontentloaded',timeout=budget())
+    box=page.locator('.school-job-tab-left .input-search-filter input')
+    if await box.count()!=1 or not await box.is_visible():raise ValueError('school_search_unavailable')
+    async def snapshot():
+        return await page.evaluate(r"""() => {
+          const panel=document.querySelector('.school-job-tab-left');
+          const links=Array.from(panel?.querySelectorAll('a[href]')||[])
+            .filter(x=>x.getClientRects().length && /^\/jobs\/detail\/[0-9]+\/?$/.test(x.pathname))
+            .map(x=>[x.href,x.innerText.trim().slice(0,500)]).slice(0,100);
+          return {links,wall:!!document.querySelector('.captcha-container,.verify-wrap,.login-dialog'),
+            failed:/服务异常|加载失败|网络异常/.test(panel?.innerText||'')};
+        }""")
+    before=await snapshot()
+    if before['wall']:raise ValueError('manual_action_required')
+    await box.fill(query,timeout=budget())
+    await box.press('Enter',timeout=budget())
+    until=min(deadline,time.monotonic()+5)
+    while time.monotonic()<until:
+        budget()
+        row=await snapshot()
+        if row['wall']:raise ValueError('manual_action_required')
+        if row['failed']:raise ValueError('school_search_service_unavailable')
+        if row['links'] and row['links']!=before['links'] and await box.input_value(timeout=budget())==query:
+            return row['links']
+        await asyncio.sleep(.2)
+    raise ValueError('school_search_refresh_unconfirmed')
+
+
 def _next_page(soup,url,template,page):
     # Do not follow a page marker belonging to a different feed, sort or query.
     current=urlsplit(url)
@@ -203,6 +239,20 @@ def visible_page(req,page,get):
     if site=='nowcoder_jobs':
         query=req.query.strip() if action=='search' else ''
         cards=_school_cards(soup,root,query)
+        if query and hasattr(get,'render') and soup.select_one('.school-job-tab-left .input-search-filter input'):
+            async def capture_school(browser_page,deadline,blocked):
+                return await _school_search(browser_page,deadline,blocked,query)
+            try:
+                links=get.render(url,html,allowed_hosts={'www.nowcoder.com','static.nowcoder.com'},capture=capture_school,timeout=26)
+                matched=[item(ident,title,root+detail.format(id=ident)) for href,title in links
+                         if (ident:=identify(href)) and query.casefold() in title.casefold()]
+                if matched:return matched,None,'school_search_visible_matches'
+                raise ValueError('school_search_refresh_unconfirmed')
+            except ValueError as exc:
+                # A retained recommendation is not a search result or a reason to repeat the request.
+                if not cards or str(exc) not in ('school_search_service_unavailable','school_search_refresh_unconfirmed',
+                                                 'school_search_unavailable','render_unavailable','render_deadline'):raise
+                for card in cards:card['site_search_gap']=str(exc)
         if cards is None:raise ValueError('school_directory_unavailable')
         if query and not cards:raise ValueError('no_match_in_recommendation_window')
         if not cards:raise ValueError('no_verified_visible_cards')

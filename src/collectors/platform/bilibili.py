@@ -163,11 +163,15 @@ def get_bilibili_info(bvid: str) -> Optional[Dict]:
         data = resp.json()
         if data.get("code") == 0:
             d = data["data"]
+            if d.get('bvid') and d['bvid'] != bvid:
+                return None
             stat = d.get("stat", {}) or {}
             return {
                 "title": d.get("title", ""),
                 "desc": d.get("desc", ""),
                 "author": d.get("owner", {}).get("name", ""),
+                "author_id": d.get("owner", {}).get("mid"),
+                "published_at": d.get("pubdate"),
                 "duration": d.get("duration", 0),
                 "cover": d.get("pic", ""),
                 "aid": d.get("aid", 0),
@@ -477,6 +481,12 @@ def collect_video_detail(request):
     from dataclasses import replace
     from urllib.parse import parse_qs, urlsplit
     pages = info.get('parts') or [{'page': 1, 'cid': info.get('cid'), 'duration': info.get('duration', 0)}]
+    if info.get('parts'):
+        positions = [part.get('page') for part in pages]
+        cids = [part.get('cid') for part in pages]
+        if (any(type(x) is not int or x<=0 for x in positions+cids)
+                or len(set(positions))!=len(positions) or len(set(cids))!=len(cids)):
+            return {'error':'ambiguous_part_manifest','failure_type':'video_part_identity_unconfirmed'}
     requested = parse_qs(urlsplit(request.url).query, keep_blank_values=True).get('p')
     if requested and (len(requested) != 1 or not requested[0].isdigit()
                       or int(requested[0]) not in {row['page'] for row in pages}):
@@ -496,6 +506,10 @@ def collect_video_detail(request):
         row = _collect_part_detail(part_request, bvid, {**info, **part, 'parts': [], 'collection': {}})
         row['part_scope'] = {**scope, 'selected_pages': [part['page']]}
         details.append(row)
+    scope['completed_pages'] = [part['page'] for part, row in zip(selected, details) if row.get('transcript')]
+    scope['complete'] = len(scope['completed_pages']) == len(selected)
+    scope['unread_pages'] = [part['page'] for part in pages if part['page'] not in scope['completed_pages']]
+    scope['completion_basis'] = 'selected_pages_with_transcript_not_frame_coverage'
     if len(details) == 1:
         if request.options.get('include_transcript') and details[0].get('transcript'):
             scope = {**scope, 'completed_pages': scope['selected_pages'], 'complete': True}
@@ -503,6 +517,7 @@ def collect_video_detail(request):
     return {**info, 'content': info.get('desc', ''), 'content_id': bvid, 'content_type': 'video',
         'url': request.url, 'platform': 'B站', 'transcript': '', 'part_scope': scope,
         'part_details': details, 'comments': details[0].get('comments', []),
+        **{k:v for k,v in details[0].items() if k.startswith('comments_')},
         'duration': sum(row.get('duration') or 0 for row in selected),
         'media_manifest': [media for row in details for media in row.get('media_manifest', [])]}
 
@@ -574,13 +589,19 @@ def collect_comments(bvid, *, options=None):
             raise ValueError({-101:'login_required',-412:'anti_bot_verification',-352:'anti_bot_verification'}.get(code, 'bilibili_comment_rejected_'+str(code)))
         return data.get('data') or {}
     def add(item, root=None):
+        if item.get('oid') and str(item['oid'])!=str(aid):raise ValueError('comment_video_mismatch')
+        if root and item.get('root') and str(item['root'])!=str(root):raise ValueError('comment_root_mismatch')
         identifier = str(item.get('rpid_str') or item['rpid'])
         if identifier in seen:
             return
         seen.add(identifier)
         content = item.get('content') or {}
         parent = item.get('parent_str') or item.get('parent')
-        rows.append({'comment_id': identifier, 'content': content.get('message', ''),
+        member_id = (item.get('member') or {}).get('mid') or item.get('mid')
+        owner_id = (info.get('owner') or {}).get('mid')
+        rows.append({'comment_id': identifier,
+            'by_creator':str(member_id)==str(owner_id) if member_id and owner_id else None,
+            'content': content.get('message', ''),
             'author': (item.get('member') or {}).get('uname', ''), 'likes': item.get('like'), 'created_at': item.get('ctime'),
             'root_comment_id': root or identifier, 'parent_comment_id': str(parent) if root and parent else root,
             'is_reply': bool(root), 'relationship_confidence': 'native_parent' if root else 'root',
@@ -638,6 +659,7 @@ def collect_comments(bvid, *, options=None):
             replies.pop(0)
     try:
         info = get('/x/web-interface/view', {'bvid': bvid}, comment_page=False)
+        if info.get('bvid') and info['bvid']!=bvid:raise ValueError('comment_video_mismatch')
         aid = info['aid']
         reported = (info.get('stat') or {}).get('reply')
         read_replies()

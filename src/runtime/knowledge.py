@@ -199,7 +199,7 @@ def _scoped_row(conn, assets, request, version):
 
 
 _HEADING = re.compile(r'^(?:#{1,6}[ \t]+|第[一二三四五六七八九十百0-9]+[条章节]).{0,160}',re.M)
-_EXCEPTION = r'除外|例外|除非|但[是凡]?|不含|不适用|不包括|更正|撤销|\b(?:except|unless|excluding|correction|however)\b'
+_EXCEPTION = r'除外|例外|除非|但[是凡]?|不含|不适用|不包括|更正|撤销|勘误|修订|作废|失效|仅限|以[^。\n]{1,60}为准|脚注|附注|前提是|须在|不再|\b(?:except|unless|excluding|correction|however|erratum|retracted|superseded|amended|subject to)\b'
 
 
 def inspect_version(assets, request):
@@ -378,6 +378,86 @@ def search(assets: EvidenceAssets, request: Search):
         return result
 
 
+def _origin(asset):
+    # Group same-work excerpts without merging revisions or treating reposts as independent.
+    provenance = asset.get('provenance') or {}
+    url = asset.get('source_url') or ''
+    return dict(work_key=hashlib.sha256(url.encode('utf-8')).hexdigest()[:24] if url else asset['source_id'],
+                source_id=asset['source_id'], content_sha256=asset['normalized_sha256'],
+                derived=bool(provenance.get('derived_from') or provenance.get('parent_version_id') or asset['kind']=='report'),
+                independence='not_established')
+
+
+def _question_subject(query):
+    """One literal hint from the question, never resolve pronouns or invent aliases."""
+    quoted = re.search(r'“([^”\n]{2,48})”|《([^》\n]{2,48})》|"([^"\n]{2,48})"', query)
+    if quoted:
+        term = quoted[quoted.lastindex].strip()
+        return term if len(term) >= 2 else ''
+    head = re.sub(r'^(?:请问|想了解|关于|帮我查一下|之前提到的)[，, ]*', '', query)
+    if re.match(r'^(?:这|那|他|她|它|我|你|谁|上次|原来|之前|以前|现在|后来|大家|什么|如何|是否|有没有|多少|什么时候|哪里|该|同一)', head):
+        return ''
+    match = re.match(r'([一-鿿A-Za-z0-9][一-鿿A-Za-z0-9_.+-]{1,23}?)(?=的|还在|还用|是否|有没有|能否|什么时候|现在|后来|最近|到底|反馈|评价|评论|口碑|价格|收费|付费|订阅|更新|招聘|[，,：:])', head)
+    if not match or match[1] in {'作者','博主','用户','岗位','公司','论文','文章','问题','评论','视频','产品'}:
+        return ''
+    return match[1]
+
+
+def prior_candidates(project_id, families, *, assets=None):
+    """Round-robin previews of explicit queries. Never fall back to a global search."""
+    if not project_id or not project_id.strip():
+        return dict(status='unbound', reason='explicit_project_required', versions=[], searched_count=0)
+    queries = list(dict.fromkeys(f['query'].strip() for f in families if f.get('query','').strip()))
+    results, checks, versions = [], [], {}
+    # A short receipt, not an unbounded side-effect of opening a research task.
+    def lookup(i, query):
+        try:
+            page = read(Search(action='search', project_id=project_id, query=query,
+                               match='phrase', limit=4, max_chars=12000), assets)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            checks.append(dict(query_index=i, status='unavailable', reason=type(exc).__name__))
+            return
+        results.append((i, page))
+        checks.append(dict(query_index=i, status=page['status'], candidates=len(page['items']),
+                           truncated=page['truncated'], unavailable_count=page['unavailable_count']))
+    for i, query in enumerate(queries[:8]):
+        lookup(i, query)
+    # A question is rarely a verbatim source sentence. Only retry a clean miss,
+    # within the original project and search budget, and disclose the weaker match.
+    hint = ''
+    if len(queries)==1 and checks[0]['status']=='ok' and not any(
+            checks[0][k] for k in ('candidates','unavailable_count','truncated')):
+        hint = _question_subject(queries[0])
+        if hint and hint != queries[0]:
+            queries.append(hint)
+            lookup(1, hint)
+            checks[-1]['basis']='inferred_literal_subject_verify_identity'
+    for offset in range(4):
+        for i, page in results:
+            if len(page['items']) <= offset:
+                continue
+            asset = page['items'][offset]['asset']
+            version = asset['version_id']
+            candidate = versions.setdefault(version, dict(version_id=version, captured_at=asset['captured_at'],
+                title=asset['title'][:150], origin=_origin(asset), matched_queries=[],
+                inspect=dict(action='inspect', project_id=project_id, version_id=version)))
+            candidate['matched_queries'].append(i)
+            if hint and i==1:
+                candidate['requires_identity_check']=True
+    missing = sum(p['unavailable_count'] for _,p in results)
+    truncated = len(queries)>len(checks) or len(versions)>8 or any(p['truncated'] for _,p in results)
+    states = {c['status'] for c in checks}
+    status = 'ok' if states == {'ok'} and not missing else 'partial'
+    if len(states)==1 and 'ok' not in states:
+        status = next(iter(states))
+    return dict(status=status, scope='project_query_candidates_only', versions=list(versions.values())[:8],
+                query_checks=checks, searched_count=len(checks), skipped_count=len(queries)-len(checks),
+                queries=queries[:8], unavailable_count=missing, truncated=truncated,
+                next_action='verify_identity_and_read' if versions else (
+                    'supply_subject_or_clarify_scope' if status=='ok' and not truncated else 'check_search_scope_and_availability'),
+                outcome='candidates' if versions else 'no_literal_match' if status=='ok' and not truncated else 'unknown')
+
+
 def read(request: ReadRequest, assets=None):
     if isinstance(request, Cohort):
         return reconcile_cohort(request)
@@ -398,6 +478,12 @@ def read(request: ReadRequest, assets=None):
     value = assets.fetch(request.version_id, start=request.start, max_chars=request.max_chars,
                          line_start=request.line_start, line_end=request.line_end)
     locations=value.get('locators',[])
+    left, right = value['locator']['start'], value['locator']['end']
+    value['origin'] = _origin(value['asset'])
+    value['reading'] = dict(returned_range=[left, right], total_chars=value['asset']['chars'],
+                            omitted_before=left, omitted_after=value['asset']['chars']-right,
+                            entire_version_returned=left==0 and right==value['asset']['chars'],
+                            basis='this_response_only_not_semantic_review')
     value.update(kind='fetch',status='ok',body_budget_chars=request.max_chars,
         budget_unit='unicode_code_points_body',locators_total=len(locations),
         locators_truncated=len(locations)>100,locators=locations[:100],

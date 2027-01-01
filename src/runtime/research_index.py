@@ -40,6 +40,8 @@ def query_outcome(result):
     status = result.get('status')
     if status == 'waiting_for_user':
         return status
+    if status == 'ok' and result.get('window') and not result.get('items') and not result['window'].get('zero_confirmed'):
+        return 'partial'
     if status == 'partial':
         return 'partial'
     if status in {'blocked', 'failed', 'error'} or result.get('failure_type'):
@@ -114,6 +116,33 @@ from runtime.evaluation_maintenance import EvaluationWrite
 ResearchRequest = Annotated[ResearchWrite | RequirementWrite | AttemptWrite | CoverageWrite |
     ExplorationWrite | ExplorationDisposition | PurposeWrite | ClaimWrite | AlternativesWrite |
     WithdrawalWrite | ReportReviewWrite | LocalObservationWrite | InvestigationWrite | EvaluationWrite, Field(discriminator='action')]
+
+
+def _citation_scope(task_id, assessments, assets):
+    """Count overlaps in reviewed ranges, never estimate independent witnesses."""
+    from kr_core.evidence_assets import EvidenceAssets
+    from runtime.knowledge import _origin
+    refs = [ref for a in assessments for key in ('evidence_refs','counterevidence_refs')
+            for ref in a.get(key, [])]
+    if not refs:
+        return {'cited_ranges':0,'independent_sources':None}
+    versions = sorted({ref['version_id'] for ref in refs})
+    repository = assets or EvidenceAssets(read_only=True)
+    origins = []
+    with repository.connection() as db:
+        for offset in range(0,len(versions),250):
+            batch = versions[offset:offset+250]
+            placeholders = ','.join('?' for _ in batch)
+            sql = (f'SELECT a.* FROM assets a JOIN sources s USING(source_id) WHERE s.withdrawn=0 '
+                   f'AND a.version_id IN ({placeholders}) AND EXISTS(SELECT 1 FROM asset_scopes sc '
+                   'WHERE sc.version_id=a.version_id AND sc.task_id=?)')
+            origins.extend(_origin(repository._ref(dict(row))) for row in db.execute(sql, [*batch, task_id]))
+    return dict(cited_ranges=len({(r['version_id'],r['start'],r['end']) for r in refs}),
+                scoped_versions=len(origins), outside_current_scope=len(versions)-len(origins),
+                distinct_work_urls=len({o['work_key'] for o in origins}),
+                repeated_text_versions=len(origins)-len({o['content_sha256'] for o in origins}),
+                derivative_versions=sum(o['derived'] for o in origins), independent_sources=None,
+                basis='reviewed_citations_only_check_reposts_and_shared_origins')
 
 
 class ResearchIndex:
@@ -544,6 +573,7 @@ class ResearchIndex:
                     investigations=relevant(groups.get('investigation',[])))
                 card=dict(question_id=key,revision=q.get('revision',1),question=str(q.get('question') or q.get('text',''))[:280],
                     closed=q.get('closed',False),scope_gaps=relevant(scope_gaps),
+                    citation_scope=_citation_scope(task_id,evidence,assets),
                     records={k:dict(total=len(v),ids=[x['record_id'] for x in v[:3]]) for k,v in groups_for_question.items()},
                     next_read='recheck_versions' if relevant(review_required) else 'collect_missing_scope' if relevant(scope_gaps)
                         else 'review_support_and_counterevidence',basis='agent_declared_not_truth_verdict')

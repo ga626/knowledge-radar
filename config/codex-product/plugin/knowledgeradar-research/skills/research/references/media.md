@@ -16,3 +16,7 @@ YouTube 字幕接口受限、网页要求验证、确实无字幕分别处理。
 B 站 `search_bilibili` 默认按关键词查。发现新线索可用 `feed=popular` 或 `trending`（关键词传空串），沿已知 BV 号查 `related`。核对视频说法时用分集、字幕、转写和指定秒点画面。热搜词不是视频。YouTube 无密钥可搜公开首页，API 分页和评论另计。
 
 要看 B 站或 YouTube 演示且宿主能看图时，优先 `get_content_detail` 传 `media={"visual_output":"frames","max_frames":8}`。用宿主看图能力逐张打开 `media_execution.host_frames` 的临时图片，按实际 `pts_s` 和分 P 引用；多 P 查 `part_results`。抽到图片不等于看过；缺段用 `frame_times_s` 定点补读，均匀抽样用 `sampling=uniform`。只取帧默认不转写、不 OCR。需要模型分析且已有授权时可选 `both`；不把缓存路径放入报告或笔记。
+
+## 按原件定位已获准保存的片段
+
+抖音等作品，检索摘要和作品文案仅作线索。核过且允许留存的片段可按位置分别交回 sources，coverage=excerpt、url 填同一作品原页，reference 留真实出处。media.kind 选 speech/subtitle/frame（start_s、end_s 秒）、image（image_index 从 0 开始，已知总数才填 image_count）、comment（comment_id；可选 parent_comment_id、by_creator、pinned）。同位置一次交完整可见段落；未知位置不编造。按作品网址归并来源，不按片段数算独立信源；列出未读画面、缺图及未展开回复，不能把提交方标注当作 KR 已验证。

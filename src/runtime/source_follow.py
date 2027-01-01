@@ -37,6 +37,30 @@ ACTIONS = {
 }
 
 
+def suggested_routes(*terms):
+    """Offer related directories, never start a platform or claim coverage."""
+    import re
+    aliases = {
+        'hn': ('hacker news',), 'stackoverflow': ('stack overflow',),
+        'apple_podcasts': ('苹果播客', 'apple podcast', 'apple podcasts'),
+        'wayback': ('internet archive', '网页快照', '互联网档案馆'),
+        'nowcoder': ('牛客',), 'douyin': ('抖音',), 'linkedin': ('领英',),
+        'xiaoyuzhou': ('小宇宙',), 'bilibili': ('b站', 'b 站', '哔哩哔哩'),
+        'youtube': ('油管',), 'sec': ('美国证监会',),
+    }
+    text = ' '.join(terms).casefold()
+    def mentioned(name):
+        if not name.isascii():
+            return name in text
+        return bool(re.search(r'(?<![a-z0-9_])' + re.escape(name) + r'(?![a-z0-9_])', text))
+    options = {}
+    for key, actions in action_catalog()['routes'].items():
+        parent = key.split('_', 1)[0] if key.split('_', 1)[0] in ACTIONS else key
+        if any(mentioned(name) for name in (key, parent, *aliases.get(parent, ()))):
+            options[key] = actions
+    return options
+
+
 def action_catalog(platform='',action=''):
     return dict(basis='declared_not_probed',tool='search_public_catalog',
         routes={k:v.split() for k,v in ACTIONS.items() if (not platform or k==platform) and (not action or action in v.split())},
@@ -134,6 +158,22 @@ def _available(result):
             reason=('deleted' if row.get('deleted') else 'dead' if row.get('dead') else
                     'external_link_only' if row.get('external_url') else 'detail_body_unavailable')
             value.update(status='partial',stop_reason=reason,end_proven=False)
+    if value.get('platform')=='nowcoder_jobs' and value.get('action')=='search':
+        value['site_search'] = dict(visible_matches=value.get('scope')=='school_search_visible_matches',
+            complete=False, gap=next((x['site_search_gap'] for x in rows if x.get('site_search_gap')),None))
+    if 'scope' in value:
+        if not rows and value.get('status')=='ok' and not value.get('end_proven'):
+            value.update(status='partial',stop_reason='empty_window_not_confirmed_zero')
+        # Remote pagination and draining a previously fetched window are different operations.
+        value['window'] = dict(
+            next='buffered_items' if value.get('pending_count') else
+                 'remote_page' if value.get('next_cursor') else
+                 'confirmed_end' if value.get('end_proven') else 'unconfirmed_end',
+            text_versions=len(refs), cards_without_text=len(rows)-len(refs),
+            unread_replies=value['scope']=='visible_replies_more_unread',
+            zero_confirmed=not rows and bool(value.get('end_proven')) and not value.get('duplicates')
+                           and value.get('first_page') is True,
+            basis='current_listing_only_not_population_or_reading')
     return value
 
 
@@ -180,6 +220,7 @@ def follow(req, research_task_id='', *, get=None):
                     seen.add(ident);unique.append(row)
                 if (rows or pos is not None) and not unique:blocked='no_progress'
                 if kind in ('not_found','no_closest_snapshot'):blocked=kind
+                if req.platform=='hn' and req.action=='replies' and kind=='parent_unavailable':blocked=kind
                 if req.action=='detail' and not unique:blocked='detail_not_returned'
                 if len(seen)>20000:raise ValueError('collection_too_large')
                 _store(unique,kind,req.platform)
@@ -202,6 +243,13 @@ def follow(req, research_task_id='', *, get=None):
                 if req.platform not in ('reddit','stackoverflow','nowcoder','nowcoder_feed') or req.action!='replies':options['detail']=row['object_id']
             if req.platform=='xiaoyuzhou' and req.action=='detail' and row.get('parent'):options['author']=row['parent']
             if req.platform=='hn':options['replies']=row['object_id']
+            if req.platform=='stackoverflow' and req.action in ('detail','answers','latest','search'):
+                options.update(replies=row['object_id'], history=row['object_id'])
+            if req.platform=='sec' and req.action=='history':
+                target='history' if row.get('kind')=='older_segment' else 'detail'
+                row['follow']=[dict(platform='sec',action=target,object_id=req.object_id,query=row['object_id'])]
+            if req.platform=='bilibili' and row.get('aid') and req.action!='replies':
+                row['detail_url']=row['url']
             if req.platform in ('reddit','nowcoder','nowcoder_feed') and req.action in ('search','latest','popular','detail','author','browse'):options['replies']=row['object_id']
             if req.platform=='stackoverflow' and req.action in ('search','latest','detail'):options['answers']=row['object_id']
             if req.platform=='apple_podcasts' and req.action!='episodes':options['episodes']=row['object_id']
@@ -212,14 +260,14 @@ def follow(req, research_task_id='', *, get=None):
             if options:row['follow']=[dict(platform=req.platform,action=act,object_id=obj) for act,obj in options.items()]
             if row.get('version_id'):row['read']=dict(action='fetch',version_id=row['version_id'],task_id=research_task_id)
         resume=None
-        if kind in ('school_recommendations_only','local_filter_recommendations_only','search_page_links_unverified'):
+        if kind in ('school_search_visible_matches','school_recommendations_only','local_filter_recommendations_only','search_page_links_unverified','visible_replies_more_unread'):
             blocked=kind
         if pending or (not blocked and pos is not None):
             resume=uuid.uuid4().hex
             checkpoint(resume).write(dict(position=pos,seen=sorted(seen),pending=pending,kind=kind,observed_at=at,
                 expires=time.time()+1800,resume_after=max(saved.get('resume_after',0),time.time()+getattr(getter,'backoff',0))))
         result=dict(platform=req.platform,action=req.action,status='partial' if blocked else 'ok',scope=kind,observed_at=at,
-                    requested_limit=req.limit,items=batch,returned_count=len(batch),pending_count=len(pending),duplicates=duplicates,
+                    first_page=not req.cursor,requested_limit=req.limit,items=batch,returned_count=len(batch),pending_count=len(pending),duplicates=duplicates,
                     next_cursor=resume,stop_reason=blocked or ('continue' if resume else 'no_more_confirmed_positions'),
                     end_proven=not blocked and not resume and kind in {'site_page','listed_ids','published_versions','references','immediate_children_only'},
                     coverage='returned_window_not_population')

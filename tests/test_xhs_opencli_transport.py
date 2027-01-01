@@ -753,3 +753,15 @@ def test_matching_image_cards_do_not_prove_native_panel_selection(monkeypatch):
     confirmed=oc.search('杭州西湖徒步',1,'image')['metadata']
     assert confirmed['site_filter_confirmed'] and confirmed['requested_scope_complete']
     assert confirmed['filter_verification']=='verified'
+
+
+def test_badge_scope_and_missing_identity_do_not_imply_complete_source():
+    from runtime import xhs_opencli as oc
+    data=dict(comment_count=2,comments_observation=dict(skipped_empty=0,expanders_remaining=0),
+              comments=[dict(text='not corrected',pinned=True,native_comment_id='a'),
+                        dict(text='更正',is_reply=True,root_index=0,by_creator=True)])
+    oc._normalize_comments(data,oc.XhsReadOptions().model_dump())
+    meta=data['comments_metadata']
+    assert not meta['complete_source'] and meta['visible_pinned_comments']==['a']
+    assert meta['visible_creator_comments']==[data['comments'][1]['comment_id']]
+    assert meta['unresolved_parents']==1

@@ -861,8 +861,9 @@ def test_partial_results_survive_one_slow_provider(monkeypatch):
         gate.set()
 
 
+@pytest.mark.parametrize('broken_resource', [False, True])
 @pytest.mark.parametrize('navigate', [False,True])
-def test_catalog_document_reuses_html_and_rejects_other_origins_writes_and_renavigation(monkeypatch,navigate):
+def test_catalog_document_reuses_html_and_rejects_other_origins_writes_and_renavigation(monkeypatch,navigate,broken_resource):
     from contextlib import asynccontextmanager
     from types import SimpleNamespace
     import httpx
@@ -873,6 +874,7 @@ def test_catalog_document_reuses_html_and_rejects_other_origins_writes_and_renav
     fetched=[]
     def fetch(url,**options):
         fetched.append((url,options['follow_redirects']))
+        if broken_resource:raise httpx.ReadError('asset failed')
         return httpx.Response(302,headers={'location':'https://off.example/'})
     monkeypatch.setattr(dynamic,'guarded_fetch',fetch)
     class Page:

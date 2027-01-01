@@ -789,13 +789,13 @@ def _normalize_comments(data, scope):
             row['relationship_confidence'] = 'native_parent' if row['parent_comment_id'] else 'dom_root_only' if root else 'unknown'
         normalized.append(row)
     data['comments'] = normalized
-    observed_zero = data.get('comments_coverage') == 'observed_zero_comments'
+    observed_zero = not observed and data.get('comments_coverage') == 'observed_zero_comments' and str(data.get('comment_count', '0')).strip()=='0'
     root_count = sum(not row.get('is_reply') for row in normalized)
     total = data.get('comment_count')
     total = int(total) if str(total).isdigit() else None
     budget_hit = len(raw) > scope['comment_budget'] or data.get('comments_budget_truncated', False)
     observation = data.get('comments_observation') or {}
-    full_observed = (total is not None and len(raw) == total and observation.get('skipped_empty') == 0
+    full_observed = (total is not None and total > 0 and len(seen) == len(raw) == total and observation.get('skipped_empty') == 0
         and observation.get('expanders_remaining') == 0 and not budget_hit)
     # 根评论够数不代表回复窗口满足；仍有展开按钮时不可报完整。
     reply_limit = scope.get('comment_reply_limit', 10)
@@ -824,6 +824,10 @@ def _normalize_comments(data, scope):
         'reply_window_complete':reply_complete,
         'total_budget_reached':bool(budget_hit),
         'returned_replies_by_root':reply_counts,
+        'visible_creator_comments':[r['comment_id'] for r in normalized if r.get('by_creator') is True],
+        'visible_pinned_comments':[r['comment_id'] for r in normalized if r.get('pinned') is True],
+        'unresolved_parents':sum(bool(r.get('is_reply') and not r.get('parent_comment_id')) for r in normalized),
+        'label_basis':'visible_badges_only_absence_unknown',
         'stop_reason':'observed_total' if full_observed else 'root_window' if window else 'total_budget' if budget_hit else 'upstream_bounded_no_exhaustion_proof',
         'has_more':False if observed_zero or full_observed else None,'comment_images_ocr':'not_requested'}
 
@@ -919,6 +923,9 @@ def detail(request):
                 _comment_position(request,note_id,key).write({'cursor':key,'ids':ids})
                 meta['continuation'] = {'continue_comments':key}
                 meta['unique_observed'] = len(ids)
+            else:
+                meta.update(continuation_unavailable='no_progress',request_window_complete=False,stop_reason='no_progress')
+                data['comments_complete']=False
         elif rows and not meta.get('complete_source'):
             meta['continuation_unavailable'] = 'unstable_comment_identity'
         if observation.get('skipped_empty') or (observation.get('expanders_remaining')

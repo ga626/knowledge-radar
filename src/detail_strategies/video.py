@@ -6,6 +6,14 @@ from media_router import MediaActionPlan, MediaOperation, MediaBudget, StoragePo
 from runtime.execution_context import check_execution
 
 
+def _part_progress(scope, completed, basis):
+    selected = scope['selected_pages']
+    done = set(completed)
+    return {**scope, 'completed_pages': completed, 'complete': bool(selected) and all(p in done for p in selected),
+            'unread_pages': [p for p in scope.get('expected_pages', selected) if p not in done],
+            'completion_basis': basis}
+
+
 def _visual_requested(request, data):
     from routing import routing_recommends_l2
     return bool(request.enable_deep_analysis or (request.auto_multimodal and routing_recommends_l2(data)))
@@ -117,8 +125,7 @@ def enhance_video_detail(request, collected):
         if data.get('part_scope'):
             scope = data['part_scope']
             complete = bool(data.get('transcript')) and result['status'] == 'acquired'
-            data['part_scope'] = {**scope, 'complete': complete,
-                'completed_pages': scope['selected_pages'] if complete else []}
+            data['part_scope'] = _part_progress(scope, scope['selected_pages'] if complete else [], 'requested_transcript')
     if media_options['visual_output'] in {'frames','both'}:
         wanted = len(media_options.get('frame_times_s') or []) or 1
         if len(result.get('host_frames') or []) < wanted:
@@ -126,8 +133,7 @@ def enhance_video_detail(request, collected):
         if data.get('part_scope') and not request.options.get('include_transcript'):
             scope = data['part_scope']
             complete = data['enhancement_status'] == 'ok'
-            data['part_scope'] = {**scope, 'complete': complete,
-                                  'completed_pages': scope['selected_pages'] if complete else []}
+            data['part_scope'] = _part_progress(scope, scope['selected_pages'] if complete else [], 'requested_frames')
     if visual and media_options['visual_output'] != 'frames' and result.get('frames'):
         from runtime.video_analysis import analyze_video_evidence
         from runtime.resource_concurrency import ResourceDeferred
@@ -182,7 +188,7 @@ def _enhance_parts(request, collected):
     data['transcript'] = '\n'.join(texts)
     scope = data['part_scope']
     complete = len(completed) == len(scope['selected_pages'])
-    data['part_scope'] = {**scope, 'completed_pages': completed, 'complete': complete}
+    data['part_scope'] = _part_progress(scope, completed, 'requested_part_enhancements')
     data['transcript_metadata'] = {'source': 'bilibili_multipart', 'parts': parts, 'segments': segments,
         'complete': complete, 'timestamp_scope': 'part_local_seconds', 'requested_scope': scope['kind']}
     data['part_results'] = [{'page': row.get('page'), 'url': row['url'],

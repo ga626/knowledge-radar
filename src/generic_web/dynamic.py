@@ -178,7 +178,7 @@ async def _collect_dynamic_url_async(request: GenericWebRequest, *, wait_ms: int
                         break
                     except httpx.TransportError:
                         remaining = deadline - time.monotonic()
-                        if declaration or attempt or remaining <= 1:
+                        if document is not None or declaration or attempt or remaining <= 1:
                             raise
                         await asyncio.sleep(0.2)
                 if document is not None and 300 <= fetched.status_code < 400:

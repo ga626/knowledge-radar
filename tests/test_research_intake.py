@@ -454,6 +454,9 @@ def test_no_target_report_is_readable_after_restart_without_duplicate(workspace)
     req=fields(sources=[dict(title='例外',reference='sample',coverage='document_text',text='不包括实习生')])
     receipt=dispatch(store,'receive_research',**req)
     assert receipt['status']=='waiting_project' and not receipt['local_index']['external_delivery']
+    assert receipt['storage']==dict(receipt='durable',index='readable',delivery='not_delivered')
+    from runtime.research_intake import native_closeout
+    assert native_closeout({},'')['storage']['receipt']=='not_received'
     assert not list(local.iterdir()) and not list(vault.iterdir())
     assert ResearchIntake(store).maintain()==0
     assets=DeliveryStore(store.root).assets

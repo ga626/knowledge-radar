@@ -70,3 +70,17 @@ test('Liepin reads experience ranges from an actual card line',()=>{
  vm.runInNewContext(code,ctx);
  assert.equal(ctx.KRSites.liepin.extract().items[0].experience,'3-5年');
 });
+
+test('BOSS requires matching filter request and every displayed job ID',()=>{
+ const params='query=qa&city=101&degree=203';
+ const href='https://www.zhipin.com/web/geek/jobs?'+params;
+ const site=vm.runInNewContext(source,{location:{href},URL});
+ const state={items:[{id:'j1'},{id:'j2'}],url:href,query:'qa'};
+ const response=(qs,ids)=>({url:'https://www.zhipin.com/wapi/zpgeek/search/joblist.json?'+qs,status:200,
+   responsePreview:{code:0,zpData:{jobList:ids.map(encryptJobId=>({encryptJobId}))}}});
+ const both=response(params,['j1','j2']);
+ assert.equal(site.enrich([both],state).filtered_list_joined,true);
+ assert.equal(site.enrich([response(params,['j1'])],state).filtered_list_joined,false);
+ assert.equal(site.enrich([both,response('query=qa&city=101',['j1'])],state).filtered_list_joined,false);
+ assert.equal(site.enrich([response(params+'&degree=202',['j1','j2'])],state).filtered_list_joined,false);
+});

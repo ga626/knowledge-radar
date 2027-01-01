@@ -543,9 +543,14 @@ class ResearchIntake:
         ):
             state = "waiting_delivery" if details.get("retryable") else "needs_review"
             reason = details.get("error_code") or "check_archive_receipt"
+        # Keep the legacy queue state for polling, but report the three outcomes separately.
+        local = action.get('local_index', {}).get('status', 'not_checked')
+        delivery = {'delivered':'delivered', 'local_only':'local_only', 'needs_review':'review_required',
+                    'waiting_project': 'target_pending' if target_pinned else 'not_delivered'}.get(state, 'pending')
         return {
             "status": state,
             "reason": reason,
+            "storage": {"receipt":"durable", "index":local, "delivery":delivery},
             **action,
             "durably_received": True,
             "receipt_id": key,
@@ -976,6 +981,8 @@ def native_closeout(item, report_path, *, store=None, summary_text="", delivery=
         return {
             "status": "waiting_project",
             "reason": "explicit_project_and_task_required",
+            "storage": {"receipt":"not_received", "index":"not_checked", "delivery":"not_submitted"},
+            "next_action": "provide_explicit_project_and_task",
             "durably_received": False,
         }
     intake = ResearchIntake(store or DeliveryStore())
@@ -1005,6 +1012,8 @@ def native_closeout(item, report_path, *, store=None, summary_text="", delivery=
                 return {
                     "status": "waiting_project",
                     "reason": "local_report_root_not_authorized",
+                    "storage": {"receipt":"not_received", "index":"not_checked", "delivery":"not_submitted"},
+                    "next_action": "authorize_report_root_before_submission",
                     "durably_received": False,
                 }
             grant = bound["local_grant_id"] if bound else settings.local_grant_id

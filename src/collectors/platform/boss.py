@@ -290,8 +290,12 @@ def _search(keyword: str, city: str = "", limit: int = 10, filters=None):
             from urllib.parse import parse_qs,urlsplit
             observed=parse_qs(urlsplit(data.get('url') or '').query)
             retained=all(observed.get(k)==[v] for k,v in filters.items())
-            result.setdefault('metadata',{})['site_filters']=dict(requested=filters,parameters_retained=retained,results_verified=False)
-            if not retained:
+            verified = retained and bool(result.get('items')) and data.get('filtered_list_joined') is True
+            result.setdefault('metadata',{})['site_filters']=dict(
+                requested=filters,parameters_retained=retained,results_verified=verified,
+                verification_basis='matching_filtered_list_and_rendered_ids' if verified else 'unconfirmed',
+                scope='returned_list_not_individual_job_eligibility')
+            if not verified:
                 result['status']='partial';result['metadata']['complete']=False
         items = result.get("items") or []
         from collectors.platform.job_domain import _apply_city_filter

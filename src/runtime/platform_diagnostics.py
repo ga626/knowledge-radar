@@ -127,6 +127,8 @@ _ROUTES = {
              'detail': ['opencli_dom'], 'salary': ['visible_text', 'optional_region_ocr']},
     'xiaohongshu': {'search': ['opencli_visible_cards','public_index_candidates'], 'detail': ['opencli_note'],
                     'comments': ['opencli_thread'], 'media': ['note_media']},
+    'liepin': {'search':['job_search','public_index_candidates'], 'detail':['job_detail']},
+    'v2ex': {'search':['jobs','node','latest','popular'], 'detail':['topic'], 'comments':['topic_replies']},
     'maimai': {'search': ['community_search','public_index_candidates'], 'detail': ['community_share'], 'comments': ['community_thread']},
     'wechat': {'search': ['public_index', 'weread'], 'detail': ['article_http', 'explicit_opencli']},
     'bilibili': {'search': ['video_search', 'popular', 'related', 'trending'], 'detail': ['video_info'],
@@ -134,9 +136,9 @@ _ROUTES = {
     'youtube': {'search': ['data_api', 'public_video_cards'], 'detail': ['data_api'], 'comments': ['data_api'],
                 'transcript': ['subtitle_tracks', 'optional_browser_transcript', 'authorized_local_asr']},
 }
-_SEARCH = {'search_recruitment': ('boss', 'maimai'), 'search_xiaohongshu': ('xiaohongshu',),
+_SEARCH = {'search_recruitment': ('boss', 'maimai', 'liepin', 'v2ex'), 'search_xiaohongshu': ('xiaohongshu',),
            'search_bilibili': ('bilibili',), 'search_youtube': ('youtube',), 'search_wechat_articles': ('wechat',)}
-_PLATFORM_IDS = {'BOSS直聘':'boss', '小红书':'xiaohongshu', '脉脉':'maimai', 'B站':'bilibili',
+_PLATFORM_IDS = {'猎聘':'liepin','V2EX':'v2ex','BOSS直聘':'boss', '小红书':'xiaohongshu', '脉脉':'maimai', 'B站':'bilibili',
                  '微信':'wechat', '微信公众号':'wechat', 'YouTube':'youtube', 'xhs':'xiaohongshu'}
 
 
@@ -148,6 +150,22 @@ def operation_routes(tool=''):
 
 def operation_observation(tool, arguments, result):
     """Only describe this result. A missing component must not poison sibling actions."""
+    if tool=='search_public_catalog' and isinstance(result,dict):
+        request=arguments.get('request') or {}
+        if hasattr(request, 'model_dump'):
+            request=request.model_dump()
+        if not isinstance(request,dict):return None
+        key=result.get('platform') or request.get('platform')
+        action=result.get('action') or request.get('action')
+        from runtime.source_follow import ACTIONS
+        if action not in ACTIONS.get(key,'').split():return None
+        signal=result.get('status','unobserved')
+        if signal=='ok':
+            signal='text_available' if result.get('evidence_assets') else 'candidates' if result.get('items') else (
+                'empty' if (result.get('window') or {}).get('zero_confirmed') else 'unconfirmed')
+        elif result.get('failure_type')=='request_outcome_unknown':signal='unknown_outcome'
+        elif result.get('manual_action_required'):signal='needs_interaction'
+        return dict(platform=key,scope='this_result_only',states={action:signal})
     if not isinstance(result,dict) or tool not in (*_SEARCH,'get_content_detail','get_task_status'):
         return None
     def obj(value):

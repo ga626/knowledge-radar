@@ -52,6 +52,8 @@ def catalog(req, position, get):
             data=get(root+'item/'+require(key)+'.json')
             if not data:return [],None,'not_found'
             checked(data,'id',key)
+            if action=='replies' and (data.get('dead') or data.get('deleted')) and not data.get('kids'):
+                return [],None,'parent_unavailable'
             if action=='replies':return [post(k,parent=key) for k in data.get('kids',[])],None,'immediate_children_only'
             return [post(key,title=data.get('title'),body=plain(data.get('text')),external_url=data.get('url'),
                 parent=data.get('parent'),author=data.get('by'),published=data.get('time'),deleted=bool(data.get('deleted')),dead=bool(data.get('dead')))],None,'discussion_not_external_article'
@@ -173,7 +175,10 @@ def more_catalog(req,position,get):
             require(q,r'\d{10}-\d{2}-\d{6}/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.htm[l]?')
             accession,name=q.split('/')
             link=f'https://www.sec.gov/Archives/edgar/data/{int(cik)}/'+accession.replace('-','')+'/'+name
-            return [item(q,name,link,plain(get(link,html=True)))],None,'filing_html'
+            html=get(link,html=True)
+            if re.search(r'undeclared automated tool|request rate threshold exceeded|access denied', plain(html)[:1000], re.I):
+                raise ValueError('platform_denied_or_unavailable')
+            return [item(q,name,link,plain(html))],None,'filing_html'
         if q:
             require(q,'CIK'+cik+r'-submissions-\d+\.json')
             rows=get('https://data.sec.gov/submissions/'+q);segments=[]
@@ -196,10 +201,15 @@ def more_catalog(req,position,get):
         if action=='popular':rows=data['list'];more=not data['no_more']
         else:
             rows=data['list']['vlist'] if action=='author' else data['archives'] if action=='series' else data['replies']
-            more=data['page'].get('count',data['page'].get('total',0))>page*n
+            total=data['page'].get('count',data['page'].get('total'))
+            more=total is not None and int(total)>page*n
+            if action=='replies' and any(str(x.get('root',q))!=q or str(x.get('oid',key))!=key for x in rows or []):
+                raise ValueError('reply_parent_mismatch')
+            if action=='author' and any(str(x.get('mid',key))!=key for x in rows or []):
+                raise ValueError('author_identity_mismatch')
         if action=='replies':
-            return [item(x['rpid'],body=x['content']['message'],url=f'https://www.bilibili.com/video/av{key}#reply{x["rpid"]}',parent=x.get('parent'),author=x.get('mid')) for x in rows or []],page+1 if more else None,'child_replies'
-        return [item(x['bvid'],x['title'],'https://www.bilibili.com/video/'+x['bvid'],author=x.get('mid') or x.get('owner',{}).get('mid')) for x in rows],page+1 if more else None,'video_cards'
+            return [item(x['rpid'],body=x['content']['message'],url=f'https://www.bilibili.com/video/av{key}#reply{x["rpid"]}',parent=x.get('parent'),root=q,aid=key,author=x.get('mid'),published=x.get('ctime')) for x in rows or []],page+1 if more else None,'child_replies'
+        return [item(x['bvid'],x['title'],'https://www.bilibili.com/video/'+x['bvid'],aid=x.get('aid'),published=x.get('pubdate',x.get('created')),author=x.get('mid') or x.get('owner',{}).get('mid')) for x in rows],page+1 if more else None,'video_cards'
     if site=='v2ex' and action in ('replies','author'):
         if action=='replies':
             url='https://www.v2ex.com/api/replies/show.json?topic_id='+require(key)
@@ -210,5 +220,7 @@ def more_catalog(req,position,get):
 
 
 def reddit_row(x):
-    return item(x['id'],x.get('title'),'https://www.reddit.com'+x['permalink'],x.get('selftext') or x.get('body'),
+    text=x.get('selftext') or x.get('body') or ''
+    deleted=text.strip() in ('[removed]', '[deleted]')
+    return item(x['id'],x.get('title'),'https://www.reddit.com'+x['permalink'],'' if deleted else text,deleted=deleted,
                 parent=x.get('parent_id'),author=x.get('author'),published=x.get('created_utc'),external_url=x.get('url'))

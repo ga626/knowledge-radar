@@ -362,7 +362,13 @@ async function readCommentTree({roots,replies,rounds,budget,prior=[]}) {
     if(!text && !images.length){skippedEmpty++;return false;}
     const id=identifier;
     if(id)issued.add(id);
-    results.push({root_index,is_reply,prior_root_id,text,images,author:author?.innerText?.trim() || '',authorHrefRaw:author?.getAttribute('href'),
+    // Only dedicated visible badges and explicit platform IDs, never text or nicknames.
+    const labels=[...el.querySelectorAll('.author .tag,.author-tag,.comment-tag,.top-tag,.pin-tag')]
+      .filter(node=>node.getClientRects().length).map(node=>node.innerText.trim());
+    const parentId=el.getAttribute('data-parent-comment-id');
+    results.push({root_index,is_reply,prior_root_id,text,images,
+      ...(labels.includes('作者')?{by_creator:true}:{}),...(labels.includes('置顶')?{pinned:true}:{}),
+      ...(is_reply && /^[a-f0-9]{24}$/i.test(parentId) && parentId!==id?{native_parent_comment_id:parentId}:{}),author:author?.innerText?.trim() || '',authorHrefRaw:author?.getAttribute('href'),
       native_comment_id:/^[a-f0-9]{24}$/i.test(id)?id:null,reply_to:el.querySelector('.reply-to')?.innerText || '',
       date:el.querySelector('.date')?.innerText || '',likes:el.querySelector('.like-wrapper .count')?.innerText || ''});
     return true;

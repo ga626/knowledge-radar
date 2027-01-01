@@ -1283,14 +1283,9 @@ def kr_research(
         source_ecology_hints=hints,
         evidence_needs=evidence_needs,
     )
-    from runtime.source_follow import action_catalog
-    route_terms=' '.join([task,evidence_needs,*hints]).casefold()
-    platform_aliases={'hn':['hacker news'],'stackoverflow':['stack overflow'],'apple_podcasts':['苹果播客','apple podcast'],
-                      'wayback':['internet archive','网页快照'],'nowcoder':['牛客'],
-                      'douyin':['抖音'],'xiaoyuzhou':['小宇宙'],'bilibili':['b站'],'linkedin':['领英']}
-    plan['catalog_options']={key:actions for key,actions in action_catalog()['routes'].items()
-        if any((term in route_terms if not term.isascii() else re.search(r'(?<![a-z0-9])'+re.escape(term)+r'(?![a-z0-9])',route_terms))
-               for term in [key,*platform_aliases.get(key,[])])}
+    from runtime.source_follow import suggested_routes
+    plan['catalog_options'] = suggested_routes(task, evidence_needs, *hints,
+                                                *(f['query'] for f in families))
     plan['wildcard_targets'] = wildcard_targets
     plan['query_families'] = families
     ledger = open_research_task(
@@ -1370,19 +1365,8 @@ def kr_research(
             "server_import": "Use only for local development/tests; user-facing research should prefer MCP tool calls.",
         },
     }
-    if project_id.strip():
-        import sqlite3
-        from runtime.knowledge import Search, read
-        # Returning references only keeps the routing receipt small; read on demand.
-        try:
-            prior = read(Search(action='search', project_id=project_id, query=families[0]['query'],
-                                match='phrase', limit=4, max_chars=12000))
-            result['prior_research'] = dict(status=prior['status'], scope='project_first_phrase_candidates_only',
-                versions=[dict(version_id=x['asset']['version_id'], captured_at=x['asset']['captured_at'],
-                               title=x['asset']['title'][:150]) for x in prior['items']],
-                truncated=prior['truncated'], unavailable_count=prior['unavailable_count'])
-        except (ValueError, OSError, sqlite3.Error) as exc:
-            result['prior_research'] = dict(status='unavailable', reason=type(exc).__name__)
+    from runtime.knowledge import prior_candidates
+    result['prior_research'] = prior_candidates(ledger.get('project_id', ''), families)
     if clean_mode == "first_wave":
         result["first_wave"] = _research_first_wave(plan, limit=limit, research_task_id=ledger["research_task_id"])
         result["candidate_set"] = [
