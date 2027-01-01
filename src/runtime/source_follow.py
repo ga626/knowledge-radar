@@ -179,7 +179,7 @@ def follow(req, research_task_id='', *, get=None):
         for row in batch:
             actions=ACTIONS[req.platform].split()
             options={}
-            if 'detail' in actions and req.action in ('search','latest','popular','jobs','browse','author','replies'):
+            if 'detail' in actions and req.action in ('search','latest','popular','jobs','browse','author','replies','topic'):
                 if req.platform not in ('reddit','stackoverflow','nowcoder','nowcoder_feed') or req.action!='replies':options['detail']=row['object_id']
             if req.platform=='xiaoyuzhou' and req.action=='detail' and row.get('parent'):options['author']=row['parent']
             if req.platform=='hn':options['replies']=row['object_id']
@@ -193,7 +193,7 @@ def follow(req, research_task_id='', *, get=None):
             if options:row['follow']=[dict(platform=req.platform,action=act,object_id=obj) for act,obj in options.items()]
             if row.get('version_id'):row['read']=dict(action='fetch',version_id=row['version_id'],task_id=research_task_id)
         resume=None
-        if kind in ('school_recommendations_only','local_filter_recommendations_only'):
+        if kind in ('school_recommendations_only','local_filter_recommendations_only','homepage_job_links_only','search_page_job_links_unverified'):
             blocked=kind
         if pending or (not blocked and pos is not None):
             resume=uuid.uuid4().hex

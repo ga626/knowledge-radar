@@ -734,3 +734,22 @@ def test_comment_media_signed_paths_are_private():
     oc._normalize_comments(data,oc.XhsReadOptions().model_dump())
     assert data['comments'][0]['images'][0].startswith('urn:kr:xhs-media:')
     assert 'private-signature' not in json.dumps(data)
+
+
+def test_matching_image_cards_do_not_prove_native_panel_selection(monkeypatch):
+    signal = dict(panel_verified=False, refresh='not_confirmed', mixed=True)
+    payload = dict(ok=True, data=[dict(title='card',url=URL,type='image')],
+                   metadata={'search_navigation':{'filter':signal},
+                             'card_recovery':{'reason':'filter_not_confirmed'}})
+    monkeypatch.setattr(oc,'invoke',lambda *a,**kw:payload)
+    result=oc.search('杭州西湖徒步',1,'image')
+    info=result['metadata']
+    assert result['items'][0]['type_filter_match']=='observed_match'
+    assert info['observed_matching_count']==1 and not info['requested_scope_complete']
+    assert info['site_filter_confirmed'] is False and info['filter_verification']=='partial'
+    assert info['stop_reason']=='site_filter_unconfirmed'
+    payload['metadata'].pop('card_recovery')
+    signal.update(panel_verified=True,refresh='ids_changed',mixed=False)
+    confirmed=oc.search('杭州西湖徒步',1,'image')['metadata']
+    assert confirmed['site_filter_confirmed'] and confirmed['requested_scope_complete']
+    assert confirmed['filter_verification']=='verified'

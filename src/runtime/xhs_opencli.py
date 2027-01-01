@@ -545,11 +545,21 @@ def search(keyword, limit, search_type, *, options=None):
                 "filter_verification": ("verified" if verified_count == len(items) and not filter_mismatch else
                                         "partial" if verified_count else "unverified") if typed_request else "not_requested"}
     metadata['listing']=listing
-    if listing=='latest':
-        signal=metadata.get('search_navigation',{}).get('filter',{})
-        metadata['sort_confirmed']=bool(signal.get('panel_verified') and signal.get('refresh') in ('ids_changed','loading_finished','already_selected'))
-        if not metadata['sort_confirmed']:
-            metadata.update(complete=False,requested_scope_complete=False,stop_reason='sort_unconfirmed')
+    if typed_request or listing=='latest':
+        signal=(metadata.get('search_navigation') or {}).get('filter') or {}
+        confirmed=(signal.get('panel_verified') is True and not signal.get('mixed')
+                   and signal.get('refresh') in ('ids_changed','loading_finished','already_selected')
+                   and (metadata.get('card_recovery') or {}).get('reason')!='filter_not_confirmed')
+        if typed_request:
+            metadata['site_filter_confirmed']=confirmed
+            if not confirmed or filter_mismatch:
+                metadata.update(complete=False, requested_scope_complete=False,
+                                filter_verification='partial' if verified_count else 'unverified',
+                                stop_reason='site_filter_unconfirmed' if not confirmed else 'filter_mismatch_observed')
+        else:
+            metadata['sort_confirmed']=confirmed
+            if not confirmed:
+                metadata.update(complete=False,requested_scope_complete=False,stop_reason='sort_unconfirmed')
     if metadata.get('card_recovery'):
         metadata['coverage'] = 'visible_cards_only'
         metadata['complete'] = False

@@ -13,14 +13,14 @@ PAGES = {
         '/feed/main/detail/{id}',r'/feed/main/detail/([a-z0-9]+)','.feed-content-text,article,.feed-content,.post-content'),
     'nowcoder_jobs': ('https://www.nowcoder.com','/jobs/school/jobs','/jobs/school/jobs?query={q}&page={page}',
         '/jobs/detail/{id}',r'/jobs/detail/(\d+)','.job-detail-infos,.job-detail,.job-description'),
-    '51job': ('https://we.51job.com','/pc/search','/pc/search?keyword={q}&pageNum={page}',
+    '51job': ('https://we.51job.com','https://www.51job.com/','/pc/search?keyword={q}&pageNum={page}',
         'https://jobs.51job.com/{id}.html',r'/([a-z0-9-]+/\d+)\.html','.job_msg,.job-description'),
     'linkedin': ('https://www.linkedin.com','/jobs/','/jobs/search/?keywords={q}&location={region}&start={offset}',
         '/jobs/view/{id}',r'/jobs/view/(?:[\w%-]+-)?(\d+)','.show-more-less-html__markup,.description__text'),
     'linkedin_posts': ('https://www.linkedin.com','','/search/results/content/?keywords={q}',
         '/posts/{id}',r'/posts/([\w%-]+)','.attributed-text-segment-list__content,.main-feed-activity-card__commentary'),
-    'douyin': ('https://www.douyin.com','/','/search/{q}', '/video/{id}',r'/video/(\d+)','h1,.video-info-detail'),
-    'douyin_note': ('https://www.douyin.com','/','/search/{q}', '/note/{id}',r'/note/(\d+)','h1,.note-detail'),
+    'douyin': ('https://www.douyin.com','/','/search/{q}', '/video/{id}',r'/video/(\d+)','.video-info-detail,[data-e2e=video-desc]'),
+    'douyin_note': ('https://www.douyin.com','/','/search/{q}', '/note/{id}',r'/note/(\d+)','.note-detail,[data-e2e=note-desc]'),
     'xiaoyuzhou': ('https://www.xiaoyuzhoufm.com','/','/search/{q}', '/episode/{id}',r'/episode/([a-f0-9]{24})','article,.show-notes,.episode-description'),
 }
 
@@ -104,15 +104,18 @@ def visible_page(req,page,get):
     url=urljoin(root,template.format(q=quote(req.query,safe=''),region=quote(req.region,safe=''),page=page,zero=page-1,offset=(page-1)*25,id=key))
     if site=='nowcoder_jobs' and action in ('browse','search'):
         url=root+listing
-    soup=BeautifulSoup(get(url,html=True),'lxml')
+    html=get(url,html=True)
+    soup=BeautifulSoup(html,'lxml')
+    if site=='51job' and re.search(r'"_waf_[a-z0-9]+"\s*:',html[:4096],re.I):
+        raise ValueError('manual_action_required')
     text=soup.get_text(' ',strip=True)
     if '页面找不到了' in text[:100]:raise ValueError('platform_page_not_found')
     if re.search(r'请完成验证|访问验证|安全验证|请先登录|Sign in to view|captcha|verify you are human',text[:800],re.I):
         raise ValueError('manual_action_required')
-    def identify(url):
-        parts=urlsplit(urljoin(root,url));allowed={urlsplit(root).hostname}
-        if site=='51job':allowed.add('jobs.51job.com')
-        if parts.hostname not in allowed:return None
+    allowed_host='jobs.51job.com' if site=='51job' else urlsplit(root).hostname
+    def identify(href):
+        parts=urlsplit(urljoin(url,href))
+        if parts.scheme not in ('http','https') or parts.hostname!=allowed_host:return None
         match=re.fullmatch(pattern,parts.path.rstrip('/'))
         return match.group(1) if match else None
     if action in ('detail','replies') or (site=='xiaoyuzhou' and action=='author'):
@@ -156,5 +159,11 @@ def visible_page(req,page,get):
     for a in soup.select('a[href]'):
         ident=identify(a['href'])
         if ident:rows.append(item(ident,a.get_text(' ',strip=True),urljoin(root,detail.format(id=ident))))
-    if not rows:raise ValueError('no_verified_visible_cards')
+    if not rows:
+        if site in ('51job','douyin','douyin_note') and (soup.find('noscript') or (soup.script and not text)):
+            raise ValueError('dynamic_content_unavailable')
+        raise ValueError('no_verified_visible_cards')
+    if site=='51job':
+        if action=='browse':return rows,None,'homepage_job_links_only'
+        return rows,None,'search_page_job_links_unverified'
     return rows,_next_page(soup,url,template,page),'visible_cards_only'

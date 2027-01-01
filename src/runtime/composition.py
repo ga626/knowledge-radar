@@ -393,7 +393,7 @@ def _xhs_route_receipt(result: Dict, *, run_id: str) -> Dict:
     metadata["xhs_route_receipt"] = {"schema": "knowledgeradar-xhs-search-route-receipt/v2",
         "run_id": run_id, "transport": "opencli", "ownership": "borrowed",
         "fallback_used": bool(metadata.get("fallback_used")),
-        "terminal_status": "failed" if result.get("error") else "ok"}
+        "terminal_status": "failed" if result.get("error") else (result.get("status") or "ok")}
     return result
 
 
@@ -1945,6 +1945,9 @@ def search_xiaohongshu(
         metadata.setdefault("budget", _xhs_budget_state())
         metadata["requested_limit"] = requested_limit
         metadata["effective_limit"] = limit
+        if (result.get('items') and not result.get('error') and result.get('status') in (None,'ok')
+                and metadata.get('requested_scope_complete') is False):
+            result['status']='partial'
         metadata["xhs_search_run_id"] = run_id
         result["metadata"] = metadata
     if isinstance(result, dict):
