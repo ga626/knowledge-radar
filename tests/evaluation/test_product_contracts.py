@@ -41,13 +41,29 @@ def test_successful_body_does_not_create_failure_tags(tmp_path, monkeypatch):
     assert event["failure_tags"] == [], "F03: successful body polluted failure labels"
 
 
-def test_preexisting_evidence_is_renormalized_instead_of_trusted():
-    result = attach_detail_evidence("https://example.org/empty", {
-        "evidence": {"verification_status": "已验证", "metadata": {"claim_verification": "verified"}},
-    }, infer_platform=lambda _: "web")
-    assert result["evidence"]["verification_status"] != "已验证"
-    assert result["evidence"]["metadata"]["extraction_status"] == "insufficient_content"
-    assert result["evidence"]["metadata"]["claim_verification"] == "unverified"
+def test_preexisting_evidence_is_renormalized_instead_of_trusted(monkeypatch):
+    from datetime import datetime, timezone
+    from understanding import evidence
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz)
+
+    monkeypatch.setattr(evidence, "datetime", Clock)
+    for instant, legacy in ((datetime(2026, 12, 31, 23, 59, 59, tzinfo=timezone.utc), True),
+                            (datetime(2027, 1, 1, tzinfo=timezone.utc), False)):
+        result = attach_detail_evidence("https://example.org/empty", {
+            "evidence": {"verification_status": "已验证", "metadata": {"claim_verification": "verified"}},
+        }, infer_platform=lambda _: "web")
+        normalized = result["evidence"]
+        if legacy:
+            assert normalized["verification_status"] == "待验证"
+        else:
+            assert "verification_status" not in normalized
+        assert normalized["metadata"]["extraction_status"] == "insufficient_content"
+        assert normalized["metadata"]["claim_verification"] == "unverified"
+        assert normalized["metadata"]["source_verification"] == "unverified"
 
 
 def test_future_date_is_parsed_but_not_trusted():
