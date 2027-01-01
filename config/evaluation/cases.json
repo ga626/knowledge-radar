@@ -903,8 +903,30 @@
       }
     },
     {
-      "version": 3,
-      "oracle_version": 3,
+      "version": 1,
+      "oracle_version": 1,
+      "capabilities": [
+        "mcp.search_public_catalog"
+      ],
+      "dependencies": [
+        "src/server.py",
+        "src/runtime/composition.py",
+        "src/runtime/mcp_server.py",
+        "src/runtime/source_follow.py",
+        "src/collectors/platform/public_catalog.py",
+        "src/collectors/platform/public_pages.py"
+      ],
+      "case_id": "surface.search_public_catalog",
+      "executor": "surface",
+      "entry": "search_public_catalog",
+      "signature": "arguments(posonlyargs=[], args=[arg(arg='request', annotation=Name(id='PublicRequest', ctx=Load())), arg(arg='research_task_id', annotation=Name(id='str', ctx=Load()))], kwonlyargs=[], kw_defaults=[], defaults=[Constant(value='')])",
+      "layer": "contract",
+      "auto": true,
+      "success": "注册名、签名、文档一致；不证明平台连通。"
+    },
+    {
+      "version": 4,
+      "oracle_version": 4,
       "capabilities": [
         "mcp.search_recruitment"
       ],
@@ -916,10 +938,41 @@
       "case_id": "surface.search_recruitment",
       "executor": "surface",
       "entry": "search_recruitment",
-      "signature": "arguments(posonlyargs=[], args=[arg(arg='platform', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Subscript(value=Name(id='Literal', ctx=Load()), slice=Tuple(elts=[Constant(value='boss'), Constant(value='liepin'), Constant(value='maimai'), Constant(value='v2ex')], ctx=Load()), ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='招聘/社区来源：boss、liepin、maimai、v2ex。脉脉返回社区讨论。'))])], ctx=Load()), ctx=Load())), arg(arg='keyword', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='职位关键词。返回职位标题、URL、公司或社区信息、摘要和平台元数据。'))])], ctx=Load()), ctx=Load())), arg(arg='city', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='城市中文名；不限城市时留空。'))])], ctx=Load()), ctx=Load())), arg(arg='limit', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='int', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='目标职位数量；只支持一页的来源会标明。')), keyword(arg='ge', value=Constant(value=1))])], ctx=Load()), ctx=Load())), arg(arg='research_task_id', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='所属 kr_research 任务 ID；提供后记录本次招聘调用与结果回执。'))])], ctx=Load()), ctx=Load())), arg(arg='public_only', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='bool', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='只查公开岗位或讨论线索，不启动站内登录。'))])], ctx=Load()), ctx=Load())), arg(arg='v2ex_page', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='int', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='ge', value=Constant(value=1)), keyword(arg='description', value=Constant(value='jobs 分页：用上次 continuation.page。'))])], ctx=Load()), ctx=Load())), arg(arg='v2ex_offset', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='int', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='ge', value=Constant(value=0)), keyword(arg='description', value=Constant(value='jobs 页内续取：与 page 一起传回。'))])], ctx=Load()), ctx=Load())), arg(arg='v2ex_node', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='V2EX 默认 jobs；hot 热门，latest 最新，也可指定节点名。')), keyword(arg='pattern', value=Constant(value='^[a-zA-Z0-9_]{1,40}$'))])], ctx=Load()), ctx=Load()))], kwonlyargs=[], kw_defaults=[], defaults=[Constant(value=''), Constant(value=10), Constant(value=''), Constant(value=False), Constant(value=1), Constant(value=0), Constant(value='jobs')])",
+      "signature": "arguments(posonlyargs=[], args=[arg(arg='platform', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Subscript(value=Name(id='Literal', ctx=Load()), slice=Tuple(elts=[Constant(value='boss'), Constant(value='liepin'), Constant(value='maimai'), Constant(value='v2ex')], ctx=Load()), ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='招聘/社区来源：boss、liepin、maimai、v2ex。脉脉返回社区讨论。'))])], ctx=Load()), ctx=Load())), arg(arg='keyword', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='职位关键词。返回职位标题、URL、公司或社区信息、摘要和平台元数据。'))])], ctx=Load()), ctx=Load())), arg(arg='city', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='城市中文名；不限城市时留空。'))])], ctx=Load()), ctx=Load())), arg(arg='limit', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='int', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='目标职位数量；只支持一页的来源会标明。')), keyword(arg='ge', value=Constant(value=1))])], ctx=Load()), ctx=Load())), arg(arg='research_task_id', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='所属 kr_research 任务 ID；提供后记录本次招聘调用与结果回执。'))])], ctx=Load()), ctx=Load())), arg(arg='public_only', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='bool', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='只查公开岗位或讨论线索，不启动站内登录。'))])], ctx=Load()), ctx=Load())), arg(arg='v2ex_page', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='int', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='ge', value=Constant(value=1)), keyword(arg='description', value=Constant(value='V2EX 分页：沿用原节点与筛选；岗位用 continuation.page，社区用 metadata.continuation.v2ex_page。'))])], ctx=Load()), ctx=Load())), arg(arg='v2ex_offset', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='int', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='ge', value=Constant(value=0)), keyword(arg='description', value=Constant(value='V2EX 页内续取：岗位用 continuation.offset，社区用 metadata.continuation.v2ex_offset。与页码一起传回。'))])], ctx=Load()), ctx=Load())), arg(arg='v2ex_node', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='V2EX 默认 jobs；hot 热门，latest 最新，也可指定节点名。')), keyword(arg='pattern', value=Constant(value='^[a-zA-Z0-9_]{1,40}$'))])], ctx=Load()), ctx=Load())), arg(arg='boss_filters', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[BinOp(left=Subscript(value=Name(id='Dict', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Name(id='str', ctx=Load())], ctx=Load()), ctx=Load()), op=BitOr(), right=Constant(value=None)), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='仅 BOSS 站内：experience、degree、industry、salary，使用站内已确认的数字筛选值。回读网址仅说明参数保留，不证明每个岗位符合。'))])], ctx=Load()), ctx=Load()))], kwonlyargs=[], kw_defaults=[], defaults=[Constant(value=''), Constant(value=10), Constant(value=''), Constant(value=False), Constant(value=1), Constant(value=0), Constant(value='jobs'), Constant(value=None)])",
       "layer": "contract",
       "auto": true,
-      "success": "注册名、签名、文档一致；不证明平台连通。"
+      "success": "注册名、签名、文档一致；不证明平台连通。",
+      "change_reason": "新增可选参数：boss_filters；明确 V2EX 岗位与社区续取位置。"
+    },
+    {
+      "version": 1,
+      "oracle_version": 1,
+      "capabilities": [
+        "mcp.search_public_catalog"
+      ],
+      "dependencies": [
+        "src/server.py",
+        "src/runtime/composition.py",
+        "src/runtime/mcp_server.py",
+        "src/runtime/source_follow.py",
+        "src/collectors/platform/public_catalog.py",
+        "src/collectors/platform/public_pages.py"
+      ],
+      "case_id": "live.search_public_catalog",
+      "executor": "manual",
+      "layer": "native_mcp",
+      "auto": false,
+      "ttl_seconds": 3600,
+      "success": "真实公开目录按站点和动作分别核：列表续取不重复，详情身份一致，按任务回读同一固定版本，范围和回执一致。卡片、节目说明不能当全文或转写。",
+      "manual_reason": "未自动操作真实账号或付费服务；须有原生业务回执才能赋PASS。",
+      "receipt_requirements": {
+        "tool": "search_public_catalog",
+        "risk": "explicit_business_collection",
+        "native_host_binding": true,
+        "automatic_login": false,
+        "automatic_paid_calls": false,
+        "contract_status": "requires_response_contract"
+      }
     },
     {
       "version": 2,
@@ -1051,8 +1104,8 @@
       }
     },
     {
-      "version": 2,
-      "oracle_version": 2,
+      "version": 3,
+      "oracle_version": 3,
       "capabilities": [
         "mcp.search_xiaohongshu"
       ],
@@ -1064,10 +1117,11 @@
       "case_id": "surface.search_xiaohongshu",
       "executor": "surface",
       "entry": "search_xiaohongshu",
-      "signature": "arguments(posonlyargs=[], args=[arg(arg='keyword', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='小红书搜索关键词。返回笔记标题、URL、作者、摘要、图文/视频类型和平台元数据。'))])], ctx=Load()), ctx=Load())), arg(arg='limit', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='int', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='站内跨批目标数量；公开索引按来源窗口。')), keyword(arg='ge', value=Constant(value=1))])], ctx=Load()), ctx=Load())), arg(arg='search_type', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Subscript(value=Name(id='Literal', ctx=Load()), slice=Tuple(elts=[Constant(value='all'), Constant(value='image'), Constant(value='video'), Constant(value='normal'), Constant(value='force_probe'), Constant(value='public_index')], ctx=Load()), ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='public_index 仅公开笔记链接，不打开浏览器。内容类型过滤。all/normal 为综合，image 为图文，video 为视频，force_probe 为低频诊断探测。'))])], ctx=Load()), ctx=Load())), arg(arg='research_task_id', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='可选的 kr_research 任务 ID；提供后返回 research_receipt。'))])], ctx=Load()), ctx=Load()))], kwonlyargs=[], kw_defaults=[], defaults=[Constant(value=10), Constant(value='all'), Constant(value='')])",
+      "signature": "arguments(posonlyargs=[], args=[arg(arg='keyword', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='小红书搜索关键词。返回笔记标题、URL、作者、摘要、图文/视频类型和平台元数据。'))])], ctx=Load()), ctx=Load())), arg(arg='limit', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='int', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='站内跨批目标数量；公开索引按来源窗口。')), keyword(arg='ge', value=Constant(value=1))])], ctx=Load()), ctx=Load())), arg(arg='search_type', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Subscript(value=Name(id='Literal', ctx=Load()), slice=Tuple(elts=[Constant(value='all'), Constant(value='image'), Constant(value='video'), Constant(value='normal'), Constant(value='force_probe'), Constant(value='public_index')], ctx=Load()), ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='public_index 仅公开笔记链接，不打开浏览器。内容类型过滤。all/normal 为综合，image 为图文，video 为视频，force_probe 为低频诊断探测。'))])], ctx=Load()), ctx=Load())), arg(arg='research_task_id', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='可选的 kr_research 任务 ID；提供后返回 research_receipt。'))])], ctx=Load()), ctx=Load())), arg(arg='listing', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Subscript(value=Name(id='Literal', ctx=Load()), slice=Tuple(elts=[Constant(value='search'), Constant(value='latest'), Constant(value='feed'), Constant(value='author')], ctx=Load()), ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='description', value=Constant(value='search 综合、latest 最新；feed 可见发现页、author 公开作者页的笔记列表，后两者 keyword 传空。'))])], ctx=Load()), ctx=Load())), arg(arg='author_id', annotation=Subscript(value=Name(id='Annotated', ctx=Load()), slice=Tuple(elts=[Name(id='str', ctx=Load()), Call(func=Name(id='Field', ctx=Load()), args=[], keywords=[keyword(arg='pattern', value=Constant(value='^([a-f0-9]{24})?$')), keyword(arg='description', value=Constant(value='仅 author 使用已核实的作者 ID。'))])], ctx=Load()), ctx=Load()))], kwonlyargs=[], kw_defaults=[], defaults=[Constant(value=10), Constant(value='all'), Constant(value=''), Constant(value='search'), Constant(value='')])",
       "layer": "contract",
       "auto": true,
-      "success": "注册名、签名、文档一致；不证明平台连通。"
+      "success": "注册名、签名、文档一致；不证明平台连通。",
+      "change_reason": "新增可选参数：listing、author_id。"
     },
     {
       "version": 2,
@@ -2264,11 +2318,12 @@
     },
     {
       "case_id": "research.incremental_evidence",
-      "version": 10,
-      "oracle_version": 10,
+      "version": 11,
+      "oracle_version": 11,
       "capabilities": [
         "research.incremental_evidence",
-        "mcp.update_research"
+        "mcp.update_research",
+        "mcp.search_public_catalog"
       ],
       "executor": "pytest",
       "nodes": [
@@ -2278,12 +2333,17 @@
         "tests/test_research_state_review.py",
         "tests/test_research_contract_regressions.py",
         "tests/test_research_review_contracts.py",
+        "tests/test_source_follow.py",
+        "tests/test_research_continuity.py",
         "tests/test_search_aggregation.py"
       ],
       "layer": "contract",
       "auto": true,
       "timeout_seconds": 120,
       "dependencies": [
+        "src/runtime/source_follow.py",
+        "src/collectors/platform/public_catalog.py",
+        "src/collectors/platform/public_pages.py",
         "src/runtime/research_index.py",
         "src/runtime/evidence_views.py",
         "src/runtime/knowledge.py",
@@ -2312,10 +2372,12 @@
         "src/kr_core/evidence_store.py",
         "src/search_providers/providers.py",
         "scripts/kr_evaluate.py",
+        "tests/test_source_follow.py",
+        "tests/test_research_continuity.py",
         "tests/test_search_aggregation.py"
       ],
-      "success": "候选与行动回执对账、真实详情固定版本、主张评审与有效定位、范围修订和来源换版待复核、多语言视角缺口、反证和退出决定可回读；程序不裁定语义饱和，不代表账号或安装验收。 合法自定义ID、需求分部覆盖、事后关联留痕、异步意图持久化和探索处置；语义保持未审阅。 关键命题/替代/撤证及报告hash绑定、中文审阅表实际同版交付、来源换版失效及语义挑战的声明传递；不宣称程序语义判真。 调查修订、显式同版语义复用、反证影响、同源/共同偏差组撤证和上游排除、旧报告审阅过时提示及新固定稿同版交付。合成挑战只验证声明传递，不证明真实调查质量提升。 核查混合语言和单边调查反馈、跨行定位、重复来源与发布时间窗，并区分审查员漏判、误杀及主研误改。",
-      "change_reason": "核查混合语言和单边调查反馈、跨行定位、重复来源与发布时间窗，并区分审查员漏判、误杀及主研误改。"
+      "success": "候选与行动回执对账、真实详情固定版本、主张评审与有效定位、范围修订和来源换版待复核、多语言视角缺口、反证和退出决定可回读；程序不裁定语义饱和，不代表账号或安装验收。 合法自定义ID、需求分部覆盖、事后关联留痕、异步意图持久化和探索处置；语义保持未审阅。 关键命题/替代/撤证及报告hash绑定、中文审阅表实际同版交付、来源换版失效及语义挑战的声明传递；不宣称程序语义判真。 调查修订、显式同版语义复用、反证影响、同源/共同偏差组撤证和上游排除、旧报告审阅过时提示及新固定稿同版交付。合成挑战只验证声明传递，不证明真实调查质量提升。 核查混合语言和单边调查反馈、跨行定位、重复来源与发布时间窗，并区分审查员漏判、误杀及主研误改。 核对公开目录固定版与回执、恢复筛选、名单续读和正文中的限制条款。",
+      "change_reason": "按页验证公开目录、同源详情登记、待判名单续读和恢复时筛选条件，避免遗漏或误计。"
     },
     {
       "case_id": "fixture.github_objects",

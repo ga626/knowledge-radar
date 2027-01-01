@@ -327,6 +327,8 @@ def trace_tool_call(tool_name: str, *, strategy: str = "", metadata: Optional[Di
         elapsed = round(time.time() - started, 3)
         failure_code = infer_failure_code(result, exc)
         status = "failed" if exc is not None or failure_code else "ok"
+        if status=='ok' and isinstance(result,dict) and result.get('status') in ('partial','failed','pending'):
+            status=result['status']
         event = ToolTraceEvent(
             trace_id=trace_id,
             tool_name=tool_name,

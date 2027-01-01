@@ -1281,6 +1281,7 @@ def test_manifest_volume_and_fixed_utf8_ranges(archive):
     entries=[json.loads(row) for row in nav.read_text('utf8').split('```kr-source-map-v1\n')[1].split('```')[0].splitlines()]
     assert len(entries)==len(expected) and len({x['file'] for x in entries})==2
     for x in entries:
+        assert (x['kind'],x['coverage'],x['derived'])==('content','complete',False)
         piece=(nav.parent/x['file']).read_bytes()[x['export_start']:x['export_end']]
         assert hashlib.sha256(piece).hexdigest()==x['part_sha256']
         assert expected[x['version_id']][x['raw_start']:x['raw_end']]==piece

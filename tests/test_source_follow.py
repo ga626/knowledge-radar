@@ -57,7 +57,7 @@ def test_identity_and_login_are_not_empty_results():
     assert follow(req,get=lambda url:{'id':13})['failure_type']=='object_identity_mismatch'
     req=PublicRequest(platform='nowcoder',action='detail',object_id='13')
     assert follow(req,get=lambda *a,**kw:'<article>请先登录</article>')['failure_type']=='manual_action_required'
-    assert follow(req,get=lambda *a,**kw:'<article>面经正文</article><aside>推荐</aside>')['items'][0]['total_chars']==4
+    assert follow(req,get=lambda *a,**kw:'<link rel="canonical" href="/discuss/13"><article>面经正文</article><aside>推荐</aside>')['items'][0]['total_chars']==4
 
 
 def test_empty_detail_does_not_mean_read():
@@ -130,3 +130,104 @@ def test_packaged_catalog_exposes_legal_pairs_without_loading_runtime():
     assert result['catalog_operations']==action_catalog()
     assert 'replies' not in result['catalog_operations']['routes']['npm']
     assert 'replies' in result['catalog_operations']['routes']['hn']
+
+
+def test_receipt_only_exposes_returned_readable_versions():
+    req=PublicRequest(platform='stackoverflow',action='answers',object_id='51',limit=1)
+    def get(url):return dict(has_more=False,items=[dict(question_id=51,answer_id=i,body=f'<p>answer {i}</p>') for i in [1,2]])
+    a=follow(req,get=get)
+    assert [x['version_id'] for x in a['evidence_assets']]==[a['items'][0]['version_id']]
+    page=req.model_copy(update={'cursor':a['next_cursor']}); b=follow(page,get=get)
+    EvidenceAssets().withdraw(b['items'][0]['source_id'])
+    assert follow(page,get=get)['evidence_assets']==[]
+
+
+def test_removed_post_and_external_link_are_not_body():
+    req=PublicRequest(platform='hn',action='detail',object_id='53')
+    for data,reason in [({'deleted':True},'deleted'),({'url':'https://example.com'},'external_link_only')]:
+        r=follow(req,get=lambda url:{'id':53,**data})
+        assert r['status']=='partial' and r['stop_reason']==reason and not r['evidence_assets']
+
+
+def test_recovery_keeps_filter_and_author_scope(monkeypatch):
+    from runtime import composition as api
+    captured=[]; original=[]; calls=[]
+    monkeypatch.setattr(api,'_persist_discovery_cooldown',lambda result,**kw:captured.append(kw) or result)
+    monkeypatch.setattr(api,'_promote_manual_interaction_result',lambda result,**kw:original.append(kw['original_args']) or result)
+    monkeypatch.setattr(api,'_with_recruitment_runtime_guards',lambda *args:args[-1]())
+    monkeypatch.setattr(api,'_recruitment_open_web_fallback_after_route_failure',lambda **kw:pytest.fail('unfiltered fallback'))
+    monkeypatch.setitem(api._RECRUITMENT_ADAPTERS,'boss',lambda r:calls.append(r.options) or dict(status='ok',items=[{}]*21))
+    args=dict(keyword='test',platform='boss',boss_filters={'degree':'203'},limit=21)
+    result=api.search_recruitment.__wrapped__(**args)
+    assert not result['metadata']['requested_scope_complete'] and result['status']=='partial'
+    assert original[0]['boss_filters']==args['boss_filters']
+    api.execute_platform_discovery(captured[0]); assert calls[1]==calls[0]
+    monkeypatch.setattr(api,'_cached_search',lambda *args,**kw:{'items':[],'status':'ok'})
+    monkeypatch.setattr(api,'_attach_xiaohongshu_error_context',lambda x:x)
+    monkeypatch.setattr(api,'_xhs_budget_state',lambda:{})
+    monkeypatch.setattr(api,'_xhs_route_receipt',lambda x,**kw:x)
+    monkeypatch.setattr(api,'_record_search_evidence',lambda *a:None)
+    monkeypatch.setattr(api.registry,'runtime_identity',lambda *a:{})
+    api.search_xiaohongshu.__wrapped__(keyword='',listing='author',author_id='a'*24)
+    api.execute_platform_discovery(captured[-1])
+    assert captured[-1]['arguments']['author_id']=='a'*24 and captured[-1]['arguments']['listing']=='author'
+
+
+def test_wrong_next_page_and_unrelated_article_are_rejected():
+    req=PublicRequest(platform='nowcoder',action='browse')
+    page='<a href="/discuss/123">A</a><a rel="next" href="/?type=recommend&page=20">next</a>'
+    assert follow(req,get=lambda *a,**kw:page)['next_cursor'] is None
+    req=PublicRequest(platform='nowcoder',action='detail',object_id='123')
+    wrong='<aside><article>Another recommendation</article></aside>'
+    assert follow(req,get=lambda *a,**kw:wrong)['status']=='failed'
+
+
+def test_school_jobs_only_keep_vacancy_fields_and_do_not_claim_search():
+    req=PublicRequest(platform='nowcoder_jobs',action='search',query='python')
+    page='<script>window.__INITIAL_STATE__={"app":{"123":{"jobListData":[{"id":51,"jobName":"Python Dev","user":{"email":"private"}},{"id":52,"jobName":"other"}]}}};run()</script>'
+    result=follow(req,get=lambda *a,**kw:page)
+    assert result['scope']=='local_filter_recommendations_only' and result['returned_count']==1 and not result['end_proven']
+    assert 'private' not in str(result) and result['items'][0]['object_id']=='51'
+    detail=PublicRequest(**result['items'][0]['follow'][0])
+    body='<link rel="canonical" href="/jobs/detail/51"><div class="job-detail-infos">job responsibilities</div><aside>Other jobs</aside>'
+    row=follow(detail,get=lambda *a,**kw:body)['items'][0]
+    assert EvidenceAssets().fetch(row['version_id'])['text']=='job responsibilities'
+
+
+def test_catalog_receipt_upgrades_only_one_same_source_detail():
+    from runtime import research_ledger as ledger
+    tid=ledger.open_task(objective='inspect the indexed post',budget='fast',considered=[])['research_task_id']
+    def run(action,get,**kw):
+        result=follow(PublicRequest(platform='hn',action=action,**kw),tid,get=get)
+        return ledger.submit_tool_result(task_id=tid,trace_id='catalog-'+action,tool='search_public_catalog',status=result['status'],result=result)
+    run('latest',lambda url:[101,102])
+    receipt=run('detail',lambda url:{'id':101,'text':'Not supported for expired subscriptions.'},object_id='101')
+    assert receipt['status']=='recorded' and len(receipt['receipt']['evidence_versions'])==1
+    data=ledger.read_task(task_id=tid)
+    upgraded=[c for c in data['candidate_pool'] if c['stage']=='detail_extracted' and c['verification']=='receipt_verified']
+    assert len(upgraded)==1 and len(data['candidate_pool'])==2
+    assert upgraded[0]['receipt_ids']==[receipt['receipt']['receipt_id']]
+
+def test_school_directory_cannot_fall_back_to_unfiltered_links():
+    req=PublicRequest(platform='nowcoder_jobs',action='search',query='python')
+    broken='<a href="/jobs/detail/52">Other job</a>'
+    assert follow(req,get=lambda *a,**kw:broken)['status']=='failed'
+
+
+def test_episode_directory_rejects_foreign_parent_and_detail_is_notes_only():
+    import json
+    show='a'*24;eid='b'*24
+    def page(data):
+        content=json.dumps({'props':{'pageProps':data}})
+        canonical=f'<link rel="canonical" href="/episode/{eid}">' if 'episode' in data else ''
+        return canonical+f'<script id="__NEXT_DATA__">{content}</script>'
+    req=PublicRequest(platform='xiaoyuzhou',action='author',object_id=show)
+    episode=dict(eid=eid,pid='c'*24,title='Episode',shownotes='<p>Episode notes</p>',media='private')
+    def directory(*a,**kw):return page({'podcast':{'pid':show,'episodes':[episode]}})
+    assert follow(req,get=directory)['status']=='failed'
+    episode['pid']=show
+    row=follow(req,get=directory)['items'][0]
+    request=PublicRequest(**row['follow'][0])
+    result=follow(request,get=lambda *a,**kw:page({'episode':episode}))
+    assert result['scope']=='description_not_media' and 'private' not in str(result)
+    assert EvidenceAssets().fetch(result['items'][0]['version_id'])['text']=='Episode notes'

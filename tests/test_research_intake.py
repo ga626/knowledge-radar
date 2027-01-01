@@ -458,7 +458,10 @@ def test_no_target_report_is_readable_after_restart_without_duplicate(workspace)
     assert ResearchIntake(store).maintain()==0
     assets=DeliveryStore(store.root).assets
     fixed=receipt['local_index']['version_id']
-    assert read(Fetch(action='fetch',version_id=fixed,project_id='p'),assets)['text']==req['content']
+    task=receipt['research_task_id']
+    assert task != fixed
+    assert ResearchIntake(store).status(receipt['receipt_id'])['research_task_id']==task
+    assert read(Fetch(action='fetch',version_id=fixed,project_id='p',task_id=task),assets)['text']==req['content']
     assert read(Search(action='search',project_id='p',query='不包括'),assets)['items']
     assert not read(Search(action='search',project_id='other',query='不包括'),assets)['items']
     dispatch(store,'configure_research_archive',include_receipts=[receipt['receipt_id']],**settings)

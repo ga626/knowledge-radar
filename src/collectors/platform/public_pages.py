@@ -1,5 +1,6 @@
 """Visible public pages only. No guessing results inside client applications."""
-from urllib.parse import quote, urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit, parse_qs
+import json
 import re
 from bs4 import BeautifulSoup
 from .public_catalog import require, item
@@ -11,7 +12,7 @@ PAGES = {
     'nowcoder_feed': ('https://www.nowcoder.com','/?type=recommend&page={page}','/search/feed?query={q}&type=feed&page={page}',
         '/feed/main/detail/{id}',r'/feed/main/detail/([a-z0-9]+)','.feed-content-text,article,.feed-content,.post-content'),
     'nowcoder_jobs': ('https://www.nowcoder.com','/jobs/school/jobs','/jobs/school/jobs?query={q}&page={page}',
-        '/jobs/detail/{id}',r'/jobs/detail/(\d+)','.job-detail,.job-description'),
+        '/jobs/detail/{id}',r'/jobs/detail/(\d+)','.job-detail-infos,.job-detail,.job-description'),
     '51job': ('https://we.51job.com','/pc/search','/pc/search?keyword={q}&pageNum={page}',
         'https://jobs.51job.com/{id}.html',r'/([a-z0-9-]+/\d+)\.html','.job_msg,.job-description'),
     'linkedin': ('https://www.linkedin.com','/jobs/','/jobs/search/?keywords={q}&location={region}&start={offset}',
@@ -22,6 +23,67 @@ PAGES = {
     'douyin_note': ('https://www.douyin.com','/','/search/{q}', '/note/{id}',r'/note/(\d+)','h1,.note-detail'),
     'xiaoyuzhou': ('https://www.xiaoyuzhoufm.com','/','/search/{q}', '/episode/{id}',r'/episode/([a-f0-9]{24})','article,.show-notes,.episode-description'),
 }
+
+
+def _school_cards(soup,root,query):
+    # The school page renders a recommendation window, not a server-filtered
+    # search result. Parse inert JSON only and keep only public vacancy fields.
+    prefix='window.__INITIAL_STATE__='
+    for tag in soup.select('script:not([src])'):
+        text=(tag.string or '').strip()
+        if not text.startswith(prefix):continue
+        data,_=json.JSONDecoder().raw_decode(text[len(prefix):].lstrip())
+        for section in data['app'].values():
+            if not isinstance(section,dict) or 'jobListData' not in section:continue
+            rows=[]
+            for card in section['jobListData']:
+                key=str(card.get('id',''))
+                if not re.fullmatch(r'[1-9][0-9]{0,17}',key) or not card.get('jobName'):continue
+                fields=[card.get(k) for k in ('jobName','companyNameText','jobCity','salaryText')]
+                title=' · '.join(x.strip() for x in fields if isinstance(x,str) and x.strip())
+                if query.casefold() not in title.casefold():continue
+                rows.append(item(key,title,root+'/jobs/detail/'+key))
+            return rows
+    return None
+
+
+def _next_page(soup,url,template,page):
+    # Do not follow a page marker belonging to a different feed, sort or query.
+    current=urlsplit(url)
+    expected=parse_qs(current.query,keep_blank_values=True)
+    for field,values in list(expected.items()):
+        if field=='start' and '{offset}' in template:expected[field]=[str(page*25)]
+        elif field in ('page','pageNum') and '{page}' in template:expected[field]=[str(page+1)]
+        else:continue
+        for a in soup.select('a[href]'):
+            link=urlsplit(urljoin(url,a['href']))
+            if ((link.scheme,link.netloc,link.path)==(current.scheme,current.netloc,current.path)
+                    and parse_qs(link.query,keep_blank_values=True)==expected):
+                return page+1
+    return None
+
+
+def _podcast_page(soup,key,action,root):
+    tag=soup.select_one('script#__NEXT_DATA__')
+    if not tag:return None
+    props=json.loads(tag.string)['props']['pageProps']
+    if action=='author':
+        podcast=props['podcast']
+        if podcast['pid']!=key:raise ValueError('object_identity_mismatch')
+        rows=[]
+        for episode in podcast['episodes']:
+            eid=require(episode['eid'],r'[a-f0-9]{24}')
+            if episode.get('pid')!=key:raise ValueError('episode_parent_mismatch')
+            rows.append(item(eid,episode['title'],root+'/episode/'+eid,parent=key,published=episode.get('pubDate')))
+        return rows,None,'visible_episode_directory_not_transcript'
+    episode=props['episode']
+    if episode['eid']!=key:raise ValueError('object_identity_mismatch')
+    parent=require(episode['pid'],r'[a-f0-9]{24}')
+    notes=episode.get('shownotes')
+    body=BeautifulSoup(notes,'lxml').get_text('\n',strip=True) if notes else episode.get('description')
+    if not body or not body.strip():raise ValueError('visible_body_unavailable')
+    return [item(key,episode['title'],root+'/episode/'+key,body,parent=parent,
+                 published=episode.get('pubDate'))],None,'description_not_media'
 
 
 def visible_page(req,page,get):
@@ -40,6 +102,8 @@ def visible_page(req,page,get):
     elif action=='browse' and listing:template=listing
     else:raise ValueError('action_not_supported')
     url=urljoin(root,template.format(q=quote(req.query,safe=''),region=quote(req.region,safe=''),page=page,zero=page-1,offset=(page-1)*25,id=key))
+    if site=='nowcoder_jobs' and action in ('browse','search'):
+        url=root+listing
     soup=BeautifulSoup(get(url,html=True),'lxml')
     text=soup.get_text(' ',strip=True)
     if '页面找不到了' in text[:100]:raise ValueError('platform_page_not_found')
@@ -51,9 +115,22 @@ def visible_page(req,page,get):
         if parts.hostname not in allowed:return None
         match=re.fullmatch(pattern,parts.path.rstrip('/'))
         return match.group(1) if match else None
-    if action in ('detail','replies'):
-        canonical=soup.select_one('link[rel=canonical][href]')
-        if identify(url)!=key or (canonical and identify(canonical['href'])!=key):raise ValueError('object_identity_mismatch')
+    if action in ('detail','replies') or (site=='xiaoyuzhou' and action=='author'):
+        declarations=[x.get('href') or x.get('content') for x in soup.select('link[rel=canonical][href],meta[property="og:url"][content]')]
+        if site=='xiaoyuzhou' and action=='author':
+            if any(urlsplit(urljoin(root,v))[:3]!=urlsplit(url)[:3] for v in declarations):
+                raise ValueError('object_identity_mismatch')
+            result=_podcast_page(soup,key,action,root)
+            if result is None:raise ValueError('episode_directory_unavailable')
+            return result
+        if identify(url)!=key or any(identify(v)!=key for v in declarations):
+            raise ValueError('object_identity_mismatch')
+        if not declarations:raise ValueError('object_identity_unconfirmed')
+        if site=='xiaoyuzhou':
+            result=_podcast_page(soup,key,action,root)
+            if result is not None:return result
+        for block in soup.select('aside,nav,footer,.recommend,.recommend-jobs,.related,.recommend-list'):
+            block.decompose()
         if action=='replies':
             comments=[]
             for box in soup.select('.js-comment-container .comment-box'):
@@ -68,18 +145,16 @@ def visible_page(req,page,get):
         if not node or not node.get_text(strip=True):raise ValueError('visible_body_unavailable')
         scope='description_not_media' if site in ('douyin','douyin_note','xiaoyuzhou') else 'visible_section_only'
         return [item(key,soup.title.get_text(strip=True) if soup.title else key,url,node.get_text('\n',strip=True))],None,scope
+    if site=='nowcoder_jobs':
+        query=req.query.strip() if action=='search' else ''
+        cards=_school_cards(soup,root,query)
+        if cards is None:raise ValueError('school_directory_unavailable')
+        if query and not cards:raise ValueError('no_match_in_recommendation_window')
+        if not cards:raise ValueError('no_verified_visible_cards')
+        return cards,None,'local_filter_recommendations_only' if query else 'school_recommendations_only'
     rows=[]
     for a in soup.select('a[href]'):
         ident=identify(a['href'])
         if ident:rows.append(item(ident,a.get_text(' ',strip=True),urljoin(root,detail.format(id=ident))))
     if not rows:raise ValueError('no_verified_visible_cards')
-    next_page=soup.select_one('a[rel=next][href],a.next[href]')
-    if site in ('nowcoder','nowcoder_feed') and action=='browse':
-        from urllib.parse import parse_qs
-        for a in soup.select('a[href]'):
-            link=urlsplit(urljoin(root,a['href']))
-            params=parse_qs(link.query)
-            if (link.hostname=='www.nowcoder.com' and link.path in ('','/') and params.get('type')==['recommend']
-                    and params.get('page')==[str(page+1)]):
-                return rows,page+1,'visible_cards_only'
-    return rows,page+1 if next_page and '{' in template and any(x in template for x in ('{page}','{zero}','{offset}')) else None,'visible_cards_only'
+    return rows,_next_page(soup,url,template,page),'visible_cards_only'

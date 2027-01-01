@@ -1951,7 +1951,8 @@ def search_xiaohongshu(
         result = _xhs_route_receipt(result, run_id=run_id)
     _record_search_evidence("小红书", keyword, result)
     return _persist_discovery_cooldown(result, tool='search_xiaohongshu', platform='小红书',
-        arguments={'keyword': keyword, 'limit': requested_limit, 'search_type': search_type, 'research_task_id': research_task_id})
+        arguments={'keyword': keyword, 'limit': requested_limit, 'search_type': search_type, 'research_task_id': research_task_id,
+                   'listing': listing, 'author_id': author_id})
 
 
 def _persist_discovery_cooldown(result, *, tool, platform, arguments):
@@ -2375,22 +2376,25 @@ def search_recruitment(
                 stop_reason='target_met' if observed>=limit else 'visible_window_only')
             if observed and observed < limit:
                 result['status'] = 'partial'
+        resume_args = dict(platform=platform, keyword=keyword, city=city, limit=limit,
+                           research_task_id=research_task_id)
+        if boss_filters:
+            resume_args['boss_filters'] = dict(boss_filters)
+            metadata = result.setdefault('metadata', {})
+            filters = metadata.setdefault('site_filters', {'requested': dict(boss_filters)})
+            if not filters.get('results_verified'):
+                metadata['requested_scope_complete'] = False
+                if not result.get('error') and result.get('items'):
+                    result['status'] = 'partial'
+                    metadata['stop_reason'] = 'site_filter_results_unverified'
         promoted = _promote_manual_interaction_result(
-            result,
-            platform=platform,
-            original_tool="search_recruitment",
-            original_args={"platform": platform, "keyword": keyword, "city": city, "limit": limit, "research_task_id": research_task_id},
-        )
-        final = _recruitment_open_web_fallback_after_route_failure(
-            platform=platform,
-            keyword=keyword,
-            city=city,
-            limit=limit,
-            direct_result=promoted,
-        )
+            result, platform=platform, original_tool="search_recruitment", original_args=resume_args)
+        # A public index cannot honor site-native filters. Keep the original
+        # pending/error result instead of substituting a broader population.
+        final = promoted if boss_filters else _recruitment_open_web_fallback_after_route_failure(
+            platform=platform, keyword=keyword, city=city, limit=limit, direct_result=promoted)
         return _persist_discovery_cooldown(final, tool='search_recruitment',
-            platform=_RECRUITMENT_DISPLAY_PLATFORM.get(platform, platform),
-            arguments={'platform': platform, 'keyword': keyword, 'city': city, 'limit': limit, 'research_task_id': research_task_id})
+            platform=_RECRUITMENT_DISPLAY_PLATFORM.get(platform, platform),arguments=resume_args)
     except Exception as e:
         log.error(f"招聘搜索异常 [{platform}]: {e}")
         return {"error": str(e), "platform": platform}

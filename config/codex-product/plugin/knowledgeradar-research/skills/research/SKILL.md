@@ -11,11 +11,11 @@ description: 求职薪资、创作者收入、视频说法或社区体验缺一�
 
 ## 从问题到结论
 
-普通提问由 Codex 判断是否要查旧依据。明确项目后按实体、同义词、反向条件分开用 `read_knowledge(search)`；命中不是通读。短关键文直接 fetch，长文用 inspect 看标题、例外、全部字面命中和 compare_to 前后范围，按 version_id、next_start 连续读定义、附注和反证。区分原件可用、实际返回、语义支持和样本覆盖。按问题用 research/notebook、feedback 看缺口；旧结论失效时标明变化依据。有限总体先冻结名单，逐 ID 分已读、重复、不可读、待判与分类；`read_knowledge(cohort)` 传原 ids、duplicates、labels，后续带回 roster_sha256 核变化。只有已确认的重复从分母扣除；最坏界限是所有未知均不成立或均成立。开放归纳保留低频异议。严禁用排名前几条估算总体。
+普通提问由 Codex 判断是否要查旧依据。明确项目后按实体、同义词、反向条件分开用 `read_knowledge(search)`；命中不是通读。短关键文直接 fetch，长文用 inspect 看标题、例外、全部字面命中和 compare_to 前后范围，按 version_id、next_start 连续读定义、附注和反证。区分原件可用、实际返回、语义支持和样本覆盖。按问题用 research/notebook、feedback 看缺口；旧结论失效时标明变化依据。有限总体先冻结名单，逐 ID 分已读、重复、不可读、待判与分类；`read_knowledge(cohort)` 传原 ids、duplicates、labels，后续保留已判标签，带回 roster_sha256 核变化，原样使用 next_offset（去重后名单位置，非未判项序号）；改名单或重审前页要从头核。只有已确认的重复从分母扣除；最坏界限是所有未知均不成立或均成立。开放归纳保留低频异议。严禁用排名前几条估算总体。
 
 个人经历等需要本人笔记且获准时，另查可用的 MensLink 只读入口。依赖线索先查笔记，其余与 KR 可并行；未授权、离线、未索引与未命中分开。禁止绕过权限扫描 Vault。仅在两端校验一致后按来源、版本和区间去重；归档、索引与助手可读分别核。私人结果未获复制授权不送其他角色、不写入报告。KR 独立读取当前固定版本，不等索引。项目配置默认只接新任务；历史先 preview 再按 include_receipts 指定，单本地可不填 Vault 两项。
 
-`search_public_catalog` 按需补查匿名目录。hn 最新/热门/招聘、搜索→detail→replies/author；stackoverflow 搜索或最新→detail/answers/replies/history；reddit 社区→主题/回复；npm 搜索→包名 detail/history；github 仓库 owner/repo 的 releases/history、compare（query 两个完整 SHA 以 ... 相隔）和 replies（query 议题号）；openalex W 编号 citations/references；apple_podcasts 搜索/热门→episodes；wayback history 给无参数网址和日期；sec history 给 CIK，旧分段或 detail 的申报号/文件名放 query。B站 popular/author/series/replies、V2EX author/replies、YouTube 明确使用已配密钥时 author→playlist 或 series→playlist。小红书 listing 选 latest/feed/author；BOSS 站内 boss_filters 未证实生效时逐岗核对。牛客、前程无忧、LinkedIn、抖音、小宇宙的 browse/search/detail 仅尝试公开可见页面；无正文、需要登录、跳转、没有后页证据时保留缺口。列表、简介、下载地址、快照目录不冒充正文。取得版本要继续读。站内搜索与外部线索分开。没有实际返回不能宣称接通。
+`search_public_catalog` 按需补查匿名目录。hn 最新/热门/招聘、搜索→detail→replies/author；stackoverflow 搜索或最新→detail/answers/replies/history；reddit 社区→主题/回复；npm 搜索→包名 detail/history；github 仓库 owner/repo 的 releases/history、compare（query 两个完整 SHA 以 ... 相隔）和 replies（query 议题号）；openalex W 编号 citations/references；apple_podcasts 搜索/热门→episodes；wayback history 给无参数网址和日期；sec history 给 CIK，旧分段或 detail 的申报号/文件名放 query。B站 popular/author/series/replies、V2EX author/replies、YouTube 明确使用已配密钥时 author→playlist 或 series→playlist。小红书 listing 选 latest/feed/author；BOSS 站内 boss_filters 未证实生效时逐岗核对。牛客、前程无忧、LinkedIn、抖音、小宇宙的 browse/search/detail 仅尝试公开可见页面；无正文、需要登录、跳转、没有后页证据时保留缺口。列表、简介、下载地址、快照目录不冒充正文。取得版本要继续读。站内搜索与外部线索分开。没有实际返回不能宣称接通。牛客职位 browse 取推荐窗口，search 仅在该窗口内按字面过滤，不算全站搜；小宇宙 author 用节目 ID，detail 用单集 ID，介绍不等于节目原话。导航映射的 kind、coverage、derived 可选；报告、派生记录和同源不同版不增加独立信源数。
 
 ## 什么时候用哪种能力
 

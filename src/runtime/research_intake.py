@@ -425,15 +425,17 @@ class ResearchIntake:
             from kr_core.evidence_assets import EvidenceAssets
             repository=EvidenceAssets(self.store.assets.root,read_only=True)
             with repository.connection() as db:
-                row=db.execute("""SELECT a.* FROM assets a JOIN asset_scopes sc USING(version_id)
+                asset_row=db.execute("""SELECT a.* FROM assets a JOIN asset_scopes sc USING(version_id)
                     WHERE a.source_id=? AND a.kind='report' AND sc.task_id=? AND sc.project_id=?
                     ORDER BY a.captured_at DESC LIMIT 1""",(sid,task,project)).fetchone()
-                if row:
+                if asset_row:
                     try:
-                        self.store.assets.assert_available(db,row)
-                        self.store.assets._verified_text(dict(row))
-                        action['local_index']=dict(status='readable',version_id=row['version_id'],external_delivery=False)
+                        self.store.assets.assert_available(db,asset_row)
+                        self.store.assets._verified_text(dict(asset_row))
+                        action['local_index']=dict(status='readable',version_id=asset_row['version_id'],external_delivery=False)
                     except (OSError,ValueError):action['local_index']=dict(status='unavailable')
+                else:
+                    action['local_index']=dict(status='unavailable')
         if state == "pending_ledger":
             action["next_action"] = "reconcile_original_submission_with_ledger_do_not_replay_sources"
         if state == "waiting_project" and not bound:
@@ -460,7 +462,7 @@ class ResearchIntake:
             **action,
             "durably_received": True,
             "receipt_id": key,
-            "research_task_id": row[0],
+            "research_task_id": task,
             "result_state": envelope["result_state"],
             "version": envelope.get("version", "final"),
             "previous_version": envelope.get("previous_version", ""),

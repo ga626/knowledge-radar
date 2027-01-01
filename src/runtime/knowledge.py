@@ -84,13 +84,17 @@ def reconcile_cohort(request):
     roster=[k for k in request.ids if k not in duplicates]
     counts=Counter(labels.get(k,'unreviewed') for k in roster)
     unknown=[k for k in roster if labels.get(k) not in ('yes','no')]
-    end=request.offset+request.limit
+    # Offset is a position in the frozen, deduplicated roster. Labeling earlier
+    # rows must not shift later entries under an already issued cursor.
+    positions=[i for i in range(request.offset,len(roster)) if labels.get(roster[i]) not in ('yes','no')]
+    page=positions[:request.limit]
+    next_offset=positions[request.limit] if len(positions)>request.limit else None
     return ResearchResult(status='ok',view='cohort',roster_sha256=frozen,roster_size=len(ids),
         duplicates=len(duplicates),denominator=len(roster),counts=dict(counts),unknown=len(unknown),
         yes_count_bounds=[counts['yes'],counts['yes']+len(unknown)],
         coverage_scope='declared_roster_only_not_population_or_semantic_verdict',
-        items=[dict(object_id=k,state=labels.get(k,'unreviewed')) for k in unknown[request.offset:end]],
-        next_offset=end if end<len(unknown) else None).model_dump()
+        items=[dict(object_id=roster[i],state=labels.get(roster[i],'unreviewed')) for i in page],
+        offset_unit='deduplicated_roster_position',next_offset=next_offset).model_dump()
 
 
 class ResearchRead(Contract):

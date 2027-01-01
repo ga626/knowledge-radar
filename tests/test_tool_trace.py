@@ -97,3 +97,13 @@ def test_trace_persists_sync_receipt_failure_for_runtime_repair(monkeypatch, tmp
     monkeypatch.setattr(ledger, "link_tool_result", original)
     assert ledger.repair_pending_submissions()["repaired"]
     assert read_task(task_id=task["research_task_id"])["pending_submissions"] == []
+
+
+def test_partial_result_never_becomes_complete_in_research_receipt(monkeypatch,tmp_path):
+    monkeypatch.setenv('KR_STATE_DIR',str(tmp_path/'state'))
+    monkeypatch.setattr(tool_trace,'get_tool_trace_recorder',lambda:tool_trace.ToolTraceRecorder(str(tmp_path/'trace.jsonl')))
+    open_task(objective='bounded window',budget='fast',task_id='partial-catalog',considered=[])
+    @tool_trace.traced_tool('search_public_catalog',strategy='public_catalog')
+    def sample(research_task_id):
+        return dict(status='partial',scope='school_recommendations_only',items=[])
+    assert sample('partial-catalog')['research_receipt']['status']=='partial'

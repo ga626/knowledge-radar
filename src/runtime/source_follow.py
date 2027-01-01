@@ -82,37 +82,51 @@ class PublicGet:
                 return result
 
 
-def _store(rows,scope,site,tid):
-    from runtime.research_ledger import _read
+def _store(rows,scope,site):
     assets=EvidenceAssets()
     for row in rows:
         check_execution()
         body=row.pop('body','')
-        if not body.strip():continue
+        if not body.strip() or row.get('deleted') or row.get('dead'):continue
         ref=assets.put(row['url'],body,kind='description' if scope=='description_not_media' else 'content',
             title=row['title'],metadata={'coverage':scope,'extractor':site+'/public-v1',
                       'catalog_object_key':site+':'+row['object_id']})
-        if tid:
-            assets.reference_many([ref['version_id']],tid,project_id=(_read(tid) or {}).get('project_id',''),task_id=tid)
         row.update(version_id=ref['version_id'],source_id=ref['source_id'],total_chars=len(body))
 
 
 def _available(result):
-    # Never use a checkpoint as permission to recover withdrawn material.
+    # Pin only the delivered page. Re-check availability even on replay; never
+    # carry forward a stale aggregate or grant a pending version to this page.
     rows=[]
+    refs=[]
     for row in result.get('items',[]):
         if row.get('version_id'):
-            try:EvidenceAssets(read_only=True).fetch(row['version_id'],max_chars=1)
-            except (OSError,ValueError):continue
+            try:
+                asset=EvidenceAssets(read_only=True).fetch(row['version_id'],max_chars=1)['asset']
+            except (OSError,ValueError):
+                continue
+            refs.append({k:asset[k] for k in ('source_id','version_id','kind','coverage')})
         rows.append(row)
-    if len(rows)==len(result.get('items',[])):return result
-    return {**result,'status':'partial','items':rows,'returned_count':len(rows),
-            'stop_reason':'unavailable_version','end_proven':False}
+    value={**result,'evidence_assets':refs}
+    if len(rows)!=len(result.get('items',[])):
+        value.update(status='partial',items=rows,returned_count=len(rows),
+                     stop_reason='unavailable_version',end_proven=False)
+    if value.get('action')=='detail' and len(rows)==1:
+        row=rows[0]
+        if refs and refs[0]['kind']=='content':
+            value['url']=row['url']
+            value['content_coverage']={'mode':'catalog_detail_text','coverage':refs[0]['coverage']}
+        elif not refs and value.get('scope') not in ('metadata_only','directory_first_200_not_transcript'):
+            reason=('deleted' if row.get('deleted') else 'dead' if row.get('dead') else
+                    'external_link_only' if row.get('external_url') else 'detail_body_unavailable')
+            value.update(status='partial',stop_reason=reason,end_proven=False)
+    return value
 
 
 def follow(req, research_task_id='', *, get=None):
     from runtime.research_ledger import _read
-    if research_task_id and not _read(research_task_id):raise ValueError('unknown_research_task')
+    task=_read(research_task_id) if research_task_id else None
+    if research_task_id and not task:raise ValueError('unknown_research_task')
     if req.action not in ACTIONS[req.platform].split():raise ValueError('action_not_supported')
     if req.region and req.platform!='linkedin':raise ValueError('region_not_supported')
     getter=get or PublicGet()
@@ -153,9 +167,9 @@ def follow(req, research_task_id='', *, get=None):
                 if (rows or pos is not None) and not unique:blocked='no_progress'
                 if kind in ('not_found','no_closest_snapshot'):blocked=kind
                 if req.action=='detail' and not unique:blocked='detail_not_returned'
-                if len(unique)>20000:raise ValueError('collection_too_large')
-                _store(unique,kind,req.platform,research_task_id)
-                pending=unique
+                if len(seen)>20000:raise ValueError('collection_too_large')
+                _store(unique,kind,req.platform)
+                pending=public_evidence_payload(unique)
             except (httpx.HTTPError,ValueError,KeyError,TypeError,IndexError,AttributeError,OverflowError,LookupError) as exc:
                 code=str(exc) if type(exc) is ValueError and str(exc).isascii() and str(exc).replace('_','').isalnum() else type(exc).__name__
                 result=dict(platform=req.platform,status='failed',failure_type=code,items=[],observed_at=at,retryable=False,
@@ -167,6 +181,7 @@ def follow(req, research_task_id='', *, get=None):
             options={}
             if 'detail' in actions and req.action in ('search','latest','popular','jobs','browse','author','replies'):
                 if req.platform not in ('reddit','stackoverflow','nowcoder','nowcoder_feed') or req.action!='replies':options['detail']=row['object_id']
+            if req.platform=='xiaoyuzhou' and req.action=='detail' and row.get('parent'):options['author']=row['parent']
             if req.platform=='hn':options['replies']=row['object_id']
             if req.platform in ('reddit','nowcoder','nowcoder_feed') and req.action in ('search','latest','popular','detail','author','browse'):options['replies']=row['object_id']
             if req.platform=='stackoverflow' and req.action in ('search','latest','detail'):options['answers']=row['object_id']
@@ -178,7 +193,9 @@ def follow(req, research_task_id='', *, get=None):
             if options:row['follow']=[dict(platform=req.platform,action=act,object_id=obj) for act,obj in options.items()]
             if row.get('version_id'):row['read']=dict(action='fetch',version_id=row['version_id'],task_id=research_task_id)
         resume=None
-        if not blocked and (pending or pos is not None):
+        if kind in ('school_recommendations_only','local_filter_recommendations_only'):
+            blocked=kind
+        if pending or (not blocked and pos is not None):
             resume=uuid.uuid4().hex
             checkpoint(resume).write(dict(position=pos,seen=sorted(seen),pending=pending,kind=kind,observed_at=at,
                 expires=time.time()+1800,resume_after=max(saved.get('resume_after',0),time.time()+getattr(getter,'backoff',0))))
@@ -187,5 +204,9 @@ def follow(req, research_task_id='', *, get=None):
                     next_cursor=resume,stop_reason=blocked or ('continue' if resume else 'no_more_confirmed_positions'),
                     end_proven=not blocked and not resume and kind in {'site_page','listed_ids','published_versions','references','immediate_children_only'},
                     coverage='returned_window_not_population')
+        delivered=_available(result)
+        if research_task_id and delivered['evidence_assets']:
+            EvidenceAssets().reference_many([x['version_id'] for x in delivered['evidence_assets']],
+                research_task_id,project_id=task.get('project_id',''),task_id=research_task_id)
         state.write(dict(receipt=result,expires=time.time()+1800))
-        return _available(result)
+        return delivered
