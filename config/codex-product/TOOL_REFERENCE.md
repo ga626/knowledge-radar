@@ -3,7 +3,7 @@
 来源：入口中立的类型化应用合同。禁止手改；MCP可能包result，表中是解包后的业务合同。
 错误信封独立列出；CLI按需暴露同源能力。
 
-合同指纹：`785d5225b25aaef5c9100c80e728ab136c6486e326a6765e932b5852bd6c7f02`
+合同指纹：`de999eb4edff18fa25d193c71de9e2039c08065f191da5872aa4b78569424ca5`
 
 ## advance_research_candidate
 
@@ -9909,7 +9909,134 @@ gh与REST是同一只读API的传输。身份在请求前冻结，错误/空结�
           "action"
         ],
         "title": "PublicRequest",
-        "type": "object"
+        "type": "object",
+        "x-kr-catalog": {
+          "basis": "declared_not_probed",
+          "limits": "anonymous_only_except_explicit_youtube_key; directory_is_not_body",
+          "read": "read_knowledge:fetch(version_id)",
+          "resume": "repeat_same_request_with_next_cursor",
+          "routes": {
+            "51job": [
+              "browse",
+              "search",
+              "detail"
+            ],
+            "apple_podcasts": [
+              "search",
+              "popular",
+              "detail",
+              "episodes"
+            ],
+            "bilibili": [
+              "popular",
+              "author",
+              "series",
+              "replies"
+            ],
+            "douyin": [
+              "browse",
+              "search",
+              "detail",
+              "author",
+              "topic"
+            ],
+            "douyin_note": [
+              "browse",
+              "search",
+              "detail"
+            ],
+            "github": [
+              "releases",
+              "history",
+              "compare",
+              "replies"
+            ],
+            "hn": [
+              "search",
+              "latest",
+              "popular",
+              "jobs",
+              "author",
+              "detail",
+              "replies"
+            ],
+            "linkedin": [
+              "browse",
+              "search",
+              "detail"
+            ],
+            "linkedin_posts": [
+              "search",
+              "detail"
+            ],
+            "nowcoder": [
+              "browse",
+              "search",
+              "detail",
+              "replies"
+            ],
+            "nowcoder_feed": [
+              "browse",
+              "search",
+              "detail",
+              "replies"
+            ],
+            "nowcoder_jobs": [
+              "browse",
+              "search",
+              "detail"
+            ],
+            "npm": [
+              "search",
+              "detail",
+              "history"
+            ],
+            "openalex": [
+              "detail",
+              "citations",
+              "references"
+            ],
+            "reddit": [
+              "search",
+              "latest",
+              "popular",
+              "author",
+              "detail",
+              "replies"
+            ],
+            "sec": [
+              "history",
+              "detail"
+            ],
+            "stackoverflow": [
+              "search",
+              "latest",
+              "detail",
+              "answers",
+              "replies",
+              "history"
+            ],
+            "v2ex": [
+              "author",
+              "replies"
+            ],
+            "wayback": [
+              "history"
+            ],
+            "xiaoyuzhou": [
+              "browse",
+              "search",
+              "detail",
+              "author"
+            ],
+            "youtube": [
+              "author",
+              "series",
+              "playlist"
+            ]
+          },
+          "tool": "search_public_catalog"
+        }
       },
       "ResearchContext": {
         "additionalProperties": false,

@@ -297,7 +297,13 @@ def static_catalog(name=''):
         card = next((item for item in cards if item['name'] == name), None)
         if card is None:
             raise ValueError('unknown_tool_use_catalog')
-        return {'schema': 'kr-tool-contract/v1', 'contract_hash': data['contract_hash'], 'tool': card}
+        result = {'schema': 'kr-tool-contract/v1', 'contract_hash': data['contract_hash'], 'tool': card}
+        if name == 'search_public_catalog':
+            # Keep the thin client offline. Never load collectors to describe an installed contract.
+            spec = card['input_schema'].get('$defs', {}).get('PublicRequest', {}).get('x-kr-catalog')
+            if spec:
+                result['catalog_operations'] = spec
+        return result
     from runtime.application import research_workflow_identity
     return {**data, 'tools': [{k: v for k, v in item.items()
                              if k not in {'input_schema', 'output_schema', 'error_schema', 'usage'}} for item in cards],

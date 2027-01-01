@@ -45,7 +45,7 @@ def action_catalog(platform='',action=''):
 
 
 class PublicRequest(BaseModel):
-    model_config=ConfigDict(extra='forbid')
+    model_config=ConfigDict(extra='forbid', json_schema_extra={'x-kr-catalog':action_catalog()})
     platform: Literal['hn','stackoverflow','reddit','apple_podcasts','npm','github','sec','wayback','openalex','bilibili','v2ex','youtube',
                       'nowcoder','nowcoder_feed','nowcoder_jobs','51job','linkedin','linkedin_posts','douyin','douyin_note','xiaoyuzhou']
     action: Literal['latest','popular','jobs','browse','search','detail','answers','replies','history','author','topic',

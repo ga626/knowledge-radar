@@ -121,3 +121,12 @@ def test_community_continuation_reaches_collector_through_tool(monkeypatch, publ
         assert result['items'][0]['replies'] is None
         position=result['metadata']['continuation']
     assert position is None
+
+
+def test_packaged_catalog_exposes_legal_pairs_without_loading_runtime():
+    from runtime.runtime_control import static_catalog
+    from runtime.source_follow import action_catalog
+    result=static_catalog('search_public_catalog')
+    assert result['catalog_operations']==action_catalog()
+    assert 'replies' not in result['catalog_operations']['routes']['npm']
+    assert 'replies' in result['catalog_operations']['routes']['hn']
