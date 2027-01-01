@@ -53,6 +53,8 @@ description: 求职薪资、创作者收入、视频说法或社区体验缺一�
 
 KR 原生调研完成时，用 `finalize_research_task` 提交已授权目录内最终 Markdown 的确切 `report_path`，或用 `summary_text` 交回作者的实际结论。有作者总结时，在 `delivery.result_state` 明确 completed、partial、cancelled 或 no_result；参与工具填 tools，获准来源填 sources。无总结仅记录研究进展。审查意见可放 findings（区分原话、出处、主研决定和理由）；自报不等于独立验证。手工绑定、`submit_report` 和固定来源仍然可用。分别读取报告与来源回执；有效取得的转译材料（含未引用与反证）一并保留。
 
+抖音等作品，检索摘要和作品文案仅作线索。核过且允许留存的片段可按位置分别交回 sources，coverage=excerpt、url 填同一作品原页，reference 留真实出处。media.kind 选 speech/subtitle/frame（start_s、end_s 秒）、image（image_index 从 0 开始，已知总数才填 image_count）、comment（comment_id；可选 parent_comment_id、by_creator、pinned）。同位置一次交完整可见段落；未知位置不编造。按作品网址归并来源，不按片段数算独立信源；列出未读画面、缺图及未展开回复，不能把提交方标注当作 KR 已验证。
+
 官方搜索或插件主导且没有 KR 任务时，读[外部成果交接](references/official-evidence.md)，用 `manage_research_artifacts(action=receive_research)` 按原时间和稳定编号交回；混合来源只交一份，已有 KR 任务走 `finalize_research_task`。超量来源先分批。`durably_received` 只说明本机收妥；用 `research_intake_status` 核对报告和来源。缺目标或冲突须告知，不覆盖人改、不重建已删内容。
 
 涉及历史恢复、迁移、审阅表或评测维护时再读[维护与恢复](references/maintenance.md)。

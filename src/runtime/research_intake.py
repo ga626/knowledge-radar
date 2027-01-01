@@ -82,6 +82,93 @@ class IntakeSource(Contract):
         return self
 
 
+class TimedExcerpt(Contract):
+    kind: Literal["speech", "subtitle", "frame"]
+    start_s: float = Field(ge=0, strict=True, allow_inf_nan=False)
+    end_s: float = Field(ge=0, strict=True, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def ordered(self):
+        if self.end_s < self.start_s or (self.kind != "frame" and self.end_s == self.start_s):
+            raise ValueError("invalid_observed_interval")
+        return self
+
+    def position(self):
+        label = {"speech": "原声转写", "subtitle": "字幕", "frame": "画面"}[self.kind]
+        return [self.kind, self.start_s, self.end_s], f"{label} {self.start_s}–{self.end_s} 秒"
+
+
+class ImageExcerpt(Contract):
+    kind: Literal["image"]
+    image_index: int = Field(ge=0, strict=True, description="原图顺序，从 0 开始。")
+    image_count: int | None = Field(default=None, gt=0, strict=True)
+
+    @model_validator(mode="after")
+    def within_album(self):
+        if self.image_count is not None and self.image_index >= self.image_count:
+            raise ValueError("image_outside_album")
+        return self
+
+    def position(self):
+        total = f"共 {self.image_count} 张" if self.image_count else "总数未知"
+        return [self.kind, self.image_index], f"第 {self.image_index + 1} 张图（{total}）"
+
+
+class CommentExcerpt(Contract):
+    kind: Literal["comment"]
+    comment_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,100}$")
+    parent_comment_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,100}$")
+    by_creator: bool | None = Field(default=None, strict=True)
+    pinned: bool | None = Field(default=None, strict=True)
+
+    @model_validator(mode="after")
+    def distinct_parent(self):
+        if self.comment_id == self.parent_comment_id:
+            raise ValueError("self_reply")
+        return self
+
+    def position(self):
+        label = ("置顶" if self.pinned else "") + ("作者" if self.by_creator else "")
+        parent = f"，回复 {self.parent_comment_id}" if self.parent_comment_id else ""
+        return [self.kind, self.comment_id], f"{label}评论 {self.comment_id}{parent}"
+
+
+class MediaExcerpt(IntakeSource):
+    """One observed fragment, not a claim that the entire work was read."""
+    coverage: Literal["excerpt"]
+    media: TimedExcerpt | ImageExcerpt | CommentExcerpt
+    url: str = Field(min_length=1, max_length=2000, description="作品原页，不传临时播放地址。")
+
+    @model_validator(mode="after")
+    def work_link(self):
+        from urllib.parse import urlsplit
+        parts = urlsplit(self.url)
+        if parts.hostname in {"douyin.com", "www.douyin.com", "v.douyin.com"}:
+            match = re.fullmatch(r"/(video|note)/([0-9]+)/?", parts.path)
+            if not match or parts.hostname == "v.douyin.com":
+                raise ValueError("confirmed_work_url_required")
+            self.url = f"https://www.douyin.com/{match[1]}/{match[2]}"
+        return self
+
+    def evidence_metadata(self):
+        key, label = self.media.position()
+        location = self.media.model_dump(exclude_none=True)
+        locator = {k: v for k, v in location.items() if k not in {"by_creator", "pinned", "image_count"}}
+        locator.update(start=0, end=len(self.text))
+        # Default search shows the latest revision per source/kind. Keep siblings
+        # searchable without making changes to a comment look like new comments.
+        return {
+            "catalog_object_key": "media:" + digest(key),
+            "evidence_identity": digest(location),
+            "provenance": {"location": location, "mode": "producer_observed_excerpt"},
+            "locators": [locator], "processing_method": f"交回的摘录：{label}（位置由提交方标注）",
+        }
+
+
+# Keep the serialization of old source batches identical for fixed receipts.
+ObservedSource = IntakeSource | MediaExcerpt
+
+
 class SourceBatch(Contract):
     action: Literal['stage_research_sources']
     project_id: str = Field(min_length=1, max_length=200)
@@ -89,7 +176,7 @@ class SourceBatch(Contract):
     version: str = Field(default='final', min_length=1, max_length=48)
     number: int = Field(ge=1, le=1000)
     total: int = Field(ge=1, le=1000)
-    sources: list[IntakeSource] = Field(min_length=1, max_length=100)
+    sources: list[ObservedSource] = Field(min_length=1, max_length=100)
 
     @model_validator(mode='after')
     def bounds(self):
@@ -118,7 +205,7 @@ class ResearchFinding(Contract):
 class DeliveryOptions(Contract):
     result_state: Literal['completed', 'partial', 'cancelled', 'no_result']
     tools: list[str] = Field(default_factory=list)
-    sources: list[IntakeSource] = Field(default_factory=list)
+    sources: list[ObservedSource] = Field(default_factory=list)
     batch_ids: list[str] = Field(default_factory=list, max_length=1000)
     version: str = Field(default='final', min_length=1, max_length=48)
     previous_version: str = Field(default='', max_length=48)
@@ -152,7 +239,7 @@ class ReceiveResearch(IntakeStatus):
     local_only: bool = False
     tools: list[str] = Field(default_factory=list)
 
-    sources: list[IntakeSource] = Field(default_factory=list,
+    sources: list[ObservedSource] = Field(default_factory=list,
         description="Producer-observed sources, including uncited material. Link-only entries carry no document text.")
 
     @field_validator("occurred_at")
@@ -608,6 +695,9 @@ class ResearchIntake:
         source_lines = []
         for source in self._sources(request):
             label = {"link_only": "仅链接", "excerpt": "摘录", "document_text": "交回的文档文字"}[source.coverage]
+            media = source.evidence_metadata() if isinstance(source, MediaExcerpt) else {}
+            if media:
+                label = media["processing_method"]
             source_lines.append(f"- {source.title}（{label}） · {source.reference}" + (f" · {source.url}" if source.url else ""))
             if source.text:
                 source_url = source.url or "kr-source:" + digest([request.project_id, request.producer, source.reference])
@@ -615,7 +705,7 @@ class ResearchIntake:
                     source_url, source.text, title=source.title,
                     metadata={"extractor": "research-intake/v1:" + source.coverage,
                               "coverage": "partial" if source.coverage == "excerpt" else "unknown",
-                              "processing_method": f"{request.producer}交回的{label}"},
+                              "processing_method": f"{request.producer}交回的{label}", **media},
                 )
                 source_versions.append(asset["version_id"])
         source_body = "\n".join(

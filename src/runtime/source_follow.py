@@ -125,6 +125,11 @@ def _available(result):
         if refs and refs[0]['kind']=='content':
             value['url']=row['url']
             value['content_coverage']={'mode':'catalog_detail_text','coverage':refs[0]['coverage']}
+        elif refs and refs[0]['kind']=='description' and value['platform'] in ('douyin','douyin_note'):
+            missing = ['images'] if value['platform']=='douyin_note' else ['speech','subtitles','frames']
+            value.update(status='partial',url=row['url'],stop_reason='description_not_media',end_proven=False,
+                         content_coverage={'mode':'description_only','request_satisfied':False,
+                                           'unobserved':missing+['comments','replies']})
         elif not refs and value.get('scope') not in ('metadata_only','directory_first_200_not_transcript'):
             reason=('deleted' if row.get('deleted') else 'dead' if row.get('dead') else
                     'external_link_only' if row.get('external_url') else 'detail_body_unavailable')

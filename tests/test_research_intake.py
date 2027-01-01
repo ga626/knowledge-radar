@@ -469,3 +469,63 @@ def test_no_target_report_is_readable_after_restart_without_duplicate(workspace)
     assert dispatch(store,'receive_research',**req)['status']=='delivered'
     refs=read(Search(action='search',kind='report',project_id='p',history=True),assets)['items']
     assert [x['asset']['version_id'] for x in refs]==[fixed]
+
+
+def test_observed_media_siblings_stay_searchable_and_export_their_position(workspace):
+    from runtime.knowledge import Fetch, Search, read
+    store, _, vault, settings = workspace
+    video = 'https://www.douyin.com/video/123'
+    album = 'https://www.douyin.com/note/456'
+    parts = [
+        (video, '无异响', dict(kind='speech', start_s=0, end_s=3)),
+        (video, '异响演示', dict(kind='frame', start_s=17, end_s=17)),
+        (video, '异响演示', dict(kind='subtitle', start_s=17, end_s=20)),
+        (album, '批次说明', dict(kind='image', image_index=0, image_count=3)),
+        (album, '批次说明', dict(kind='image', image_index=2, image_count=3)),
+        (video, '所有型号？', dict(kind='comment', comment_id='91')),
+        (video, '更正：仅旧批次。', dict(kind='comment', comment_id='92', parent_comment_id='91', by_creator=True, pinned=True)),
+    ]
+    sources = [dict(title='样本', reference=f'obs-{i}', url=url+'?from=test', coverage='excerpt', text=text, media=m)
+               for i, (url, text, m) in enumerate(parts)]
+    req = fields(sources=sources, result_state='partial')
+    receipt = dispatch(store, 'receive_research', **req)
+    task = receipt['research_task_id']
+    assets = DeliveryStore(store.root).assets
+    scope = dict(project_id='p', task_id=task)
+    hits, cursor = [], ''
+    while True:
+        page = read(Search(action='search', limit=3, cursor=cursor, **scope), assets)
+        hits.extend(page['items'])
+        if not page['truncated']:
+            break
+        assert page['next_cursor'] and page['next_cursor'] != cursor and len(hits) <= 10
+        cursor = page['next_cursor']
+    found = [hit['asset'] for hit in hits if hit['asset']['source_url'] in (album, video)]
+    assert len(found) == len(parts)
+    for url, text, loc in parts:
+        asset, = [a for a in found if a['provenance']['location'] == loc]
+        assert asset['coverage'] == 'partial' and asset['source_url'] == url
+        got = read(Fetch(action='fetch', version_id=asset['version_id'], **scope), assets)
+        assert got['text'] == text
+        pos, = got['locators']
+        assert (pos['start'], pos['end']) == (0, len(text))
+        assert all(pos[k] == v for k,v in loc.items() if k not in ('pinned','by_creator','image_count'))
+    dispatch(store, 'configure_research_archive', include_receipts=[receipt['receipt_id']], **settings)
+    ResearchIntake(store).maintain()
+    assert dispatch(store, 'receive_research', **req)['status'] == 'delivered'
+    docs = [p.read_text('utf8') for p in vault.rglob('*.md')]
+    assert any('置顶作者评论 92，回复 91' in d and '更正：仅旧批次。' in d for d in docs)
+    assert any('第 3 张图（共 3 张）' in d and '批次说明' in d for d in docs)
+    assert any('原声转写 0.0–3.0 秒' in d and '无异响' in d for d in docs)
+
+
+@pytest.mark.parametrize('media', [dict(kind='image',image_index=2,image_count=2),
+    dict(kind='frame',start_s=1,end_s=0), dict(kind='speech',start_s=True,end_s=2),
+    dict(kind='subtitle',start_s=1,end_s=1), dict(kind='comment',comment_id='a',parent_comment_id='a')])
+def test_invalid_media_position_cannot_be_downgraded_to_plain_text(media):
+    from runtime.research_intake import IntakeSource, ObservedSource
+    src = dict(title='sample', reference='ref', url='https://www.douyin.com/video/123', coverage='excerpt', text='text')
+    validate = TypeAdapter(ObservedSource).validate_python
+    assert validate(src).model_dump() == IntakeSource(**src).model_dump()
+    with pytest.raises(ValueError):
+        validate(dict(src, media=media))

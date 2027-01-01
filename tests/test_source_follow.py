@@ -274,7 +274,11 @@ def test_public_shell_uses_single_document_and_checks_rendered_identity(site,key
     req=PublicRequest(platform=site,action='detail',object_id=key)
     getter=Getter()
     r=follow(req,get=getter)
-    assert r['status']=='ok' and r['scope']==scope and getter.count==1
+    assert r['status']=='partial' and r['scope']==scope and getter.count==1
+    missing = r['content_coverage']['unobserved']
+    assert not r['content_coverage']['request_satisfied'] and {'comments','replies'} <= set(missing)
+    assert ('images' if site=='douyin_note' else 'speech') in missing
+    assert r['evidence_assets'][0]['kind']=='description' and not r['end_proven']
     assert EvidenceAssets().fetch(r['items'][0]['version_id'])['text']=='正文样本'
     getter.mismatch=True
     assert follow(req,get=getter)['failure_type']=='object_identity_mismatch'

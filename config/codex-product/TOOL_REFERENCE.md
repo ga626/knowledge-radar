@@ -3,7 +3,7 @@
 来源：入口中立的类型化应用合同。禁止手改；MCP可能包result，表中是解包后的业务合同。
 错误信封独立列出；CLI按需暴露同源能力。
 
-合同指纹：`8707eb02438d39a6b692e15a9a89e26213359b4f87699e486843fa04743de0da`
+合同指纹：`acd9f10770694eba070d03657874269ded0a0551fc6740a1d981a4eacf67099e`
 
 ## advance_research_candidate
 
@@ -1497,6 +1497,64 @@
   },
   "input": {
     "$defs": {
+      "CommentExcerpt": {
+        "additionalProperties": false,
+        "properties": {
+          "by_creator": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "By Creator"
+          },
+          "comment_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,100}$",
+            "title": "Comment Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "comment",
+            "title": "Kind",
+            "type": "string"
+          },
+          "parent_comment_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_-]{1,100}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parent Comment Id"
+          },
+          "pinned": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pinned"
+          }
+        },
+        "required": [
+          "kind",
+          "comment_id"
+        ],
+        "title": "CommentExcerpt",
+        "type": "object"
+      },
       "DeliveryOptions": {
         "additionalProperties": false,
         "properties": {
@@ -1546,7 +1604,14 @@
           },
           "sources": {
             "items": {
-              "$ref": "#/$defs/IntakeSource"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/IntakeSource"
+                },
+                {
+                  "$ref": "#/$defs/MediaExcerpt"
+                }
+              ]
             },
             "title": "Sources",
             "type": "array"
@@ -1622,6 +1687,41 @@
         "title": "EcologyOutcome",
         "type": "object"
       },
+      "ImageExcerpt": {
+        "additionalProperties": false,
+        "properties": {
+          "image_count": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Image Count"
+          },
+          "image_index": {
+            "description": "原图顺序，从 0 开始。",
+            "minimum": 0,
+            "title": "Image Index",
+            "type": "integer"
+          },
+          "kind": {
+            "const": "image",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "image_index"
+        ],
+        "title": "ImageExcerpt",
+        "type": "object"
+      },
       "IntakeSource": {
         "additionalProperties": false,
         "description": "One exportable source as observed by the producer; intake never refetches it.",
@@ -1666,6 +1766,65 @@
           "coverage"
         ],
         "title": "IntakeSource",
+        "type": "object"
+      },
+      "MediaExcerpt": {
+        "additionalProperties": false,
+        "description": "One observed fragment, not a claim that the entire work was read.",
+        "properties": {
+          "coverage": {
+            "const": "excerpt",
+            "title": "Coverage",
+            "type": "string"
+          },
+          "media": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TimedExcerpt"
+              },
+              {
+                "$ref": "#/$defs/ImageExcerpt"
+              },
+              {
+                "$ref": "#/$defs/CommentExcerpt"
+              }
+            ],
+            "title": "Media"
+          },
+          "reference": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reference",
+            "type": "string"
+          },
+          "text": {
+            "default": "",
+            "maxLength": 2097152,
+            "title": "Text",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "description": "作品原页，不传临时播放地址。",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "reference",
+          "url",
+          "coverage",
+          "media"
+        ],
+        "title": "MediaExcerpt",
         "type": "object"
       },
       "ResearchClaim": {
@@ -1784,6 +1943,37 @@
           "observation"
         ],
         "title": "ResearchFinding",
+        "type": "object"
+      },
+      "TimedExcerpt": {
+        "additionalProperties": false,
+        "properties": {
+          "end_s": {
+            "minimum": 0,
+            "title": "End S",
+            "type": "number"
+          },
+          "kind": {
+            "enum": [
+              "speech",
+              "subtitle",
+              "frame"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "start_s": {
+            "minimum": 0,
+            "title": "Start S",
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind",
+          "start_s",
+          "end_s"
+        ],
+        "title": "TimedExcerpt",
         "type": "object"
       }
     },
@@ -5521,6 +5711,64 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
         "title": "BindContext",
         "type": "object"
       },
+      "CommentExcerpt": {
+        "additionalProperties": false,
+        "properties": {
+          "by_creator": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "By Creator"
+          },
+          "comment_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,100}$",
+            "title": "Comment Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "comment",
+            "title": "Kind",
+            "type": "string"
+          },
+          "parent_comment_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_-]{1,100}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parent Comment Id"
+          },
+          "pinned": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pinned"
+          }
+        },
+        "required": [
+          "kind",
+          "comment_id"
+        ],
+        "title": "CommentExcerpt",
+        "type": "object"
+      },
       "ConfigureArchive": {
         "additionalProperties": false,
         "properties": {
@@ -5695,6 +5943,41 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
         "title": "ExistingNote",
         "type": "object"
       },
+      "ImageExcerpt": {
+        "additionalProperties": false,
+        "properties": {
+          "image_count": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Image Count"
+          },
+          "image_index": {
+            "description": "原图顺序，从 0 开始。",
+            "minimum": 0,
+            "title": "Image Index",
+            "type": "integer"
+          },
+          "kind": {
+            "const": "image",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "image_index"
+        ],
+        "title": "ImageExcerpt",
+        "type": "object"
+      },
       "ImportHistoricalEvidence": {
         "additionalProperties": false,
         "properties": {
@@ -5843,6 +6126,65 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
           "action"
         ],
         "title": "ListTargets",
+        "type": "object"
+      },
+      "MediaExcerpt": {
+        "additionalProperties": false,
+        "description": "One observed fragment, not a claim that the entire work was read.",
+        "properties": {
+          "coverage": {
+            "const": "excerpt",
+            "title": "Coverage",
+            "type": "string"
+          },
+          "media": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TimedExcerpt"
+              },
+              {
+                "$ref": "#/$defs/ImageExcerpt"
+              },
+              {
+                "$ref": "#/$defs/CommentExcerpt"
+              }
+            ],
+            "title": "Media"
+          },
+          "reference": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reference",
+            "type": "string"
+          },
+          "text": {
+            "default": "",
+            "maxLength": 2097152,
+            "title": "Text",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "description": "作品原页，不传临时播放地址。",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "reference",
+          "url",
+          "coverage",
+          "media"
+        ],
+        "title": "MediaExcerpt",
         "type": "object"
       },
       "OrphanReportScan": {
@@ -6118,7 +6460,14 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
           "sources": {
             "description": "Producer-observed sources, including uncited material. Link-only entries carry no document text.",
             "items": {
-              "$ref": "#/$defs/IntakeSource"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/IntakeSource"
+                },
+                {
+                  "$ref": "#/$defs/MediaExcerpt"
+                }
+              ]
             },
             "title": "Sources",
             "type": "array"
@@ -6384,7 +6733,14 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
           },
           "sources": {
             "items": {
-              "$ref": "#/$defs/IntakeSource"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/IntakeSource"
+                },
+                {
+                  "$ref": "#/$defs/MediaExcerpt"
+                }
+              ]
             },
             "maxItems": 100,
             "minItems": 1,
@@ -6513,6 +6869,37 @@ full 可能较慢；summary/light/lite 返回轻量摘要。
           "title"
         ],
         "title": "SubmitReport",
+        "type": "object"
+      },
+      "TimedExcerpt": {
+        "additionalProperties": false,
+        "properties": {
+          "end_s": {
+            "minimum": 0,
+            "title": "End S",
+            "type": "number"
+          },
+          "kind": {
+            "enum": [
+              "speech",
+              "subtitle",
+              "frame"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "start_s": {
+            "minimum": 0,
+            "title": "Start S",
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind",
+          "start_s",
+          "end_s"
+        ],
+        "title": "TimedExcerpt",
         "type": "object"
       }
     },
