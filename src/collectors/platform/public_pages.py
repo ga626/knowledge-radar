@@ -1,6 +1,7 @@
 """Visible public pages only. No guessing results inside client applications."""
 from urllib.parse import quote, urljoin, urlsplit, parse_qs
 import json
+import time
 import re
 from bs4 import BeautifulSoup
 from .public_catalog import require, item
@@ -86,38 +87,96 @@ def _podcast_page(soup,key,action,root):
                  published=episode.get('pubDate'))],None,'description_not_media'
 
 
+_WALL=re.compile(r'验证码中间页|请完成验证|访问验证|安全验证|请先登录|登录后查看|Sign in to view|captcha|verify you are human',re.I)
+
+
+def _checked_page(site,html):
+    if site=='51job' and re.search(r'"_waf_[a-z0-9]+"\s*:',html[:4096],re.I):
+        raise ValueError('manual_action_required')
+    soup=BeautifulSoup(html,'lxml')
+    text=soup.get_text(' ',strip=True)
+    if '页面找不到了' in text[:100]:raise ValueError('platform_page_not_found')
+    if _WALL.search(text[:800]):raise ValueError('manual_action_required')
+    return soup
+
+
+async def _visible_snapshot(page,deadline,blocked,target,pattern):
+    # Return only visible matched elements, plus declarations needed to confirm identity.
+    # Rebuild the elements with textContent; discard scripts, private attributes and forms.
+    while time.monotonic()<deadline:
+        if blocked():raise ValueError('render_navigation_blocked')
+        snapshot=await page.evaluate("""([selector,pattern])=>{
+          const title=document.title, prefix=(document.body?.innerText||'').slice(0,800);
+          const parts=[], id=new RegExp('^'+pattern+'/?$');
+          const detail=selector!=='a[href]';
+          for(const el of document.querySelectorAll(selector)){
+            if(!el.getClientRects().length || getComputedStyle(el).visibility!=='visible' ||
+               el.closest('aside,nav,footer,.recommend,.recommend-jobs,.related,.recommend-list')) continue;
+            if(!detail && !id.test(el.pathname)) continue;
+            const text=el.innerText.trim();
+            if(!text)continue;
+            const out=document.createElement(detail?'div':'a');
+            if(detail){out.className=el.className;if(el.dataset.e2e)out.dataset.e2e=el.dataset.e2e;}
+            else out.href=el.href;
+            out.textContent=detail?text:text.slice(0,500);
+            parts.push(out.outerHTML);
+            if(detail || parts.length>=200)break;
+          }
+          const meta=Array.from(document.querySelectorAll('link[rel=canonical][href],meta[property="og:url"][content]'),el=>el.outerHTML);
+          const html=meta.join('')+parts.join('');
+          return {title,prefix,ready:parts.length>0,html:html.length<=2000000?html:null};
+        }""",[target,pattern])
+        if _WALL.search(snapshot['title']+' '+snapshot['prefix']):raise ValueError('manual_action_required')
+        if '页面找不到了' in snapshot['prefix'][:100]:raise ValueError('platform_page_not_found')
+        if snapshot['html'] is None:raise ValueError('render_size_limit')
+        if snapshot['ready']:return snapshot['html']
+        await page.wait_for_timeout(250)
+    raise ValueError('dynamic_content_unavailable')
+
+
 def visible_page(req,page,get):
     site,action,key=req.platform,req.action,req.object_id
     if site not in PAGES:raise ValueError('action_not_supported')
     root,listing,search,detail,pattern,selector=PAGES[site]
     if action in ('detail','replies'):
-        require(key,r'[\w%-]+(?:/\d+)?')
+        if site=='51job':require(key,r'[a-z0-9-]+/[0-9]+')
+        elif site in ('douyin','douyin_note'):require(key,r'[0-9]+')
+        else:require(key,r'[\w%-]+(?:/\d+)?')
         template=detail
     elif action=='author' and site in ('douyin','xiaoyuzhou'):
         require(key,r'[\w-]+')
         template={'douyin':'/user/{id}','xiaoyuzhou':'/podcast/{id}'}[site]
     elif action=='topic' and site=='douyin':
         require(key);template='/hot/{id}'
-    elif action=='search':template=search
+    elif action=='search':
+        if site in ('douyin','douyin_note') and req.query.strip() in ('.','..'):
+            raise ValueError('invalid_search_path')
+        template=search
     elif action=='browse' and listing:template=listing
     else:raise ValueError('action_not_supported')
     url=urljoin(root,template.format(q=quote(req.query,safe=''),region=quote(req.region,safe=''),page=page,zero=page-1,offset=(page-1)*25,id=key))
     if site=='nowcoder_jobs' and action in ('browse','search'):
         url=root+listing
-    html=get(url,html=True)
-    soup=BeautifulSoup(html,'lxml')
-    if site=='51job' and re.search(r'"_waf_[a-z0-9]+"\s*:',html[:4096],re.I):
-        raise ValueError('manual_action_required')
-    text=soup.get_text(' ',strip=True)
-    if '页面找不到了' in text[:100]:raise ValueError('platform_page_not_found')
-    if re.search(r'请完成验证|访问验证|安全验证|请先登录|Sign in to view|captcha|verify you are human',text[:800],re.I):
-        raise ValueError('manual_action_required')
     allowed_host='jobs.51job.com' if site=='51job' else urlsplit(root).hostname
     def identify(href):
-        parts=urlsplit(urljoin(url,href))
+        try:parts=urlsplit(urljoin(url,href))
+        except ValueError:return None
         if parts.scheme not in ('http','https') or parts.hostname!=allowed_host:return None
         match=re.fullmatch(pattern,parts.path.rstrip('/'))
         return match.group(1) if match else None
+    html=get(url,html=True)
+    soup=_checked_page(site,html)
+    if site in ('51job','douyin','douyin_note') and hasattr(get,'render'):
+        target=selector if action=='detail' else 'a[href]'
+        has_target=(soup.select_one(selector) is not None if action=='detail' else
+                    any(identify(a['href']) for a in soup.select(target)))
+        if not has_target and (soup.find('noscript') or soup.script):
+            hosts=({'www.51job.com','we.51job.com','jobs.51job.com','fecdn.51jobcdn.com',
+                    'fccdn.51jobcdn.com','img04.51jobcdn.com'} if site=='51job' else
+                   {'www.douyin.com','lf-douyin-pc-web.douyinstatic.com','lf-cdn-tos.bytescm.com'})
+            async def capture(browser_page,deadline,blocked):
+                return await _visible_snapshot(browser_page,deadline,blocked,target,pattern)
+            soup=_checked_page(site,get.render(url,html,allowed_hosts=hosts,capture=capture))
     if action in ('detail','replies') or (site=='xiaoyuzhou' and action=='author'):
         declarations=[x.get('href') or x.get('content') for x in soup.select('link[rel=canonical][href],meta[property="og:url"][content]')]
         if site=='xiaoyuzhou' and action=='author':
@@ -166,4 +225,6 @@ def visible_page(req,page,get):
     if site=='51job':
         if action=='browse':return rows,None,'homepage_job_links_only'
         return rows,None,'search_page_job_links_unverified'
+    if site in ('douyin','douyin_note') and action=='search':
+        return rows,None,'search_page_links_unverified'
     return rows,_next_page(soup,url,template,page),'visible_cards_only'

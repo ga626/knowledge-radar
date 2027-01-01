@@ -281,3 +281,56 @@ def test_xhs_route_receipt_preserves_incomplete_filter_scope(monkeypatch):
     monkeypatch.setattr(api.registry,'runtime_identity',lambda *a:{})
     result=api.search_xiaohongshu.__wrapped__(keyword='test',search_type='image',limit=1)
     assert result['status']==result['metadata']['xhs_route_receipt']['terminal_status']=='partial'
+
+
+@pytest.mark.parametrize('site,key,selector,scope',[
+    ('51job','hangzhou/123','job_msg','visible_section_only'),
+    ('douyin','726','video-info-detail','description_not_media'),
+    ('douyin_note','727','note-detail','description_not_media'),
+])
+def test_public_shell_uses_single_document_and_checks_rendered_identity(site,key,selector,scope):
+    class Getter:
+        count=0
+        mismatch=False
+        def __call__(self,url,**kw):
+            self.count+=1
+            return '<script>document.body.innerText="..."</script>'
+        def render(self,url,html,**kw):
+            assert 'document.body' in html
+            canonical=url+'0' if self.mismatch else url
+            return f'<link rel="canonical" href="{canonical}"><div class="{selector}">正文样本</div>'
+    req=PublicRequest(platform=site,action='detail',object_id=key)
+    getter=Getter()
+    r=follow(req,get=getter)
+    assert r['status']=='ok' and r['scope']==scope and getter.count==1
+    assert EvidenceAssets().fetch(r['items'][0]['version_id'])['text']=='正文样本'
+    getter.mismatch=True
+    assert follow(req,get=getter)['failure_type']=='object_identity_mismatch'
+
+
+def test_challenge_after_render_is_not_a_search_hit_or_auto_retry():
+    from runtime.source_follow import PublicGet
+    class Getter(PublicGet):
+        renders=0
+        def __call__(self,url,**kw):
+            self.page_url=url
+            if '51job.com' in url:return '<script>window.data={"_waf_42":"challenge"}</script>'
+            return '<div id="app"></div><noscript>JS required</noscript>'
+        def render(self,url,html,**kw):
+            self.renders+=1
+            return '<title>验证码中间页</title><a href="/video/123">irrelevant</a>'
+    g=Getter()
+    req=PublicRequest(platform='douyin',action='search',query='中文/abc')
+    result=follow(req,get=g)
+    assert g.renders==1 and result['failure_type']=='manual_action_required'
+    assert result['manual_action_required'] and not result['retryable'] and not result['items']
+    assert result['page_url']=='https://www.douyin.com/search/%E4%B8%AD%E6%96%87%2Fabc'
+    assert follow(PublicRequest(platform='51job',action='search',query='Python'),get=g)['failure_type']=='manual_action_required'
+    assert g.renders==1
+
+
+def test_douyin_search_window_does_not_prove_relevance():
+    req=PublicRequest(platform='douyin',action='search',query='python')
+    r=follow(req,get=lambda *a,**kw:'<a href="/video/123">unrelated</a>')
+    assert r['status']=='partial' and r['scope']=='search_page_links_unverified'
+    assert not r['end_proven'] and r['items'][0]['follow'][0]['object_id']=='123'

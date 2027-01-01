@@ -61,6 +61,12 @@ class PublicGet:
     has_next=False
     backoff=0
 
+    def render(self,url,html,**options):
+        from generic_web.dynamic import render_public_document
+        if url!=self.page_url:raise ValueError('render_origin_rejected')
+        self.render_attempted=True
+        return render_public_document(url,html,headers=self.render_headers,**options)
+
     def __call__(self,url,*,html=False):
         check_execution()
         if urlsplit(url).scheme!='https':raise ValueError('https_required')
@@ -76,6 +82,9 @@ class PublicGet:
                     data.extend(chunk)
                 if html:
                     if 'html' not in r.headers.get('Content-Type',''):raise ValueError('unexpected_content_type')
+                    self.page_url=url
+                    self.render_headers={k:v for k,v in r.headers.items() if k.lower() in
+                                         ('content-security-policy','referrer-policy','permissions-policy')}
                     return bytes(data).decode(r.encoding or 'utf-8')
                 result=json.loads(data)
                 if isinstance(result,dict):self.backoff=int(result.get('backoff',0))
@@ -174,6 +183,11 @@ def follow(req, research_task_id='', *, get=None):
                 code=str(exc) if type(exc) is ValueError and str(exc).isascii() and str(exc).replace('_','').isalnum() else type(exc).__name__
                 result=dict(platform=req.platform,status='failed',failure_type=code,items=[],observed_at=at,retryable=False,
                             last_confirmed_count=len(seen),end_proven=False)
+                if req.platform in ('51job','douyin','douyin_note') and getattr(getter,'page_url',''):
+                    result.update(action=req.action,page_url=getter.page_url,
+                                  render_attempted=bool(getattr(getter,'render_attempted',False)),
+                                  manual_action_required=code=='manual_action_required',
+                                  next_action='review_original_page_no_auto_retry')
                 state.write(dict(receipt=result,expires=time.time()+1800));return result
         batch,pending=public_evidence_payload(pending[:req.limit]),pending[req.limit:]
         for row in batch:
@@ -193,7 +207,7 @@ def follow(req, research_task_id='', *, get=None):
             if options:row['follow']=[dict(platform=req.platform,action=act,object_id=obj) for act,obj in options.items()]
             if row.get('version_id'):row['read']=dict(action='fetch',version_id=row['version_id'],task_id=research_task_id)
         resume=None
-        if kind in ('school_recommendations_only','local_filter_recommendations_only','homepage_job_links_only','search_page_job_links_unverified'):
+        if kind in ('school_recommendations_only','local_filter_recommendations_only','homepage_job_links_only','search_page_job_links_unverified','search_page_links_unverified'):
             blocked=kind
         if pending or (not blocked and pos is not None):
             resume=uuid.uuid4().hex

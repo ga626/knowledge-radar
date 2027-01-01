@@ -859,3 +859,49 @@ def test_partial_results_survive_one_slow_provider(monkeypatch):
         assert r.metadata['errors'][0]['type']=='deadline_exceeded'
     finally:
         gate.set()
+
+
+@pytest.mark.parametrize('navigate', [False,True])
+def test_catalog_document_reuses_html_and_rejects_other_origins_writes_and_renavigation(monkeypatch,navigate):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    import httpx
+    from generic_web import browser_runtime,dynamic
+    target='https://example.org/search'
+    accepted=[]
+    rejected=[]
+    fetched=[]
+    def fetch(url,**options):
+        fetched.append((url,options['follow_redirects']))
+        return httpx.Response(302,headers={'location':'https://off.example/'})
+    monkeypatch.setattr(dynamic,'guarded_fetch',fetch)
+    class Page:
+        main_frame=object()
+        url=target
+        async def route(self,pattern,callback):self.send=callback
+        async def new_page(self):return self
+        async def add_init_script(self,script):pass
+        async def request_url(self,url,kind,method='GET'):
+            self.request=SimpleNamespace(url=url,resource_type=kind,method=method,
+                is_navigation_request=lambda:kind=='document',frame=self.main_frame)
+            await self.send(self)
+        async def fulfill(self,**kw):accepted.append(kw['body'])
+        async def abort(self,reason):rejected.append(self.request.url)
+        async def goto(self,url,**kwargs):
+            await self.request_url(url,'document')
+            await self.request_url('https://off.example/','script')
+            await self.request_url(url,'fetch')
+            await self.request_url(url+'/write','xhr','POST')
+            await self.request_url(url+'/redirect','script')
+            if navigate:await self.request_url(url,'document')
+    @asynccontextmanager
+    async def context():yield Page(),False
+    async def capture(page,deadline,blocked):return 'result'
+    monkeypatch.setattr(browser_runtime,'context',context)
+    def attempt():
+        return dynamic.render_public_document(target,'original',headers={},allowed_hosts={'example.org'},capture=capture)
+    if navigate:
+        with pytest.raises(ValueError,match='render_navigation_blocked'):attempt()
+    else:assert attempt()=='result'
+    assert accepted==['original'] and fetched==[(target+'/redirect',False)]
+    assert rejected==['https://off.example/',target,target+'/write',target+'/redirect']+([target] if navigate else [])
