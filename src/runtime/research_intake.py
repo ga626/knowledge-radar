@@ -419,6 +419,21 @@ class ResearchIntake:
         else:
             details = self.archive.status(task)
         action = {}
+        if state=='waiting_project' and envelope.get('content') and (self.store.assets.root/'index.sqlite3').exists():
+            from runtime.research_archive import report_source
+            sid=hashlib.sha256(report_source(project,task,envelope.get('version','final')).encode()).hexdigest()[:24]
+            from kr_core.evidence_assets import EvidenceAssets
+            repository=EvidenceAssets(self.store.assets.root,read_only=True)
+            with repository.connection() as db:
+                row=db.execute("""SELECT a.* FROM assets a JOIN asset_scopes sc USING(version_id)
+                    WHERE a.source_id=? AND a.kind='report' AND sc.task_id=? AND sc.project_id=?
+                    ORDER BY a.captured_at DESC LIMIT 1""",(sid,task,project)).fetchone()
+                if row:
+                    try:
+                        self.store.assets.assert_available(db,row)
+                        self.store.assets._verified_text(dict(row))
+                        action['local_index']=dict(status='readable',version_id=row['version_id'],external_delivery=False)
+                    except (OSError,ValueError):action['local_index']=dict(status='unavailable')
         if state == "pending_ledger":
             action["next_action"] = "reconcile_original_submission_with_ledger_do_not_replay_sources"
         if state == "waiting_project" and not bound:
@@ -586,66 +601,7 @@ class ResearchIntake:
                     (state, reason[:240], time.time() + 30, key, body),
                 )
 
-    def _deliver(self, request, task, settings):
-        if request.result_state == "awaiting_summary":
-            return "awaiting_summary", "author_summary_pending"
-        bound = self.archive._context(task)
-        if not settings and not bound:
-            return "waiting_project", "configure_project_destinations"
-        if settings and not settings.vault_grant_id and not bound:
-            request = request.model_copy(update={'local_only':True})
-        existing = ledger._read(task)
-        if request.research_task_id and not existing:
-            raise ValueError("specified_research_task_does_not_exist")
-        if existing and canonical_project_id(existing.get("project_id")) != request.project_id:
-            raise ValueError("research_project_mismatch_use_explicit_adoption")
-        if existing and existing.get("archive_local_only") and not request.local_only:
-            return "needs_review", "research_task_is_local_only"
-        if not existing:
-            ledger.open_task(
-                objective=request.title,
-                budget="external",
-                considered=[],
-                task_id=task,
-                display_title=request.title,
-                project_name=settings.project_name,
-                project_id=request.project_id,
-                original_created_at=request.occurred_at,
-                archive_local_only=request.local_only,
-            )
-        if bound and request.local_only and bound.get("vault_grant_id"):
-            raise ValueError("local_only_task_has_vault_binding")
-        if not bound:
-            local = self.store._grant(
-                SimpleNamespace(
-                    grant_id=settings.local_grant_id, project_id=request.project_id
-                )
-            )
-            report = request.local_report_path or str(local / (task + ".md"))
-            self.archive.bind(
-                BindContext(
-                    action="bind_context",
-                    task_id=task,
-                    project_id=request.project_id,
-                    project_name=settings.project_name,
-                    task_title=request.title,
-                    local_grant_id=settings.local_grant_id,
-                    local_report_path=report,
-                    vault_grant_id=(
-                        "" if request.local_only else settings.vault_grant_id
-                    ),
-                    vault_project_dir=(
-                        "" if request.local_only else settings.vault_project_dir
-                    ),
-                    vault_required=not request.local_only,
-                )
-            )
-            bound = self.archive._context(task)
-        if not bound.get("vault_grant_id") and not request.local_only:
-            return (
-                "needs_review",
-                "existing_local_only_binding_requires_explicit_change",
-            )
+    def _index_sources(self,request,task):
         source_versions = []
         source_lines = []
         for source in self._sources(request):
@@ -691,6 +647,82 @@ class ResearchIntake:
         self.store.assets.reference_many(
             [ref["version_id"], *source_versions], task, project_id=request.project_id, task_id=task
         )
+
+    def _index_unbound(self,request,task):
+        # The exact same immutable report identity is reused on later delivery.
+        # Only the envelope may supply text here; no paths or external URLs are read.
+        from runtime.research_index import ResearchIndex
+        from runtime.research_reviews import report_appendix
+        from runtime.research_archive import report_metadata,report_source
+        self._index_sources(request,task)
+        body,review=report_appendix(ResearchIndex(),task,request.content,self.store.assets,requested=False)
+        if len(body.encode())>8*1024*1024:raise ValueError('report_too_large')
+        ref=self.store.assets.put(report_source(request.project_id,task,request.version),body,kind='report',
+            title=request.title,metadata=report_metadata(request.project_id,task,request.version,[],'',review))
+        self.store.assets.reference_many([ref['version_id']],task,project_id=request.project_id,task_id=task)
+
+    def _deliver(self, request, task, settings):
+        if request.result_state == "awaiting_summary":
+            return "awaiting_summary", "author_summary_pending"
+        bound = self.archive._context(task)
+        if settings and not settings.vault_grant_id and not bound:
+            request = request.model_copy(update={'local_only':True})
+        existing = ledger._read(task)
+        if request.research_task_id and not existing:
+            raise ValueError("specified_research_task_does_not_exist")
+        if existing and canonical_project_id(existing.get("project_id")) != request.project_id:
+            raise ValueError("research_project_mismatch_use_explicit_adoption")
+        if existing and existing.get("archive_local_only") and not request.local_only:
+            return "needs_review", "research_task_is_local_only"
+        if not settings and not bound:
+            self._index_unbound(request,task)
+            return "waiting_project", "local_index_ready"
+        if not existing:
+            ledger.open_task(
+                objective=request.title,
+                budget="external",
+                considered=[],
+                task_id=task,
+                display_title=request.title,
+                project_name=settings.project_name,
+                project_id=request.project_id,
+                original_created_at=request.occurred_at,
+                archive_local_only=request.local_only,
+            )
+        if bound and request.local_only and bound.get("vault_grant_id"):
+            raise ValueError("local_only_task_has_vault_binding")
+        if not bound:
+            local = self.store._grant(
+                SimpleNamespace(
+                    grant_id=settings.local_grant_id, project_id=request.project_id
+                )
+            )
+            report = request.local_report_path or str(local / (task + ".md"))
+            self.archive.bind(
+                BindContext(
+                    action="bind_context",
+                    task_id=task,
+                    project_id=request.project_id,
+                    project_name=settings.project_name,
+                    task_title=request.title,
+                    local_grant_id=settings.local_grant_id,
+                    local_report_path=report,
+                    vault_grant_id=(
+                        "" if request.local_only else settings.vault_grant_id
+                    ),
+                    vault_project_dir=(
+                        "" if request.local_only else settings.vault_project_dir
+                    ),
+                    vault_required=not request.local_only,
+                )
+            )
+            bound = self.archive._context(task)
+        if not bound.get("vault_grant_id") and not request.local_only:
+            return (
+                "needs_review",
+                "existing_local_only_binding_requires_explicit_change",
+            )
+        self._index_sources(request,task)
         if (
             request.local_report_path
             and not bound.get("report")
@@ -727,8 +759,14 @@ class ResearchIntake:
         if not self.enabled():
             return 0
         with self.store.connection() as conn:
+            has_binding_table=conn.execute("SELECT 1 FROM sqlite_master WHERE name='research_context'").fetchone()
+            bound_clause=' OR EXISTS(SELECT 1 FROM research_context c WHERE c.task_id=intake_items.task)' if has_binding_table else ''
             due = conn.execute(
-                "SELECT id FROM intake_items WHERE state IN ('queued','waiting_project','waiting_delivery','pending_ledger') AND due<=? ORDER BY due,rowid LIMIT ?",
+                """SELECT id FROM intake_items WHERE state IN ('queued','waiting_project','waiting_delivery','pending_ledger')
+                   AND (state!='waiting_project' OR reason!='local_index_ready'
+                        OR EXISTS(SELECT 1 FROM intake_targets t WHERE t.id=intake_items.id)
+                        """+bound_clause+""")
+                   AND due<=? ORDER BY due,rowid LIMIT ?""",
                 (time.time(), limit),
             ).fetchall()
             configured = conn.execute(

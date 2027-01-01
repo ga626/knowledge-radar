@@ -3,7 +3,7 @@
 来源：入口中立的类型化应用合同。禁止手改；MCP可能包result，表中是解包后的业务合同。
 错误信封独立列出；CLI按需暴露同源能力。
 
-合同指纹：`ae00d75c4ed43c5e7079a37a7053b8080358eacda91c18c7424d122caf81dba2`
+合同指纹：`90d384b7a7045be7fbae2dbb5307f3327b18252a8c136e86f1b2767d99aef2e3`
 
 ## advance_research_candidate
 
@@ -7422,7 +7422,7 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
 
 ## read_knowledge
 
-检索本机固定证据和报告；search返回候选与省略次数；inspect按版本分页列出标题、例外或字面命中，compare_to对照同源修订；fetch按字符连续读。指定项目或任务可校验范围，不扫描私人目录。action=evaluation读取评测观察、候选、维护谱系、等待Agent队列和题卡样本片段；只读，不启动评测。
+检索本机固定证据和报告；search返回候选与省略次数；inspect按版本分页列出标题、例外或字面命中，compare_to对照同源修订；fetch按字符连续读；cohort 核对明确给出的冻结 ID、去重、分类和未知项上下界，不推断总体。指定项目或任务可校验范围，不扫描私人目录。action=evaluation读取评测观察、候选、维护谱系、等待Agent队列和题卡样本片段；只读，不启动评测。
 
 ```json
 {
@@ -7566,6 +7566,73 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
   },
   "input": {
     "$defs": {
+      "Cohort": {
+        "additionalProperties": false,
+        "description": "Reconcile a bounded, explicitly frozen roster. Do not infer semantics from search rank.",
+        "properties": {
+          "action": {
+            "const": "cohort",
+            "title": "Action",
+            "type": "string"
+          },
+          "duplicates": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "重复 ID 到保留 ID 的对应；不能成链或循环。",
+            "title": "Duplicates",
+            "type": "object"
+          },
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20000,
+            "minItems": 1,
+            "title": "Ids",
+            "type": "array"
+          },
+          "labels": {
+            "additionalProperties": {
+              "enum": [
+                "yes",
+                "no",
+                "unreadable",
+                "unreviewed",
+                "ambiguous"
+              ],
+              "type": "string"
+            },
+            "title": "Labels",
+            "type": "object"
+          },
+          "limit": {
+            "default": 50,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "roster_sha256": {
+            "default": "",
+            "pattern": "^([a-f0-9]{64})?$",
+            "title": "Roster Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "ids"
+        ],
+        "title": "Cohort",
+        "type": "object"
+      },
       "EvaluationRead": {
         "additionalProperties": false,
         "properties": {
@@ -7984,6 +8051,7 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
       "request": {
         "discriminator": {
           "mapping": {
+            "cohort": "#/$defs/Cohort",
             "evaluation": "#/$defs/EvaluationRead",
             "fetch": "#/$defs/Fetch",
             "inspect": "#/$defs/Inspect",
@@ -8001,6 +8069,9 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
           },
           {
             "$ref": "#/$defs/Inspect"
+          },
+          {
+            "$ref": "#/$defs/Cohort"
           },
           {
             "$ref": "#/$defs/ResearchRead"

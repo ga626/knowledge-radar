@@ -63,3 +63,36 @@ def test_identity_and_login_are_not_empty_results():
 def test_empty_detail_does_not_mean_read():
     result=follow(PublicRequest(platform='stackoverflow',action='detail',object_id='123'),get=lambda url:dict(items=[],has_more=False))
     assert result['status']=='partial' and not result['end_proven']
+
+
+def test_catalog_actions_and_typed_followup():
+    from runtime.source_follow import ACTIONS,action_catalog
+    schema=PublicRequest.model_json_schema()['properties']
+    assert set(ACTIONS)==set(schema['platform']['enum'])
+    assert all(set(ops.split())<=set(schema['action']['enum']) for ops in ACTIONS.values())
+    first=follow(PublicRequest(platform='hn',action='popular'),get=lambda url:[42])
+    detail=PublicRequest(**next(x for x in first['items'][0]['follow'] if x['action']=='detail'))
+    record=follow(detail,get=lambda url:{'id':42,'text':'<p>Corrected</p>','by':'user'})['items'][0]
+    assert EvidenceAssets().fetch(record['read']['version_id'])['text']=='Corrected'
+    assert 'hn' in action_catalog(action='replies')['routes']
+
+
+def test_youtube_directory_is_not_a_transcript(monkeypatch):
+    from collectors.platform import youtube
+    monkeypatch.setattr(youtube,'youtube_api_key',lambda:'fixture')
+    def once(url,params,**kwargs):
+        if url.endswith('channels'):
+            return {'items':[dict(id='UC123456789',snippet={'title':'A'},contentDetails={'relatedPlaylists':{'uploads':'UU123456789'}})]}
+        return {'items':[dict(snippet=dict(playlistId='UU123456789',title='Episode',resourceId={'videoId':'abcdefghijk'}))]}
+    monkeypatch.setattr(youtube,'_youtube_get_once',once)
+    channel=follow(PublicRequest(platform='youtube',action='author',object_id='UC123456789'))
+    page=follow(PublicRequest(**channel['items'][0]['follow'][0]))
+    assert page['items'][0]['object_id']=='abcdefghijk' and page['scope']=='video_directory_not_transcript'
+
+
+def test_boss_filter_parameters_are_restricted():
+    from collectors.platform.boss import search_url
+    from urllib.parse import parse_qs,urlsplit
+    q=parse_qs(urlsplit(search_url('设计师',filters={'experience':'103','degree':'203'})).query)
+    assert q['experience']==['103'] and q['degree']==['203']
+    with pytest.raises(ValueError):search_url('设计师',filters={'city':'101'})

@@ -61,6 +61,38 @@ class Fetch(ScopedVersion):
     line_end: int | None = Field(default=None, ge=1, description='可选原文结束行，包含该行；须同时提供line_start。')
 
 
+class Cohort(Contract):
+    """Reconcile a bounded, explicitly frozen roster. Do not infer semantics from search rank."""
+    action: Literal['cohort']
+    ids: list[str] = Field(min_length=1,max_length=20000)
+    labels: dict[str,Literal['yes','no','unreadable','unreviewed','ambiguous']] = Field(default_factory=dict)
+    duplicates: dict[str,str] = Field(default_factory=dict,description='重复 ID 到保留 ID 的对应；不能成链或循环。')
+    roster_sha256: str = Field(default='',pattern=r'^([a-f0-9]{64})?$')
+    offset: int = Field(default=0,ge=0)
+    limit: int = Field(default=50,ge=1,le=100)
+
+
+def reconcile_cohort(request):
+    from collections import Counter
+    ids=set(request.ids);duplicates=request.duplicates;labels=request.labels
+    if len(ids)!=len(request.ids) or any(not k.strip() or len(k)>256 for k in ids):
+        raise ValueError('invalid_roster')
+    if not (set(duplicates)|set(duplicates.values())|set(labels))<=ids or set(duplicates)&(set(duplicates.values())|set(labels)):
+        raise ValueError('invalid_duplicate_or_label')
+    frozen=hashlib.sha256(encoded([request.ids,sorted(duplicates.items())]).encode()).hexdigest()
+    if request.roster_sha256 and request.roster_sha256!=frozen:raise ValueError('roster_changed')
+    roster=[k for k in request.ids if k not in duplicates]
+    counts=Counter(labels.get(k,'unreviewed') for k in roster)
+    unknown=[k for k in roster if labels.get(k) not in ('yes','no')]
+    end=request.offset+request.limit
+    return ResearchResult(status='ok',view='cohort',roster_sha256=frozen,roster_size=len(ids),
+        duplicates=len(duplicates),denominator=len(roster),counts=dict(counts),unknown=len(unknown),
+        yes_count_bounds=[counts['yes'],counts['yes']+len(unknown)],
+        coverage_scope='declared_roster_only_not_population_or_semantic_verdict',
+        items=[dict(object_id=k,state=labels.get(k,'unreviewed')) for k in unknown[request.offset:end]],
+        next_offset=end if end<len(unknown) else None).model_dump()
+
+
 class ResearchRead(Contract):
     action: Literal["research"]
     task_id: str = Field(min_length=1,max_length=96,pattern=r"^[A-Za-z0-9_-]+$")
@@ -73,7 +105,7 @@ class ResearchRead(Contract):
     query: str = Field(default="",max_length=500)
 
 
-ReadRequest = Annotated[Search | Fetch | Inspect | ResearchRead | EvaluationRead, Field(discriminator="action")]
+ReadRequest = Annotated[Search | Fetch | Inspect | Cohort | ResearchRead | EvaluationRead, Field(discriminator="action")]
 
 
 class AssetRef(BaseModel):
@@ -343,6 +375,8 @@ def search(assets: EvidenceAssets, request: Search):
 
 
 def read(request: ReadRequest, assets=None):
+    if isinstance(request, Cohort):
+        return reconcile_cohort(request)
     if isinstance(request, EvaluationRead):
         from .evaluation_maintenance import Maintenance
         return Maintenance().read(request)

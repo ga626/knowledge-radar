@@ -134,6 +134,16 @@ def _terminal_summary(context: dict) -> str:
     return 'registered'
 
 
+def report_source(project,task,report_id):
+    return 'kr-report:'+sha(encoded([project,task,report_id]).encode())
+
+
+def report_metadata(project,task,report_id,parents,source_round,review_snapshot):
+    return dict(project_id=project, task_id=task, report_id=report_id, derived_from=parents,
+                source_round=source_round, review_snapshot=review_snapshot, coverage='agent_summary',
+                extractor='research-summary/v2:'+sha(encoded(parents).encode()))
+
+
 def sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
@@ -940,8 +950,7 @@ class ResearchArchive:
         draft = json.loads(row[0])
         report = draft['report']
         project, task = context['project_id'], context['task_id']
-        key = sha(encoded([project, task, report['report_id']]).encode())
-        ref = self.assets.put('kr-report:' + key, draft['content'], kind='report',
+        ref = self.assets.put(report_source(project,task,report['report_id']), draft['content'], kind='report',
                               title=draft['title'], metadata=draft['metadata'])
         versions = [ref['version_id'], *draft.get('reference_versions', [])]
         self.assets.reference_many(versions, task, project_id=project, task_id=task)
@@ -1039,9 +1048,8 @@ class ResearchArchive:
                       'include_review': request.include_review, 'local_report_path': local_path,
                       'source_watermark': self._round_get(request.source_round)['watermark'] if request.source_round else self._content_watermark(context),
                       'vault_title': '总报告' if request.report_role == 'final' else '阶段报告 - ' + _safe_name(request.title, '调研小结')}
-            metadata = {'project_id': request.project_id, 'task_id': request.task_id, 'report_id': request.report_id,
-                        'derived_from': parents, 'source_round': request.source_round, 'review_snapshot': review_snapshot,
-                        'extractor': 'research-summary/v2:' + sha(encoded(parents).encode()), 'coverage': 'agent_summary'}
+            metadata = report_metadata(request.project_id, request.task_id, request.report_id, parents,
+                                       request.source_round, review_snapshot)
             draft = {'content': content, 'title': request.title, 'report': report, 'metadata': metadata}
             context.update(report=None, report_draft=True, summary='registered', error_code='', failure_kind='', retry_at=0)
             self._ensure()

@@ -13,9 +13,35 @@ from runtime.execution_context import check_execution
 from runtime.proxy_config import http_client
 from runtime.operation_checkpoint import OperationCheckpoint
 from runtime.paths import runtime_state_dir
+from kr_core.source_urls import public_evidence_payload
 from runtime.file_write_lock import file_write_lock
 from kr_core.evidence_assets import EvidenceAssets
 from collectors.platform.public_catalog import catalog
+
+
+# Declared, not a health claim. Keep one whitelist for discovery and execution.
+ACTIONS = {
+    'hn': 'search latest popular jobs author detail replies',
+    'stackoverflow': 'search latest detail answers replies history',
+    'npm': 'search detail history', 'github': 'releases history compare replies',
+    'reddit': 'search latest popular author detail replies',
+    'apple_podcasts': 'search popular detail episodes', 'wayback': 'history',
+    'openalex': 'detail citations references', 'sec':'history detail',
+    'bilibili':'popular author series replies','v2ex':'author replies',
+    'youtube':'author series playlist',
+    'nowcoder':'browse search detail replies','nowcoder_jobs':'browse search detail',
+    'nowcoder_feed':'browse search detail replies','51job':'browse search detail',
+    'linkedin':'browse search detail','linkedin_posts':'search detail',
+    'douyin':'browse search detail author topic','douyin_note':'browse search detail',
+    'xiaoyuzhou':'browse search detail author',
+}
+
+
+def action_catalog(platform='',action=''):
+    return dict(basis='declared_not_probed',tool='search_public_catalog',
+        routes={k:v.split() for k,v in ACTIONS.items() if (not platform or k==platform) and (not action or action in v.split())},
+        read='read_knowledge:fetch(version_id)',resume='repeat_same_request_with_next_cursor',
+        limits='anonymous_only_except_explicit_youtube_key; directory_is_not_body')
 
 
 class PublicRequest(BaseModel):
@@ -87,6 +113,8 @@ def _available(result):
 def follow(req, research_task_id='', *, get=None):
     from runtime.research_ledger import _read
     if research_task_id and not _read(research_task_id):raise ValueError('unknown_research_task')
+    if req.action not in ACTIONS[req.platform].split():raise ValueError('action_not_supported')
+    if req.region and req.platform!='linkedin':raise ValueError('region_not_supported')
     getter=get or PublicGet()
     digest=hashlib.sha256(req.model_dump_json(exclude={'cursor'}).encode()).hexdigest()
     actor='anonymous'
@@ -116,6 +144,7 @@ def follow(req, research_task_id='', *, get=None):
             try:
                 at=datetime.now(timezone.utc).isoformat()
                 rows,pos,kind=catalog(req,pos,getter)
+
                 unique=[]
                 for row in rows:
                     ident=row['object_id']
@@ -132,7 +161,22 @@ def follow(req, research_task_id='', *, get=None):
                 result=dict(platform=req.platform,status='failed',failure_type=code,items=[],observed_at=at,retryable=False,
                             last_confirmed_count=len(seen),end_proven=False)
                 state.write(dict(receipt=result,expires=time.time()+1800));return result
-        batch,pending=pending[:req.limit],pending[req.limit:]
+        batch,pending=public_evidence_payload(pending[:req.limit]),pending[req.limit:]
+        for row in batch:
+            actions=ACTIONS[req.platform].split()
+            options={}
+            if 'detail' in actions and req.action in ('search','latest','popular','jobs','browse','author','replies'):
+                if req.platform not in ('reddit','stackoverflow','nowcoder','nowcoder_feed') or req.action!='replies':options['detail']=row['object_id']
+            if req.platform=='hn':options['replies']=row['object_id']
+            if req.platform in ('reddit','nowcoder','nowcoder_feed') and req.action in ('search','latest','popular','detail','author','browse'):options['replies']=row['object_id']
+            if req.platform=='stackoverflow' and req.action in ('search','latest','detail'):options['answers']=row['object_id']
+            if req.platform=='apple_podcasts' and req.action!='episodes':options['episodes']=row['object_id']
+            if req.platform=='youtube' and req.action in ('series','author'):options['playlist']=row['object_id']
+            if req.platform=='npm' and req.action in ('search','detail'):options['history']=row['object_id']
+            if req.platform=='openalex':options.update(citations=row['object_id'],references=row['object_id'])
+            if row.get('author') and 'author' in actions and row['author']!='[deleted]':options['author']=str(row['author'])
+            if options:row['follow']=[dict(platform=req.platform,action=act,object_id=obj) for act,obj in options.items()]
+            if row.get('version_id'):row['read']=dict(action='fetch',version_id=row['version_id'],task_id=research_task_id)
         resume=None
         if not blocked and (pending or pos is not None):
             resume=uuid.uuid4().hex

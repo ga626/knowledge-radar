@@ -446,3 +446,23 @@ def test_local_default_and_explicit_history(workspace):
     ResearchIntake(store).maintain()
     assert len(list(vault.rglob('总报告.md')))==1
     assert dispatch(store,'receive_research',**{**fields(),'source_task_id':'two'})['status']=='local_only'
+
+
+def test_no_target_report_is_readable_after_restart_without_duplicate(workspace):
+    from runtime.knowledge import Search, Fetch, read
+    store,local,vault,settings=workspace
+    req=fields(sources=[dict(title='例外',reference='sample',coverage='document_text',text='不包括实习生')])
+    receipt=dispatch(store,'receive_research',**req)
+    assert receipt['status']=='waiting_project' and not receipt['local_index']['external_delivery']
+    assert not list(local.iterdir()) and not list(vault.iterdir())
+    assert ResearchIntake(store).maintain()==0
+    assets=DeliveryStore(store.root).assets
+    fixed=receipt['local_index']['version_id']
+    assert read(Fetch(action='fetch',version_id=fixed,project_id='p'),assets)['text']==req['content']
+    assert read(Search(action='search',project_id='p',query='不包括'),assets)['items']
+    assert not read(Search(action='search',project_id='other',query='不包括'),assets)['items']
+    dispatch(store,'configure_research_archive',include_receipts=[receipt['receipt_id']],**settings)
+    ResearchIntake(store).maintain()
+    assert dispatch(store,'receive_research',**req)['status']=='delivered'
+    refs=read(Search(action='search',kind='report',project_id='p',history=True),assets)['items']
+    assert [x['asset']['version_id'] for x in refs]==[fixed]

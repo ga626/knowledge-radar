@@ -27,3 +27,17 @@ def test_omissions_and_scoped_fixed_revision(tmp_path):
 def test_zero_is_not_missing_or_secondary():
     score,stats=_heat_score({'play':0,'stats':{'view':1000000},'like':0})
     assert score==0 and stats['view']==0 and stats['like']==0 and stats['reply'] is None
+
+
+def test_frozen_finite_roster_keeps_ambiguous_and_unavailable_in_denominator():
+    from runtime.knowledge import Cohort
+    args=dict(action='cohort',ids=['a','b','c','d','e','f'],duplicates={'f':'e'},
+              labels={'a':'yes','b':'no','c':'ambiguous','d':'unreadable'},limit=2)
+    result=read(Cohort(**args))
+    assert result['denominator']==5 and result['yes_count_bounds']==[1,4] and result['unknown']==3
+    page=read(Cohort(**args,offset=result['next_offset'],roster_sha256=result['roster_sha256']))
+    assert page['items']==[dict(object_id='e',state='unreviewed')]
+    with pytest.raises(ValueError,match='roster_changed'):
+        read(Cohort(**{**args,'ids':[*args['ids'],'g']},roster_sha256=result['roster_sha256']))
+    with pytest.raises(ValueError,match='invalid_duplicate'):
+        read(Cohort(**{**args,'duplicates':{'e':'f','f':'e'}}))

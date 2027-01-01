@@ -1283,6 +1283,14 @@ def kr_research(
         source_ecology_hints=hints,
         evidence_needs=evidence_needs,
     )
+    from runtime.source_follow import action_catalog
+    route_terms=' '.join([task,evidence_needs,*hints]).casefold()
+    platform_aliases={'hn':['hacker news'],'stackoverflow':['stack overflow'],'apple_podcasts':['苹果播客','apple podcast'],
+                      'wayback':['internet archive','网页快照'],'nowcoder':['牛客'],'51job':['前程无忧'],
+                      'douyin':['抖音'],'xiaoyuzhou':['小宇宙'],'bilibili':['b站'],'linkedin':['领英']}
+    plan['catalog_options']={key:actions for key,actions in action_catalog()['routes'].items()
+        if any((term in route_terms if not term.isascii() else re.search(r'(?<![a-z0-9])'+re.escape(term)+r'(?![a-z0-9])',route_terms))
+               for term in [key,*platform_aliases.get(key,[])])}
     plan['wildcard_targets'] = wildcard_targets
     plan['query_families'] = families
     ledger = open_research_task(
@@ -1398,7 +1406,7 @@ def kr_research(
         # The ledger/route receipt retains the full plan; avoid reprinting the
         # capability catalog in ordinary task creation responses.
         result['route_plan'] = {key: plan[key] for key in
-            ('schema', 'mode', 'budget', 'selected_source_ecologies', 'query_families') if key in plan}
+            ('schema', 'mode', 'budget', 'selected_source_ecologies', 'query_families','catalog_options') if key in plan}
         result['route_plan']['considered_source_ecologies'] = [
             {key: card[key] for key in ('source_ecology', 'status', 'relevance_signals') if key in card}
             for card in plan.get('considered_source_ecologies', [])]
@@ -2406,6 +2414,9 @@ def get_capabilities(
     from runtime.agent_contracts import catalog
     if tool_name or summary:
         result = catalog(tool_name)
+        if tool_name=='search_public_catalog':
+            from runtime.source_follow import action_catalog
+            result['catalog_operations']=action_catalog()
         if not tool_name or tool_name in {'kr_research', 'get_content_detail'}:
             from runtime.capability_routing import compact_routes
             result['read_routes'] = compact_routes(registry)
@@ -2423,6 +2434,8 @@ def get_capabilities(
         provider_status=provider_status,
     )
     from runtime.platform_diagnostics import operation_routes
+    from runtime.source_follow import action_catalog
+    result['catalog_operations']=action_catalog()
     result["platform_routes"] = operation_routes()
     result["platform_routes_scope"] = "declared_routes_not_live_probes"
     result["mcp_observability"] = mcp_observability_snapshot(
@@ -3143,7 +3156,7 @@ def update_research(request: ResearchRequest) -> Dict:
 
 @application_tool( group="knowledge", read_only=True)
 def read_knowledge(request: ReadRequest) -> ReadResult:
-    """检索本机固定证据和报告；search返回候选与省略次数；inspect按版本分页列出标题、例外或字面命中，compare_to对照同源修订；fetch按字符连续读。指定项目或任务可校验范围，不扫描私人目录。action=evaluation读取评测观察、候选、维护谱系、等待Agent队列和题卡样本片段；只读，不启动评测。"""
+    """检索本机固定证据和报告；search返回候选与省略次数；inspect按版本分页列出标题、例外或字面命中，compare_to对照同源修订；fetch按字符连续读；cohort 核对明确给出的冻结 ID、去重、分类和未知项上下界，不推断总体。指定项目或任务可校验范围，不扫描私人目录。action=evaluation读取评测观察、候选、维护谱系、等待Agent队列和题卡样本片段；只读，不启动评测。"""
     from runtime.knowledge import read
     return read(request)
 

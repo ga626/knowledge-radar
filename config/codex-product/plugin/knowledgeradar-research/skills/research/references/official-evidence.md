@@ -21,3 +21,6 @@
 ## 项目绑定与授权
 
 归档先从宿主项目列表或用户明确的绑定取得稳定 `project_id`，不要拿显示名、当前目录或线程 ID 代替。`manage_research_artifacts(action=list_targets, project_id=...)` 只检查项目默认目标，不列举其他项目或返回授权句柄。旧版未声明此动作时不试调。缺目标不要翻数据库、源码或在 Vault 根目录另写副本。未获授权时保留本地成果和原回执，明确缺哪一端；补配前核对同项目待交付范围，补配后沿原回执查状态，不重交。项目已有本地和 Vault 授权时，可用 `manage_research_artifacts(action=configure_research_archive)` 配置默认目标，保留两个授权句柄及库内项目目录。用户要求单项仅留本机时，KR 任务首次登记用 `archive_local_only=true`，外部交接用 `local_only=true`。已有单项绑定沿用它的目标。
+
+
+本版收件：收到文字后，`local_index.status=readable` 表示可按 `version_id` 通过 `read_knowledge(fetch)` 回读，`waiting_project` 仍表示未向目标目录交付。配置 `configure_research_archive` 只设本地时省略 Vault 两项，双端需同时提供；新配置不自动投递旧记录。先用同样的目标和 `preview=true` 查看未绑定回执；仅在明确选定后把 `receipt_id` 放入 `include_receipts` 提交。原任务本地限制和已有目标不随默认值变化。旧版无预览参数不得套用此行为。
