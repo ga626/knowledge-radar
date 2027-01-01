@@ -3,7 +3,7 @@
 来源：入口中立的类型化应用合同。禁止手改；MCP可能包result，表中是解包后的业务合同。
 错误信封独立列出；CLI按需暴露同源能力。
 
-合同指纹：`90d384b7a7045be7fbae2dbb5307f3327b18252a8c136e86f1b2767d99aef2e3`
+合同指纹：`785d5225b25aaef5c9100c80e728ab136c6486e326a6765e932b5852bd6c7f02`
 
 ## advance_research_candidate
 
@@ -10258,14 +10258,14 @@ gh与REST是同一只读API的传输。身份在请求前冻结，错误/空结�
       },
       "v2ex_offset": {
         "default": 0,
-        "description": "jobs 页内续取：与 page 一起传回。",
+        "description": "V2EX 页内续取：岗位用 continuation.offset，社区用 metadata.continuation.v2ex_offset。与页码一起传回。",
         "minimum": 0,
         "title": "V2Ex Offset",
         "type": "integer"
       },
       "v2ex_page": {
         "default": 1,
-        "description": "jobs 分页：用上次 continuation.page。",
+        "description": "V2EX 分页：沿用原节点与筛选；岗位用 continuation.page，社区用 metadata.continuation.v2ex_page。",
         "minimum": 1,
         "title": "V2Ex Page",
         "type": "integer"

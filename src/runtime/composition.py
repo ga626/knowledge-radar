@@ -2253,8 +2253,8 @@ def search_recruitment(
     limit: Annotated[int, Field(description="目标职位数量；只支持一页的来源会标明。", ge=1)] = 10,
     research_task_id: Annotated[str, Field(description="所属 kr_research 任务 ID；提供后记录本次招聘调用与结果回执。")]= "",
     public_only: Annotated[bool, Field(description='只查公开岗位或讨论线索，不启动站内登录。')] = False,
-    v2ex_page: Annotated[int, Field(ge=1, description='jobs 分页：用上次 continuation.page。')] = 1,
-    v2ex_offset: Annotated[int, Field(ge=0, description='jobs 页内续取：与 page 一起传回。')] = 0,
+    v2ex_page: Annotated[int, Field(ge=1, description='V2EX 分页：沿用原节点与筛选；岗位用 continuation.page，社区用 metadata.continuation.v2ex_page。')] = 1,
+    v2ex_offset: Annotated[int, Field(ge=0, description='V2EX 页内续取：岗位用 continuation.offset，社区用 metadata.continuation.v2ex_offset。与页码一起传回。')] = 0,
     v2ex_node: Annotated[str, Field(description='V2EX 默认 jobs；hot 热门，latest 最新，也可指定节点名。',pattern='^[a-zA-Z0-9_]{1,40}$')] = 'jobs',
     boss_filters: Annotated[Dict[str,str] | None,Field(description='仅 BOSS 站内：experience、degree、industry、salary，使用站内已确认的数字筛选值。回读网址仅说明参数保留，不证明每个岗位符合。')] = None,
 ) -> Dict:
@@ -2266,8 +2266,8 @@ def search_recruitment(
     登录态、平台页面变化、反爬或公开入口下线可能导致降级、回退或结果为空。
     """
     # V2EX 社区来源单独处理。
-    if (v2ex_page != 1 or v2ex_offset) and (platform != 'v2ex' or v2ex_node != 'jobs' or public_only):
-        raise ValueError('pagination_requires_v2ex_jobs')
+    if (v2ex_page != 1 or v2ex_offset) and platform != 'v2ex':
+        raise ValueError('pagination_requires_v2ex')
     if platform != 'v2ex' and v2ex_node != 'jobs':
         raise ValueError('v2ex_node_requires_v2ex')
     if boss_filters and (platform!='boss' or public_only):raise ValueError('boss_filters_require_site')

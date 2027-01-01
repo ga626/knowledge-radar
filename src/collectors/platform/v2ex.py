@@ -6,7 +6,7 @@ import json
 import time
 import hashlib
 from email.utils import parsedate_to_datetime
-from urllib.parse import urlsplit, urljoin
+from urllib.parse import urlsplit, urljoin, parse_qs
 from typing import Dict, List
 import httpx
 from bs4 import BeautifulSoup
@@ -116,7 +116,7 @@ def _parse_v2ex_jobs_html(html: str, base_url: str, *, keyword: str = "", city: 
             "desc": content[:200],
             "url": url,
             "author": author_node.get_text(strip=True) if author_node else "",
-            "replies": int(reply_node.get_text(strip=True)) if reply_node and reply_node.get_text(strip=True).isdigit() else 0,
+            "replies": int(reply_node.get_text(strip=True)) if reply_node and reply_node.get_text(strip=True).isdigit() else None,
             "platform": "V2EX",
             "source": "web_fallback",
         })
@@ -150,7 +150,12 @@ def community(node, keyword='', limit=10, city='', *, number=1, offset=0):
                 rows = [_topic_item(t) for t in body if isinstance(t,dict) and str(t.get('id','')).isdigit()]
             else:
                 page = _get(client, '/go/'+node+('?p='+str(number) if number>1 else ''))
-                has_next=bool(BeautifulSoup(page.text,'lxml').select_one('a.page_normal[href*="p='+str(number+1)+'"],a[rel="next"]'))
+                for anchor in BeautifulSoup(page.text,'lxml').select('a.page_normal[href],a[rel="next"][href]'):
+                    target=urlsplit(urljoin(BASE+'/go/'+node,anchor['href']))
+                    if (target.hostname in {'www.v2ex.com','v2ex.com'} and target.path.rstrip('/')=='/go/'+node
+                            and parse_qs(target.query).get('p')==[str(number+1)]):
+                        has_next=True
+                        break
                 rows = _parse_v2ex_jobs_html(page.text, BASE+'/go/'+node, limit=100)
                 if not rows and not BeautifulSoup(page.text,'lxml').select_one('#TopicsNode'):
                     raise ValueError('node_schema')

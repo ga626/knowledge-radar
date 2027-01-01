@@ -96,3 +96,28 @@ def test_boss_filter_parameters_are_restricted():
     q=parse_qs(urlsplit(search_url('设计师',filters={'experience':'103','degree':'203'})).query)
     assert q['experience']==['103'] and q['degree']==['203']
     with pytest.raises(ValueError):search_url('设计师',filters={'city':'101'})
+
+
+@pytest.mark.parametrize('public_only',[False,True])
+def test_community_continuation_reaches_collector_through_tool(monkeypatch, public_only):
+    from runtime import composition as api
+    from collectors.platform import v2ex
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    def page(client,path):
+        assert path in ('/go/python','/go/python?p=2')
+        ids=[3] if '?' in path else [1,2]
+        cards=''.join(f'<div class="cell"><span class="item_title"><a href="/t/{i}">topic {i}</a></span></div>' for i in ids)
+        link='20' if '?' in path else '2'
+        return SimpleNamespace(text=cards+f'<a class="page_normal" href="?p={link}">more</a>')
+    monkeypatch.setattr(v2ex,'_client',nullcontext)
+    monkeypatch.setattr(v2ex,'_get',page)
+    monkeypatch.setattr(api,'_record_search_evidence',lambda *args:None)
+    monkeypatch.setattr(api,'_with_recruitment_runtime_guards',lambda *args:args[-1]())
+    position={}
+    for expected in [1,2,3]:
+        result=api.search_recruitment(platform='v2ex',keyword='',limit=1,v2ex_node='python',public_only=public_only,**position)
+        assert result['items'][0]['title']==f'topic {expected}'
+        assert result['items'][0]['replies'] is None
+        position=result['metadata']['continuation']
+    assert position is None
