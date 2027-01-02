@@ -2061,8 +2061,8 @@
     },
     {
       "case_id": "knowledge.agent_delivery",
-      "version": 18,
-      "oracle_version": 18,
+      "version": 19,
+      "oracle_version": 19,
       "capabilities": [
         "mcp.get_capabilities",
         "mcp.get_task_status",

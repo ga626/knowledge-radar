@@ -547,16 +547,79 @@ class ResearchArchive:
             CREATE INDEX IF NOT EXISTS archive_parts_version ON archive_parts(json_extract(payload,'$.version_id'));
             ''')
 
-    def _owner_key(self,root,owner):
+    def _owner_key(self, root, owner):
+        with self._connection() as conn:
+            return self._owner_key_in(conn, root, owner)
+
+    @staticmethod
+    def _owner_key_in(conn, root, owner):
         from runtime.knowledge_delivery import identity
-        root=Path(root);fingerprint=identity(root);canonical=str(root).casefold()
-        with self._connection() as c:
-            if c.execute("SELECT 1 FROM sqlite_master WHERE name='archive_root_aliases'").fetchone():
-                row=c.execute('SELECT identity,canonical_path,canonical_identity FROM archive_root_aliases WHERE root=?',(str(root),)).fetchone()
-                if row:
-                    if json.loads(row[0])!=fingerprint:raise ValueError('destination_identity_changed')
-                    canonical=row[1].casefold();fingerprint=json.loads(row[2])
-        return sha(encoded([fingerprint,canonical,owner]).encode())
+        root = Path(root)
+        fingerprint, canonical = identity(root), str(root).casefold()
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name='archive_root_aliases'").fetchone():
+            row = conn.execute('SELECT identity,canonical_path,canonical_identity FROM archive_root_aliases WHERE root=?', (str(root),)).fetchone()
+            if row:
+                if json.loads(row[0]) != fingerprint:
+                    raise ValueError('destination_identity_changed')
+                canonical, fingerprint = row[1].casefold(), json.loads(row[2])
+        return sha(encoded([fingerprint, canonical, owner]).encode())
+
+    def local_root_conflict(self, root, project):
+        """A revoked grant still identifies the local folder used by an older task."""
+        from runtime.knowledge_delivery import identity
+        with closing(sqlite3.connect(self.store.db.resolve().as_uri()+'?mode=ro', uri=True)) as conn:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='research_context'").fetchone():
+                return False
+            rows = conn.execute("""SELECT DISTINCT g.root, g.identity, g.project, json_extract(c.payload,'$.project_id')
+                FROM research_context c JOIN grants g ON g.id=json_extract(c.payload,'$.local_grant_id')""")
+            for prior, pinned, owner, recorded in rows:
+                other = canonical_project_id(recorded or '')
+                if other and other != project and other == canonical_project_id(owner) and Path(prior) == root:
+                    if encoded(identity(root)) == pinned:
+                        return True
+        return False
+
+    def check_project_folder(self, root, leaf, project):
+        """Check an explicit target without creating directories, scanning the vault or claiming a name."""
+        from runtime.knowledge_delivery import identity
+        if _safe_name(leaf) != leaf:
+            raise ValueError('vault_project_dir_requires_human_readable_names')
+        target = guarded_path(root, root / leaf)
+        if target.exists() and not target.is_dir():
+            raise ValueError('vault_project_directory_occupied')
+        with closing(sqlite3.connect(self.store.db.resolve().as_uri()+'?mode=ro', uri=True)) as conn:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='archive_display_names'").fetchone():
+                return
+            keys = self._scope_owner_keys(conn, root, ['project', project])
+            claimed = conn.execute('SELECT owner FROM archive_display_names WHERE parent=? AND name_key=?',
+                                   (str(root).casefold(), leaf.casefold())).fetchone()
+            if claimed and claimed[0] not in keys:
+                raise ValueError('archive_project_directory_already_bound')
+            record = self._scope_record(conn, keys)[1]
+            if record:
+                bound = json.loads(record[0])
+                path = guarded_path(root, Path(bound['path']))
+                if target not in (path, Path(bound.get('binding_path') or path)):
+                    raise ValueError('archive_project_target_changed')
+                if not path.is_dir() or (bound.get('identity') and identity(path) != bound['identity']):
+                    raise ValueError('destination_identity_changed')
+
+    def _scope_owner_keys(self, conn, root, logical_owner):
+        keys = [self._owner_key_in(conn, root, logical_owner)]
+        if logical_owner[0] in {'project', 'year', 'month', 'day'}:
+            aliases = conn.execute("SELECT DISTINCT coalesce(json_extract(payload,'$.project_id'),'') FROM research_context")
+            keys.extend(self._owner_key_in(conn, root, [logical_owner[0], alias, *logical_owner[2:]])
+                        for (alias,) in aliases if alias != logical_owner[1]
+                        and canonical_project_id(alias) == canonical_project_id(logical_owner[1]))
+        return keys
+
+    @staticmethod
+    def _scope_record(conn, keys):
+        matches = [(key, found) for key in keys
+                   for found in conn.execute('SELECT payload FROM archive_display_names WHERE owner=?', (key,))]
+        if len(matches) > 1 and len({str(Path(json.loads(row[0])['path'])).casefold() for _, row in matches}) > 1:
+            raise ValueError('archive_project_alias_conflict_requires_explicit_resolution')
+        return matches[0] if matches else (keys[0], None)
 
     def _display_path(self, root, parent, owner, title, *, directory=False, suffix='', explicit_directory=None):
         """自然名称只负责展示；持久占位和文件身份在KR内，重试不重新起名。"""
@@ -567,22 +630,8 @@ class ResearchArchive:
         logical_owner=owner
         explicit=guarded_path(root,explicit_directory) if explicit_directory is not None else None
         with file_write_lock(self.root/'archive-display-names'):
-            owner=self._owner_key(root,logical_owner)
             with self._connection() as c:
-                if logical_owner[0] in {'project','year','month','day'}:
-                    # Resolve historical casing under the same directory lock. Reuse
-                    # the selected row without a second lookup.
-                    aliases={pid for (pid,) in c.execute("SELECT DISTINCT coalesce(json_extract(payload,'$.project_id'),'') FROM research_context")}
-                    keys=[owner]+[self._owner_key(root,[logical_owner[0],alias,*logical_owner[2:]])
-                                  for alias in sorted(aliases) if alias!=logical_owner[1]
-                                  and canonical_project_id(alias)==canonical_project_id(logical_owner[1])]
-                    matches=[(key,found) for key in keys
-                             for found in c.execute('SELECT payload FROM archive_display_names WHERE owner=?',(key,))]
-                    if len({str(Path(json.loads(found[0])['path'])).casefold() for _,found in matches})>1:
-                        raise ValueError('archive_project_alias_conflict_requires_explicit_resolution')
-                    owner,row=matches[0] if matches else (owner,None)
-                else:
-                    row=c.execute('SELECT payload FROM archive_display_names WHERE owner=?',(owner,)).fetchone()
+                owner, row = self._scope_record(c, self._scope_owner_keys(c, root, logical_owner))
             if row:
                 record=json.loads(row[0]);path=Path(record['path'])
                 if directory:
@@ -688,16 +737,7 @@ class ResearchArchive:
             target = guarded_path(local, request.local_report_path)
             # Compare existing explicit bindings, never infer project identity
             # from KR's process cwd, installation path, or a research title.
-            with self._connection() as c:
-                known=c.execute('SELECT payload FROM research_context').fetchall()
-            conflicts=set()
-            for (raw_context,) in known:
-                prior=json.loads(raw_context)
-                pid=canonical_project_id(prior.get('project_id',''))
-                if not pid or pid==request.project_id:continue
-                try:prior_root=self._grant_root_even_revoked(prior['local_grant_id'],pid)
-                except ValueError:continue
-                if prior_root.resolve()==local.resolve():conflicts.add(pid)
+            conflicts = self.local_root_conflict(local, request.project_id)
             if conflicts and not request.allow_shared_local_root:
                 raise ValueError('local_root_project_identity_conflict')
             if target.suffix.lower() != '.md':

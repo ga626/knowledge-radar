@@ -1529,6 +1529,23 @@ def finalize_research_task(
         intake = ResearchIntake(DeliveryStore())
         intake.advance(intent['receipt_id'])
         archive_receipt = intake.status(intent['receipt_id'])
+        # The durable ledger snapshot predates the write. Refresh only the response,
+        # using the exact receipt we advanced, never the latest unrelated revision.
+        from runtime.research_ledger import delivery_facts
+        archive = archive_receipt.get('archive') or {}
+        report = archive.get('report') or {}
+        facts = result['closeout']['completion_facts']
+        matches = (archive.get('task_id') == research_task_id
+                   and archive_receipt.get('receipt_id') == intent['receipt_id']
+                   and report.get('report_id') == intent['version']
+                   and report.get('body_sha256') == intent['author_sha256'])
+        if matches:
+            facts.update(delivery_facts(archive))
+        else:
+            facts.update(delivery_facts({'status': 'context_pending'}))
+            state = archive_receipt.get('status', 'unknown')
+            facts['delivery'] = 'waiting_project' if state == 'waiting_project' else 'pending'
+            facts['delivery_gap'] = archive_receipt.get('reason') or 'await_matching_report_receipt'
     return {
         **({"archive_intake": archive_receipt} if archive_receipt else {}),
         "schema": "knowledgeradar-research-delivery-closeout/v1",
