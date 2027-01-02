@@ -435,7 +435,9 @@ def test_search_cache_bounds_copy_and_one_execution_coalescing():
 def test_host_handoff_is_fixed_idempotent_and_declared(monkeypatch,tmp_path):
     from runtime.host_search_handoff import register, submit
     from runtime.research_index import ResearchIndex
-    monkeypatch.setattr('runtime.research_ledger.read_task',lambda **kw:{'status':'open'})
+    from runtime.research_ledger import open_task
+    monkeypatch.setenv('KR_STATE_DIR',str(tmp_path/'state'))
+    open_task(objective='handoff',task_id='task-a',budget='balanced',considered=[])
     index=ResearchIndex(tmp_path/'index')
     batch=register('task-a','official docs',index=index)
     rows=[{'title':'Official','url':'https://example.com/docs','host_reference':'actual-host-reference'}]

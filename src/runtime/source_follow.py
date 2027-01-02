@@ -149,8 +149,9 @@ def _available(result):
         if refs and refs[0]['kind']=='content':
             value['url']=row['url']
             value['content_coverage']={'mode':'catalog_detail_text','coverage':refs[0]['coverage']}
-        elif refs and refs[0]['kind']=='description' and value['platform'] in ('douyin','douyin_note'):
+        elif refs and refs[0]['kind']=='description' and value['platform'] in ('douyin','douyin_note','xiaoyuzhou'):
             missing = ['images'] if value['platform']=='douyin_note' else ['speech','subtitles','frames']
+            if value['platform']=='xiaoyuzhou':missing=['audio','transcript']
             value.update(status='partial',url=row['url'],stop_reason='description_not_media',end_proven=False,
                          content_coverage={'mode':'description_only','request_satisfied':False,
                                            'unobserved':missing+['comments','replies']})
@@ -161,6 +162,9 @@ def _available(result):
     if value.get('platform')=='nowcoder_jobs' and value.get('action')=='search':
         value['site_search'] = dict(visible_matches=value.get('scope')=='school_search_visible_matches',
             complete=False, gap=next((x['site_search_gap'] for x in rows if x.get('site_search_gap')),None))
+        if not value['site_search']['visible_matches']:
+            value.update(status='partial',end_proven=False,next_action='verify_site_search_or_open_known_job',
+                         stop_reason='recommendations_not_search_results')
     if 'scope' in value:
         if not rows and value.get('status')=='ok' and not value.get('end_proven'):
             value.update(status='partial',stop_reason='empty_window_not_confirmed_zero')
@@ -227,13 +231,19 @@ def follow(req, research_task_id='', *, get=None):
                 pending=public_evidence_payload(unique)
             except (httpx.HTTPError,ValueError,KeyError,TypeError,IndexError,AttributeError,OverflowError,LookupError) as exc:
                 code=str(exc) if type(exc) is ValueError and str(exc).isascii() and str(exc).replace('_','').isalnum() else type(exc).__name__
-                result=dict(platform=req.platform,status='failed',failure_type=code,items=[],observed_at=at,retryable=False,
+                next_step = {'http_429':'wait_for_platform_cooldown', 'http_403':'check_access_or_alternate_source',
+                             'school_search_service_unavailable':'verify_site_search_or_open_known_job',
+                             'http_404':'check_public_entry_or_known_object', 'manual_action_required':'manual_action_required',
+                             'render_navigation_blocked':'review_original_page_no_auto_retry'}.get(code,
+                             'check_canonical_public_entry' if code.startswith('http_3') else 'review_failure_no_auto_retry')
+                if isinstance(exc,httpx.TransportError):next_step='check_transport_before_new_request'
+                result=dict(platform=req.platform,action=req.action,status='failed',failure_type=code,items=[],observed_at=at,retryable=False,
+                            manual_action_required=code=='manual_action_required',next_action=next_step,returned_count=0,
                             last_confirmed_count=len(seen),end_proven=False)
                 if req.platform in ('douyin','douyin_note') and getattr(getter,'page_url',''):
                     result.update(action=req.action,page_url=getter.page_url,
                                   render_attempted=bool(getattr(getter,'render_attempted',False)),
-                                  manual_action_required=code=='manual_action_required',
-                                  next_action='review_original_page_no_auto_retry')
+                                  navigation_blocked=code=='render_navigation_blocked')
                 state.write(dict(receipt=result,expires=time.time()+1800));return result
         batch,pending=public_evidence_payload(pending[:req.limit]),pending[req.limit:]
         for row in batch:

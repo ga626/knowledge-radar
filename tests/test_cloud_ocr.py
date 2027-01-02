@@ -9,6 +9,12 @@ pytestmark = pytest.mark.usefixtures("paid_test_policy")
 
 @pytest.fixture(autouse=True)
 def isolated_pdf_snapshots(monkeypatch, tmp_path):
+    from runtime import proxy_config
+    # An explicit HTTPX proxy installs a mount ahead of MockTransport on Windows.
+    monkeypatch.setattr(proxy_config, 'httpx_options', lambda *a, **kw: {'trust_env': False})
+    def forbid_network(*args, **kwargs):
+        pytest.fail('OCR fixture attempted real HTTP')
+    monkeypatch.setattr(httpx.HTTPTransport, 'handle_request', forbid_network)
     monkeypatch.setenv('KR_EVIDENCE_ROOT', str(tmp_path / 'assets'))
     monkeypatch.setenv('KR_STATE_DIR', str(tmp_path / 'state'))
 
@@ -62,11 +68,16 @@ def test_auto_ocr_uses_cloud_without_local_models_and_keeps_evidence(tmp_path, m
 def test_cloud_failure_never_falls_back_to_cpu(tmp_path, monkeypatch, status):
     from runtime import cloud_ocr
     monkeypatch.setenv('SILICONFLOW_API_KEY', 'private-key')
+    calls = []
+    def handler(request):
+        calls.append(request.url.host)
+        return httpx.Response(status)
     original = httpx.Client
-    monkeypatch.setattr(cloud_ocr.httpx, 'Client', lambda **kwargs: original(transport=httpx.MockTransport(lambda request: httpx.Response(status)), **kwargs))
+    monkeypatch.setattr(cloud_ocr.httpx, 'Client', lambda **kwargs: original(transport=httpx.MockTransport(handler), **kwargs))
     monkeypatch.setattr(optional_media, 'validate_receipt', lambda component: pytest.fail('no automatic CPU fallback'))
     with pytest.raises(cloud_ocr.CloudOcrError, match='cloud_ocr_http_' + str(status)):
         optional_media.run_optional(source_request(tmp_path))
+    assert calls == ['api.siliconflow.cn']
 
 
 def test_missing_cloud_key_fails_before_any_upload(tmp_path, monkeypatch):

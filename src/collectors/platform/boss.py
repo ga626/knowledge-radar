@@ -199,10 +199,19 @@ def _map_response(response: dict, *, operation: str):
     if any('\ue000' <= c <= '\uf8ff' for c in str(data.get('salary') or '')):
         data = {**data, 'salary_raw': data['salary'], 'salary': '', 'salary_status': 'obfuscated_dom'}
     data = _salary_ocr(data)
+    import re
+    extent = data.get('intro_extent') or 'unknown'
+    section = re.search(r'(?:任职资格|任职要求|岗位要求|职位要求|招聘要求|应聘要求)[：:\s]+([^\n]+)', str(data.get('content') or ''))
+    observed = bool(section and len(section[1].strip()) >= 4)
+    complete = (observed and quality['coverage'] == 'body_observed' and extent == 'visible_section' and data.get('content_source') == 'job_intro_primary'
+                and not data.get('detail_login_required'))
     return {
         **data,
         "status": "ok", "platform": "BOSS直聘", "content_type": "recruitment_job_detail",
-        "detail_quality": quality, "body_verified": True, "requirements_complete": False,
+        "detail_quality": quality, "body_verified": True, "requirements_complete": complete,
+        'requirements_scope': 'published_visible_section_only',
+        'requirements_status': ('visible_section' if complete else 'collapsed' if extent == 'collapsed' else
+                                'extent_unverified' if observed else 'section_not_identified'),
         'salary_claim_allowed': bool(data.get('salary')) and data.get('salary_status') != 'obfuscated_dom',
         'missing_fields': [key for key in ('title', 'company', 'salary') if not data.get(key)],
         "metadata": {"transport": "opencli", "source": "dom", "observed_url": data.get("url", "")},

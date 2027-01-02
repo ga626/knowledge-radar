@@ -755,6 +755,16 @@ def test_matching_image_cards_do_not_prove_native_panel_selection(monkeypatch):
     assert confirmed['filter_verification']=='verified'
 
 
+def test_card_count_does_not_establish_latest_order(monkeypatch):
+    payload = dict(ok=True, data=[dict(title='card',url=URL,type='image')],
+                   metadata={'search_navigation':{'filter':dict(reason='unstable_baseline')}})
+    monkeypatch.setattr(oc,'invoke',lambda *a,**kw:payload)
+    assert oc.search('杭州',1,'all')['metadata']['observed_matching_count']==1
+    result=oc.search('杭州',1,'all',options={'listing':'latest'})['metadata']
+    assert result['returned_card_count']==1 and result['observed_matching_count']==0
+    assert not result['requested_scope_complete'] and result['sort_gap']=='unstable_baseline'
+
+
 def test_badge_scope_and_missing_identity_do_not_imply_complete_source():
     from runtime import xhs_opencli as oc
     data=dict(comment_count=2,comments_observation=dict(skipped_empty=0,expanders_remaining=0),

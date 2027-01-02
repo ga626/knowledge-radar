@@ -59,6 +59,17 @@ const inactive=await act();assert.equal(inactive.panel_verified,false);assert.eq
 chip.click=()=>{shown=false;selected=true;clicks++;};now=0;
 assert.equal((await act()).refresh,'ids_changed');assert.equal(clicks,2);assert.equal(opens,3);
 selected=false;change=false;now=0;assert.equal((await act()).refresh,'not_confirmed');assert.equal(clicks,3);
+// Hidden cards belong to the current DOM. Cached initial payloads must never confirm refresh.
+globalThis.setTimeout=(fn,ms)=>{now+=Math.max(ms,1000);fn();};
+document.hidden=true; row.getBoundingClientRect=()=>({width:0,height:0});
+selected=false;now=0;
+const live=(doc,loc,q,kind,n,loaded,hidden)=>{
+  assert.equal(hidden,true); assert.deepEqual(loaded,[]);
+  return [{url:'https://www.xiaohongshu.com/explore/'+(clicks===4?'after':'before')}];
+};
+const hidden=await searchAction('filter','A','image',null,matchesQuery,live,[{noteId:'stale'}]);
+assert.equal(hidden.refresh,'ids_changed');assert.equal(clicks,4);
+
 '''.replace('MODULE', json.dumps(module))
     result = silent_subprocess_run([node, '--input-type=module'], input=script,
         capture_output=True, encoding='utf-8', timeout=10)

@@ -7,10 +7,25 @@ from pathlib import Path
 import pytest
 
 
+def test_polling_and_reading_are_independent():
+    from runtime.composition import _task_reading
+    assert _task_reading(dict(status='failed'))['reading_status']=='unavailable'
+    task=dict(status='completed',result=dict(content_coverage=dict(request_satisfied=True)),
+              collection_progress=dict(window_complete=False,source_exhausted=False))
+    assert _task_reading(task)['required_gaps']==['comments']
+    task['result']['comments_metadata']={'request_window_complete':True}
+    value=_task_reading(task)
+    assert value['reading_status']=='requested_scope_only' and value['comments_source_exhausted'] is False
+    task['partial_result']=True
+    assert _task_reading(task)['reading_status']=='partial'
+
+
 def test_host_results_can_be_returned_after_search_without_prior_route(tmp_path, monkeypatch):
     from runtime import host_search_handoff, research_ledger
     from runtime.research_index import ResearchIndex
-    monkeypatch.setattr(research_ledger, 'read_task', lambda **kw: {'project_id': 'demo'})
+    monkeypatch.setenv('KR_STATE_DIR', str(tmp_path/'state'))
+    research_ledger.open_task(objective='host registration', task_id='research-demo', project_id='demo',
+                              budget='balanced', considered=[])
     index = ResearchIndex(tmp_path / 'index.sqlite3')
     items = [{'url': 'https://example.org/source', 'title': 'Source', 'host_reference': 'turn1search0'}]
     result = host_search_handoff.submit('research-demo', '', items, host_tool='web.run', query='real query', index=index)

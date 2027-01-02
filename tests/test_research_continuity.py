@@ -142,3 +142,29 @@ def test_question_subject_is_a_scoped_hint_not_a_resolved_identity(tmp_path):
         assert ask(q)['searched_count']==1
     assert ask('它现在还能用吗')['next_action']=='supply_subject_or_clarify_scope'
     assert ask('天穹旧记录')['versions'][0]['version_id']==versions[1]
+
+
+def test_subject_recall_keeps_conflicting_candidates_and_limits_scope(tmp_path):
+    from runtime.knowledge import prior_candidates
+    assets = EvidenceAssets(tmp_path/'evidence')
+    for i, (title, project) in enumerate([('北斗航海服务', 'a'), ('北斗同名游戏', 'a'), ('北斗航海服务公告', 'b')]):
+        ref = assets.put('https://example.org/'+str(i),title+'，仅限首月。',title=title)
+        assets.reference_many([ref['version_id']],project,project_id=project,task_id='t')
+    page = prior_candidates('a',[dict(query='上回北斗那个航海服务从哪天起扣钱？')],assets=assets)
+    assert [x['title'] for x in page['versions']] == ['北斗航海服务', '北斗同名游戏']
+    assert all(x['requires_identity_check'] and x['inspect']['project_id']=='a' for x in page['versions'])
+    assert not prior_candidates('c',[dict(query='北斗航海服务')],assets=assets)['versions']
+
+
+def test_weak_recall_paginates_without_broadening_exact_terms_or_project(tmp_path):
+    assets = EvidenceAssets(tmp_path/'evidence')
+    for i, project in enumerate(['a','b','a']):
+        ref = assets.put('https://example.org/'+str(i),'保留域名专供文档示例',title='保留域名'+str(i))
+        assets.reference_many([ref['version_id']],project,project_id=project,task_id='t')
+    def query(**kw):
+        return read(Search(action='search',query='示例域名',project_id='a',limit=1,**kw), assets)
+    assert not query(match='phrase')['items'] and not query(task_id='other')['items']
+    first = query()
+    assert first['truncated'] and 'verify_identity' in first['items'][0]['match_reason']
+    last = query(cursor=first['next_cursor'])
+    assert not last['truncated'] and {p['items'][0]['asset']['title'] for p in [first,last]} == {'保留域名0','保留域名2'}

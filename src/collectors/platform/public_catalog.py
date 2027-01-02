@@ -158,7 +158,7 @@ def more_catalog(req,position,get):
             return rows,None,'directory_first_200_not_transcript'
         if action=='popular':
             country=require(key or 'us',r'[a-z]{2}')
-            data=get(f'https://rss.applemarketingtools.com/api/v2/{country}/podcasts/top/100/podcasts.json')
+            data=get(f'https://rss.marketingtools.apple.com/api/v2/{country}/podcasts/top/100/podcasts.json')
             return [item(x['id'],x['name'],x['url']) for x in data['feed']['results']],None,'chart_top_100'
     if site=='wayback' and action=='history':
         url=urlsplit(key)
