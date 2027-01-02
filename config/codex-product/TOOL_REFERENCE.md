@@ -3,7 +3,7 @@
 来源：入口中立的类型化应用合同。禁止手改；MCP可能包result，表中是解包后的业务合同。
 错误信封独立列出；CLI按需暴露同源能力。
 
-合同指纹：`acd9f10770694eba070d03657874269ded0a0551fc6740a1d981a4eacf67099e`
+合同指纹：`a121657ef866ff3e58ab24e54afcfe794b7800d48ff4a0a93807ed3176faaaec`
 
 ## advance_research_candidate
 
@@ -7809,7 +7809,7 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
 
 ## read_knowledge
 
-检索本机固定证据和报告；search返回候选与省略次数；inspect按版本分页列出标题、例外或字面命中，compare_to对照同源修订；fetch按字符连续读；cohort 核对明确给出的冻结 ID、去重、分类和未知项上下界，不推断总体。指定项目或任务可校验范围，不扫描私人目录。action=evaluation读取评测观察、候选、维护谱系、等待Agent队列和题卡样本片段；只读，不启动评测。
+检索本机固定证据和报告。search 返回候选与省略次数。kr: 仅是引用，不是资源地址；用本工具的 request 回读，沿用项目、任务与 asset.version_id，优先照用 reading.readback.request。search/fetch 的 max_chars 可省略（默认8000，范围2000–24000）。inspect按版本分页列出标题、例外或字面命中，compare_to对照同源修订；fetch按字符连续读；cohort 核对明确给出的冻结 ID、去重、分类和未知项上下界，不推断总体。指定项目或任务可校验范围，不扫描私人目录。action=evaluation读取评测观察、候选、维护谱系、等待Agent队列和题卡样本片段；只读，不启动评测。
 
 ```json
 {
@@ -8143,7 +8143,7 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
           },
           "max_chars": {
             "default": 8000,
-            "description": "正文 Unicode 字符预算；不含信封和定位信息。locators最多100项，截断明确标记；next_start连续续读正文。",
+            "description": "max_chars 可省略，默认 8000，范围 2000–24000。正文 Unicode 字符预算；不含信封和定位信息。locators最多100项，截断明确标记；next_start连续续读正文。",
             "maximum": 24000,
             "minimum": 2000,
             "title": "Max Chars",
@@ -8166,6 +8166,7 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
             "type": "string"
           },
           "version_id": {
+            "description": "使用 asset.version_id；kr: 引用仅作定位，不是资源地址。",
             "pattern": "^[a-f0-9]{64}$",
             "title": "Version Id",
             "type": "string"
@@ -8230,6 +8231,7 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
             "type": "string"
           },
           "version_id": {
+            "description": "使用 asset.version_id；kr: 引用仅作定位，不是资源地址。",
             "pattern": "^[a-f0-9]{64}$",
             "title": "Version Id",
             "type": "string"
@@ -8276,6 +8278,7 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
           },
           "max_chars": {
             "default": 8000,
+            "description": "max_chars 可省略，默认 8000，范围 2000–24000。",
             "maximum": 24000,
             "minimum": 2000,
             "title": "Max Chars",
@@ -8404,6 +8407,7 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
           },
           "max_chars": {
             "default": 8000,
+            "description": "max_chars 可省略，默认 8000，范围 2000–24000。搜索按整页计；只要少量候选请减小 limit。",
             "maximum": 24000,
             "minimum": 2000,
             "title": "Max Chars",
@@ -8673,6 +8677,11 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
             ],
             "title": "Next Offset"
           },
+          "readback": {
+            "additionalProperties": true,
+            "title": "Readback",
+            "type": "object"
+          },
           "scope": {
             "default": "literal_or_structural_hints_not_complete_reading",
             "title": "Scope",
@@ -8703,7 +8712,8 @@ begin_claim 打开登录页；用户完成扫码后调用 confirm_claim 或 reco
           "total_chars",
           "count",
           "items",
-          "next_offset"
+          "next_offset",
+          "readback"
         ],
         "title": "InspectResult",
         "type": "object"
