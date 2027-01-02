@@ -35,6 +35,49 @@ def test_terms_case_scope_versions_and_exact_locators(corpus):
     assert assets.fetch(old['version_id'])['text'].find('20K')>=0
 
 
+def test_readback_keeps_scope_version_and_character_position(corpus):
+    from runtime.knowledge import Inspect, encoded
+    assets, _, _, _ = corpus
+    body = '获准入场。' + '说明😀' * 3000 + '更正：周末除外。'
+    ref = assets.put('https://example.org/notice', body)
+    version = ref['version_id']
+    scope = dict(task_id='任务甲', project_id='项目甲')
+    assets.reference_many([version], 'notice', **scope)
+    search = Search(action='search', query='获准入场', **scope)
+    page = read(search, assets)
+    follow = page['items'][0]['reading']['readback']
+    assert follow == {'tool':'read_knowledge', 'request':dict(action='fetch', version_id=version, **scope)}
+    assert len(encoded(page)) <= search.max_chars
+    assets.put('https://example.org/notice', '同网址的新版本')
+    first = read(Fetch(**follow['request']), assets)
+    assert first['truncated'] and first['text'] == body[:8000]
+    resume = first['reading']['readback']['request']
+    assert resume == dict(follow['request'], start=8000)
+    assert first['text'] + read(Fetch(**resume), assets)['text'] == body
+    check = read(Inspect(action='inspect', version_id=version, query='除外', **scope), assets)
+    assert check['readback'] == follow
+    with pytest.raises(ValueError, match='version_not_in_scope'):
+        read(Fetch(**dict(resume, project_id='项目乙')), assets)
+    assets.withdraw(ref['source_id'])
+    with pytest.raises(ValueError, match='withdrawn'):
+        read(Fetch(**resume), assets)
+
+
+@pytest.mark.parametrize('action,budget', [('search',300), ('search',1500), ('fetch',1250), ('fetch',24001)])
+def test_read_budget_error_offers_safe_default(action, budget):
+    from runtime.agent_contracts import error_result
+    from pydantic import ValidationError, TypeAdapter
+    from runtime.knowledge import ReadRequest
+    args = dict(action=action,max_chars=budget)
+    if action=='fetch':args['version_id']='a'*64
+    with pytest.raises(ValidationError) as error:
+        TypeAdapter(ReadRequest).validate_python(args)
+    result = error_result(error.value, 'read_knowledge', not_started=True)['error']
+    assert result['code']=='invalid_arguments' and result['execution_state']=='not_started'
+    assert all(v in result['next_action'] for v in ('max_chars','2000','24000','8000'))
+    assert 'a'*64 not in str(result)
+
+
 def test_pagination_budget_and_stable_watermark(corpus):
     assets,*_=corpus
     req=Search(action='search',query='招聘',history=True,limit=1,max_chars=2500)

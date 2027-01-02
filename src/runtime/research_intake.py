@@ -354,11 +354,14 @@ class ResearchIntake:
             ).fetchone()
         return ConfigureArchive.model_validate_json(row[0]) if row else None
 
-    @staticmethod
-    def _check_vault_folder(root, leaf):
-        target = guarded_path(root, root / leaf)
-        if target.exists() and not target.is_dir():
-            raise ValueError("vault_project_directory_occupied")
+    def _check_target(self, settings, side):
+        grant = getattr(settings, side + '_grant_id')
+        root = self.store._grant(SimpleNamespace(grant_id=grant, project_id=settings.project_id), read_only=True)
+        if side == 'vault':
+            self.archive.check_project_folder(root, settings.vault_project_dir, settings.project_id)
+        elif self.archive.local_root_conflict(root, settings.project_id):
+            raise ValueError('local_root_project_identity_conflict')
+        return root
 
     def list_targets(self, project):
         """Check only the selected project's defaults; never issue grants or drain the queue."""
@@ -373,12 +376,7 @@ class ResearchIntake:
         result['local_only'] = not settings.vault_grant_id
         for side in (("local", "vault") if settings.vault_grant_id else ("local",)):
             try:
-                grant = getattr(settings, side + "_grant_id")
-                root = self.store._grant(
-                    SimpleNamespace(grant_id=grant, project_id=project), read_only=True
-                )
-                if side == "vault":
-                    self._check_vault_folder(root, settings.vault_project_dir)
+                self._check_target(settings, side)
             except (ValueError, OSError):
                 unavailable.append(side)
         if unavailable:
@@ -387,14 +385,6 @@ class ResearchIntake:
         return {**result, "status": "configured", "next_action": "check_delivery_receipt_after_submission"}
 
     def configure(self, request):
-        roots = [
-            self.store._grant(
-                SimpleNamespace(grant_id=g, project_id=request.project_id)
-            )
-            for g in [request.local_grant_id, request.vault_grant_id] if g
-        ]
-        if len(roots)>1 and roots[0] == roots[1]:
-            raise ValueError("distinct_local_and_vault_roots_required")
         leaf = request.vault_project_dir
         if (
             Path(leaf).name != leaf
@@ -403,8 +393,9 @@ class ResearchIntake:
             or "\\" in leaf
         ):
             raise ValueError("vault_project_directory_must_be_a_single_name")
-        if request.vault_grant_id:
-            self._check_vault_folder(roots[1], leaf)
+        local = self._check_target(request, 'local')
+        if request.vault_grant_id and self._check_target(request, 'vault') == local:
+            raise ValueError('distinct_local_and_vault_roots_required')
         if request.preview:
             pending=[]
             if self.enabled():
@@ -523,6 +514,12 @@ class ResearchIntake:
                     except (OSError,ValueError):action['local_index']=dict(status='unavailable')
                 else:
                     action['local_index']=dict(status='unavailable')
+        if state == 'awaiting_summary' and target_pinned and details.get('status') == 'context_pending':
+            # The exact destinations were already pinned at registration. Waiting
+            # for the author is not a missing configuration or a reason to rebind.
+            action['next_action'] = 'finalize_research_task' if envelope.get('source_class') == 'kr_native' else 'complete_original_submission'
+            details = {**details, **action, 'project_id': project, 'missing_fields': [],
+                       'delivery_gap': 'author_summary_pending', 'target_pinned': True}
         if state == "pending_ledger":
             action["next_action"] = "reconcile_original_submission_with_ledger_do_not_replay_sources"
         if state == "waiting_project" and not bound:

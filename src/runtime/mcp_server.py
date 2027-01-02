@@ -31,7 +31,16 @@ def mount(app):
                     app.record_server_stopped(transport=app.MCP_TRANSPORT)
 
     app._mcp_lifespan = lifespan
-    app.mcp = FastMCP('全网知识搜索', log_level='INFO', lifespan=lifespan,
+    class KnowledgeMCP(FastMCP):
+        async def read_resource(self, uri):
+            if str(uri).lower().startswith('kr:'):
+                # A citation carries no project/task context. Never fetch by URI.
+                from mcp.server.fastmcp.exceptions import ResourceError
+                raise ResourceError('kr: 是定位标识，请停止 resources/read。改用 read_knowledge，'
+                                    '沿用原项目和任务，使用 reading.readback.request 或 action=fetch、asset.version_id。')
+            return await super().read_resource(uri)
+
+    app.mcp = KnowledgeMCP('全网知识搜索', log_level='INFO', lifespan=lifespan,
         host=app.MCP_HOST, port=app.MCP_PORT, streamable_http_path=app.MCP_STREAMABLE_HTTP_PATH,
         sse_path=app.MCP_SSE_PATH, message_path=app.MCP_MESSAGE_PATH)
     for operation in list(OPERATIONS.values()):

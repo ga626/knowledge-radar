@@ -32,6 +32,7 @@ class ErrorResponse(BaseModel):
 
 # Only known local refusal messages are safe to expose as machine codes.
 REFUSAL_ACTIONS = {
+    'local_root_project_identity_conflict': 'verify_project_or_choose_dedicated_local_root',
     'academic_fulltext_permission_denied': 'read_metadata_only',
     'academic_persistent_fulltext_not_authorized': 'read_metadata_only',
     'budget_too_small_increase_max_chars': 'increase_max_chars',
@@ -54,7 +55,13 @@ def error_result(exc, name, *, not_started=False, layer="application"):
                 next_action=REFUSAL_ACTIONS[text])).model_dump(exclude_none=True)
         code=text if re.fullmatch(r'[a-z][a-z0-9_]{1,100}',text) else type(current).__name__
     if code=='runtime_busy':not_started=True
-    return ErrorResponse(error=AgentError(code=code,fields=fields,retryable=code=='runtime_busy',execution_state='not_started' if not_started else 'unknown',layer=layer,next_action=f"Read get_capabilities(tool_name='{name}') for legal fields; correct invalid inputs. For an uncertain execution, inspect its task/receipt before retry.")).model_dump(exclude_none=True)
+    next_action = f"Read get_capabilities(tool_name='{name}') for legal fields; correct invalid inputs. For an uncertain execution, inspect its task/receipt before retry."
+    if name == 'read_knowledge' and code == 'invalid_arguments' and any(
+            issue['field'].split('.')[-2:] in (['search','max_chars'], ['fetch','max_chars'], ['research','max_chars'])
+            for issue in fields):
+        from runtime.knowledge import READ_BUDGET
+        next_action = READ_BUDGET + '保留当前范围和版本，修正列出的参数后再调用 read_knowledge。'
+    return ErrorResponse(error=AgentError(code=code,fields=fields,retryable=code=='runtime_busy',execution_state='not_started' if not_started else 'unknown',layer=layer,next_action=next_action)).model_dump(exclude_none=True)
 
 
 def compact_evidence(value):

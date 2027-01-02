@@ -173,6 +173,9 @@ def test_native_task_uses_configured_default_through_finalization(workspace):
         task="研究离线交付", project_id="P", project_name="P", display_title="测试调研"
     )["research_task"]
     assert task["archive"]["status"] == "awaiting_summary"
+    pending = task['archive']['archive']
+    assert pending['target_pinned'] and pending['missing_fields'] == []
+    assert pending['next_action'] == 'finalize_research_task'
     result = finalize_research_task(
         research_task_id=task["research_task_id"],
         ecology_outcomes=[],
@@ -181,6 +184,12 @@ def test_native_task_uses_configured_default_through_finalization(workspace):
         summary_text="本次未获可读材料。",
     )
     assert result["archive_intake"]["status"] == "delivered"
+    facts = result['closeout']['completion_facts']
+    assert facts['delivery'] == facts['summary'] == 'delivered'
+    assert not facts['delivery_gap']
+    assert facts['summary_version_id'] == result['archive_intake']['archive']['report']['version_id']
+    assert facts['source_delivery']['status'] == 'vault_committed'
+    assert facts['delivery_receipt']['local']['sha256'] == result['archive_intake']['author_sha256']
     assert next(vault.rglob("总报告.md")).read_text("utf-8") == "本次未获可读材料。"
 
 
@@ -346,7 +355,9 @@ def test_revision_only_with_fresh_target_and_previous_version(workspace):
     options=dict(version='v2',result_state='partial')
     assert not finalize_research_task(**kwargs,report_path=str(path),delivery=options)['archive_intake']['durably_received']
     options['previous_version']='final'
-    assert finalize_research_task(**kwargs,report_path=str(path),delivery=options)['archive_intake']['status']=='delivered'
+    revision = finalize_research_task(**kwargs,report_path=str(path),delivery=options)
+    assert revision['archive_intake']['status'] == 'delivered'
+    assert revision['closeout']['completion_facts']['summary_version_id'] == revision['archive_intake']['archive']['report']['version_id']
     assert {'old','new'} <= {x.read_text('utf8') for x in local.rglob('*.md')}
 
 
@@ -532,3 +543,41 @@ def test_invalid_media_position_cannot_be_downgraded_to_plain_text(media):
     assert validate(src).model_dump() == IntakeSource(**src).model_dump()
     with pytest.raises(ValueError):
         validate(dict(src, media=media))
+
+
+@pytest.mark.parametrize('side', ['local', 'vault'])
+def test_defaults_reject_another_projects_bound_destination(workspace, side):
+    store, local, vault, settings = workspace
+    dispatch(store, 'configure_research_archive', **settings)
+    assert dispatch(store, 'receive_research', **fields())['status'] == 'delivered'
+    other = local.parent / 'independent'
+    other.mkdir()
+    def grant(path):
+        return dispatch(store, 'authorize_destination', project_id='q', approved_root=str(path))['grant_id']
+    replacement = dict(project_id='q', project_name='Q', local_grant_id=grant(other))
+    dispatch(store, 'configure_research_archive', **replacement)
+    if side == 'local':
+        replacement.update(local_grant_id=grant(local))
+        error = 'local_root_project_identity_conflict'
+    else:
+        replacement.update(vault_grant_id=grant(vault), vault_project_dir='P')
+        error = 'archive_project_directory_already_bound'
+    for preview in (True, False):
+        with pytest.raises(ValueError, match=error):
+            dispatch(store, 'configure_research_archive', preview=preview, **replacement)
+    assert dispatch(store, 'list_targets', project_id='q')['local_only']
+    assert dispatch(store, 'list_targets', project_id='p')['status'] == 'configured'
+    assert not list(other.iterdir())
+
+
+def test_default_status_preserves_replaced_vault_directory(workspace, monkeypatch):
+    store, local, vault, settings = workspace
+    dispatch(store, 'configure_research_archive', **settings)
+    assert dispatch(store, 'receive_research', **fields())['status'] == 'delivered'
+    folder = vault / 'P'
+    folder.rename(vault / 'moved')
+    folder.mkdir()
+    monkeypatch.setattr(store, 'connection', lambda: pytest.fail('opened writable connection'))
+    status = dispatch(store, 'list_targets', project_id='p')
+    assert status['status'] == 'unavailable' and status['unavailable'] == ['vault']
+    assert not list(folder.iterdir()) and next((vault / 'moved').rglob('总报告.md')).exists()

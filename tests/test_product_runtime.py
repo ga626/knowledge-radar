@@ -595,6 +595,19 @@ def test_real_stdio_mcp_is_thin_and_owner_survives_session(isolated):
                 value = value.get('result', value)
                 assert value['text'] == '原生协议 中文 English'
                 assert good.meta['kr_execution_receipt']['request_id']
+                from mcp.shared.exceptions import McpError
+                from pydantic import AnyUrl
+                for locator in (value['citation'], 'kr:'+item['version_id']):
+                    with pytest.raises(McpError, match='read_knowledge') as refusal:
+                        await session.read_resource(AnyUrl(locator))
+                    assert '原生协议' not in str(refusal.value)
+                rejected = await session.call_tool('read_knowledge', {'request':{
+                    'action':'search','query':'原生协议','max_chars':300}})
+                assert rejected.isError and '8000' in rejected.structuredContent['error']['next_action']
+                page = await session.call_tool('read_knowledge', {'request':{'action':'search','query':'原生协议'}})
+                follow = page.structuredContent['result']['items'][0]['reading']['readback']
+                replay = await session.call_tool(follow['tool'], {'request':follow['request']})
+                assert replay.structuredContent['result']['text'] == value['text']
                 question = await session.call_tool('update_research', {'request':{'action':'question','task_id':research_id,'text':'证据缺什么？'}})
                 assert not question.isError
                 question_value = question.structuredContent.get('result',question.structuredContent)

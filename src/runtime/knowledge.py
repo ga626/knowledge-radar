@@ -23,6 +23,9 @@ class Contract(BaseModel):
         return canonical_project_id(value) if isinstance(value, str) else value
 
 
+READ_BUDGET = 'max_chars 可省略，默认 8000，范围 2000–24000。'
+
+
 class Search(Contract):
     action: Literal["search"]
     query: str = Field(default="", max_length=500)
@@ -34,14 +37,14 @@ class Search(Contract):
     captured_after: float | None = None
     captured_before: float | None = None
     limit: int = Field(default=8, ge=1, le=50)
-    max_chars: int = Field(default=8000, ge=2000, le=24000)
+    max_chars: int = Field(default=8000, ge=2000, le=24000, description=READ_BUDGET+'搜索按整页计；只要少量候选请减小 limit。')
     cursor: str = Field(default="", max_length=2000)
 
 
 class ScopedVersion(Contract):
     project_id: str = ''
     task_id: str = ''
-    version_id: str = Field(pattern=r'^[a-f0-9]{64}$')
+    version_id: str = Field(pattern=r'^[a-f0-9]{64}$', description='使用 asset.version_id；kr: 引用仅作定位，不是资源地址。')
 
 
 class Inspect(ScopedVersion):
@@ -56,7 +59,7 @@ class Inspect(ScopedVersion):
 class Fetch(ScopedVersion):
     action: Literal["fetch"]
     start: int = Field(default=0, ge=0)
-    max_chars: int = Field(default=8000, ge=2000, le=24000, description='正文 Unicode 字符预算；不含信封和定位信息。locators最多100项，截断明确标记；next_start连续续读正文。')
+    max_chars: int = Field(default=8000, ge=2000, le=24000, description=READ_BUDGET+'正文 Unicode 字符预算；不含信封和定位信息。locators最多100项，截断明确标记；next_start连续续读正文。')
     line_start: int | None = Field(default=None, ge=1, description='可选原文起始行；与非零start互斥。GitHub固定源码可直接按行读取。')
     line_end: int | None = Field(default=None, ge=1, description='可选原文结束行，包含该行；须同时提供line_start。')
 
@@ -104,7 +107,7 @@ class ResearchRead(Contract):
     after_seq: int = Field(default=0,ge=0)
     before_seq: int = Field(default=0,ge=0)
     limit: int = Field(default=20,ge=1,le=100)
-    max_chars: int = Field(default=8000,ge=2000,le=24000)
+    max_chars: int = Field(default=8000,ge=2000,le=24000,description=READ_BUDGET)
     include_folded: bool = True
     query: str = Field(default="",max_length=500)
 
@@ -174,6 +177,7 @@ class InspectResult(Contract):
     items: list[dict]
     next_offset: int | None
     comparison: dict | None = None
+    readback: dict
     unit: str = 'unicode_code_point_half_open'
     scope: str = 'literal_or_structural_hints_not_complete_reading'
 
@@ -200,6 +204,12 @@ def _scoped_row(conn, assets, request, version):
 
 _HEADING = re.compile(r'^(?:#{1,6}[ \t]+|第[一二三四五六七八九十百0-9]+[条章节]).{0,160}',re.M)
 _EXCEPTION = r'除外|例外|除非|但[是凡]?|不含|不适用|不包括|更正|撤销|勘误|修订|作废|失效|仅限|以[^。\n]{1,60}为准|脚注|附注|前提是|须在|不再|\b(?:except|unless|excluding|correction|however|erratum|retracted|superseded|amended|subject to)\b'
+
+
+def _readback(request, version_id, **options):
+    # Keep both constraints, including history hits; never resolve by latest URL.
+    scope = request.model_dump(include={'project_id', 'task_id'}, exclude_defaults=True)
+    return dict(tool='read_knowledge', request=dict(action='fetch', version_id=version_id, **scope, **options))
 
 
 def inspect_version(assets, request):
@@ -235,7 +245,8 @@ def inspect_version(assets, request):
             citation=f'kr:{request.version_id}#chars={start}-{end}'))
     resume = request.offset+len(items)
     return InspectResult(version_id=request.version_id,total_chars=len(text),items=items,count=count,
-                         next_offset=resume if resume<count else None,comparison=comparison).model_dump()
+                         next_offset=resume if resume<count else None,comparison=comparison,
+                         readback=_readback(request, request.version_id)).model_dump()
 
 
 def _preview_scope(text, terms, hit):
@@ -411,6 +422,15 @@ def _search(assets: EvidenceAssets, request: Search, *, weak=False):
             consumed+=1
         more = len(rows) > consumed
         result.update(truncated=more,next_cursor=cursor(consumed) if more else None)
+        # Spend only the space left over after evidence and pagination. A hint must
+        # never displace a passage or break an existing small-budget request.
+        remaining = request.max_chars - len(encoded(result))
+        for hit in result['items']:
+            hint = _readback(request, hit['asset']['version_id'])
+            cost = len(encoded({'readback': hint})) - 1  # nonempty reading: comma, no braces
+            if cost <= remaining:
+                hit['reading']['readback'] = hint
+                remaining -= cost
         if conn.execute("SELECT value FROM knowledge_meta WHERE key='generation'").fetchone()[0]!=generation:
             raise ValueError('index_changed_restart_search')
         return result
@@ -558,6 +578,11 @@ def read(request: ReadRequest, assets=None):
                             omitted_before=left, omitted_after=value['asset']['chars']-right,
                             entire_version_returned=left==0 and right==value['asset']['chars'],
                             basis='this_response_only_not_semantic_review')
+    # A line-bounded read may end before the version ends. Do not turn it into
+    # an unbounded character read when suggesting the next request.
+    if value['next_start'] is not None and request.line_start is None:
+        options = request.model_dump(include={'max_chars'}, exclude_defaults=True)
+        value['reading']['readback'] = _readback(request, request.version_id, start=value['next_start'], **options)
     value.update(kind='fetch',status='ok',body_budget_chars=request.max_chars,
         budget_unit='unicode_code_points_body',locators_total=len(locations),
         locators_truncated=len(locations)>100,locators=locations[:100],
