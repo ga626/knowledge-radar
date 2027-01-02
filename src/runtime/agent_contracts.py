@@ -32,6 +32,7 @@ class ErrorResponse(BaseModel):
 
 # Only known local refusal messages are safe to expose as machine codes.
 REFUSAL_ACTIONS = {
+    'local_root_project_identity_conflict': 'verify_project_or_choose_dedicated_local_root',
     'academic_fulltext_permission_denied': 'read_metadata_only',
     'academic_persistent_fulltext_not_authorized': 'read_metadata_only',
     'budget_too_small_increase_max_chars': 'increase_max_chars',

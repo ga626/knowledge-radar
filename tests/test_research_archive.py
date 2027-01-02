@@ -226,7 +226,8 @@ def reconstruct(folder):
         rows=[json.loads(line) for line in (folder/'sources.jsonl').read_text(encoding='utf-8').splitlines()]
     else:
         db=Path(os.environ['KR_STATE_DIR'])/'knowledge_delivery/delivery.sqlite3'
-        with sqlite3.connect(db) as c:
+        from contextlib import closing
+        with closing(sqlite3.connect(db)) as c:
             rows=[json.loads(row[0]) for row in c.execute("SELECT p.payload FROM archive_parts p JOIN archive_rounds r ON r.id=p.round_id WHERE json_extract(r.payload,'$.path')=? ORDER BY r.rowid,p.ordinal",(str(folder),))]
     for row in rows:
         key=(row['version_id'],row['raw_start'])
@@ -480,6 +481,22 @@ def test_more_than_64mib_fulltext_streams_into_volumes(archive):
     assert all(p.stat().st_size<=2*1024*1024 for p in folder.glob('网页 - 资料汇编*.md'))
 
 
+def test_fresh_archive_rechecks_withdrawal_before_publication(archive, monkeypatch):
+    engine, _, _, vault = archive
+    ref = evidence(engine)
+    build = engine._build_flat
+
+    def withdraw_after_staging(*args):
+        result = build(*args)
+        with engine.assets.connection() as conn:
+            conn.execute('UPDATE sources SET withdrawn=1 WHERE source_id=(SELECT source_id FROM assets WHERE version_id=?)', (ref['version_id'],))
+        return result
+
+    monkeypatch.setattr(engine, '_build_flat', withdraw_after_staging)
+    assert engine.run('task-a')['error_code'] == 'version_not_found_or_withdrawn'
+    assert not list(vault.rglob('*.md'))
+
+
 def test_ten_thousand_versions_frozen_membership(archive):
     engine,*_=archive
     seed=evidence(engine,'用于隔离规模验收的短资料。😀')
@@ -495,7 +512,12 @@ def test_ten_thousand_versions_frozen_membership(archive):
             c.execute('INSERT INTO assets VALUES(?,?,?,?,?,?,?,?,?,?,?)',tuple(values.values()))
             c.execute('INSERT INTO asset_scopes VALUES(?,?,?)',(version,'project-a','task-a'))
             c.execute('INSERT INTO asset_refs VALUES(?,?)',(version,'task-a'))
-    result=engine.run('task-a');folder=Path(result['rounds'][0]['path'])
+    from unittest.mock import patch
+    with patch.object(engine.assets, 'connection', wraps=engine.assets.connection) as connections:
+        result=engine.run('task-a')
+        # Bound connection churn independently of filesystem or runner speed.
+        assert connections.call_count < 1000
+    folder=Path(result['rounds'][0]['path'])
     assert result['rounds'][0]['count']==10001
     assert len(reconstruct(folder))==10001
 

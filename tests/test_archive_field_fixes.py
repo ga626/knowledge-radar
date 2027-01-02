@@ -60,8 +60,14 @@ def test_known_project_local_root_cannot_silently_create_topic_project(monkeypat
     grant=engine.store.authorize(Authorize(action='authorize_destination',approved_root=str(local),project_id='new-topic'))
     other=BindContext(action='bind_context',task_id='topic-task',project_id='new-topic',project_name='Topic',
         task_title='new topic',local_grant_id=grant['grant_id'],local_report_path=str(local/'topic.md'))
-    with pytest.raises(ValueError,match='local_root_project_identity_conflict'):
+    from runtime.agent_contracts import error_result
+    with pytest.raises(ValueError,match='local_root_project_identity_conflict') as caught:
         engine.bind(other)
+    error=error_result(caught.value, 'manage_research_artifacts')['error']
+    assert error['code']=='local_root_project_identity_conflict'
+    assert error['execution_state']=='not_started'
+    assert error['next_action']=='verify_project_or_choose_dedicated_local_root'
+    assert 'new-topic' not in str(error) and str(local) not in str(error)
     assert engine._context('topic-task') is None
     allowed=engine.bind(other.model_copy(update={'allow_shared_local_root':True}))
     assert allowed['project_identity']['source']=='explicit_shared_local_root'

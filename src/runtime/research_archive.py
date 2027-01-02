@@ -565,25 +565,24 @@ class ResearchArchive:
         guarded_path(root,parent/'__kr_display_scope__');parent=parent.resolve()
         project=owner[0]=='project'
         logical_owner=owner
-        owner=self._owner_key(root,logical_owner)
         explicit=guarded_path(root,explicit_directory) if explicit_directory is not None else None
         with file_write_lock(self.root/'archive-display-names'):
-            if logical_owner[0] in {'project','year','month','day'}:
-                # 等待锁后再读别名，避免漏看前一个写入者刚提交的历史owner。
-                # 旧owner包含原稳定ID的字节；不改旧路径或owner。
-                with self._connection() as c:
-                    aliases={json.loads(raw).get('project_id','') for (raw,) in c.execute('SELECT payload FROM research_context')}
-                keys=[owner]+[self._owner_key(root,[logical_owner[0],alias,*logical_owner[2:]])
-                              for alias in sorted(aliases) if alias!=logical_owner[1]
-                              and canonical_project_id(alias)==canonical_project_id(logical_owner[1])]
-                with self._connection() as c:
-                    matches=[(key,json.loads(row[0])) for key in keys
-                             for row in c.execute('SELECT payload FROM archive_display_names WHERE owner=?',(key,))]
-                if len({str(Path(record['path'])).casefold() for _,record in matches})>1:
-                    raise ValueError('archive_project_alias_conflict_requires_explicit_resolution')
-                if matches:owner=matches[0][0]
+            owner=self._owner_key(root,logical_owner)
             with self._connection() as c:
-                row=c.execute('SELECT payload FROM archive_display_names WHERE owner=?',(owner,)).fetchone()
+                if logical_owner[0] in {'project','year','month','day'}:
+                    # Resolve historical casing under the same directory lock. Reuse
+                    # the selected row without a second lookup.
+                    aliases={pid for (pid,) in c.execute("SELECT DISTINCT coalesce(json_extract(payload,'$.project_id'),'') FROM research_context")}
+                    keys=[owner]+[self._owner_key(root,[logical_owner[0],alias,*logical_owner[2:]])
+                                  for alias in sorted(aliases) if alias!=logical_owner[1]
+                                  and canonical_project_id(alias)==canonical_project_id(logical_owner[1])]
+                    matches=[(key,found) for key in keys
+                             for found in c.execute('SELECT payload FROM archive_display_names WHERE owner=?',(key,))]
+                    if len({str(Path(json.loads(found[0])['path'])).casefold() for _,found in matches})>1:
+                        raise ValueError('archive_project_alias_conflict_requires_explicit_resolution')
+                    owner,row=matches[0] if matches else (owner,None)
+                else:
+                    row=c.execute('SELECT payload FROM archive_display_names WHERE owner=?',(owner,)).fetchone()
             if row:
                 record=json.loads(row[0]);path=Path(record['path'])
                 if directory:
@@ -591,8 +590,10 @@ class ResearchArchive:
                     if project:record.setdefault('binding_path',str(path))
                     path=self._find_committed(root,record)
                     if explicit is not None and explicit not in {old_path,path,Path(record.get('binding_path') or old_path)}:raise ValueError('archive_project_target_changed')
-                    with self._connection() as c:
-                        c.execute('UPDATE archive_display_names SET payload=? WHERE owner=?',(encoded(record),owner))
+                    updated=encoded(record)
+                    if updated!=row[0]:
+                        with self._connection() as c:
+                            c.execute('UPDATE archive_display_names SET payload=? WHERE owner=?',(updated,owner))
                 return guarded_path(root,path)
             if explicit is not None:
                 # 目录归属由调用方明确给出；只绑定目录，不改已有文件。
@@ -698,7 +699,7 @@ class ResearchArchive:
                 except ValueError:continue
                 if prior_root.resolve()==local.resolve():conflicts.add(pid)
             if conflicts and not request.allow_shared_local_root:
-                raise ValueError('local_root_project_identity_conflict:'+','.join(sorted(conflicts)))
+                raise ValueError('local_root_project_identity_conflict')
             if target.suffix.lower() != '.md':
                 raise ValueError('local_report_must_be_markdown')
             vault = self._grant(request.vault_grant_id, request.project_id) if request.vault_grant_id else None
@@ -1076,16 +1077,44 @@ class ResearchArchive:
                 out.execute('INSERT OR IGNORE INTO archive_rounds VALUES(?,?,?,?)',(key,context['task_id'],watermark,encoded({'status':'planned','count':count,'watermark':watermark})))
         return key
 
-    def _members(self, key):
+    def _member_batches(self, key):
         cursor=0
         while True:
             with self._connection() as c:
                 rows=c.execute('SELECT ordinal,version_id FROM archive_members WHERE round_id=? AND ordinal>=? ORDER BY ordinal LIMIT 64',(key,cursor)).fetchall()
             if not rows:
                 return
-            for ordinal,version in rows:
-                yield version
-                cursor=ordinal+1
+            cursor=rows[-1][0]+1
+            yield [version for _,version in rows]
+
+    def _members(self, key):
+        for versions in self._member_batches(key):
+            yield from versions
+
+    def _flat_sources(self, key):
+        # Release the evidence connection before transformation or delivery I/O.
+        for versions in self._member_batches(key):
+            rows=[]
+            with self._assets_connection() as c:
+                for version in versions:
+                    check_execution()
+                    row=c.execute('SELECT * FROM assets WHERE version_id=?',(version,)).fetchone()
+                    if row is None:raise ValueError('archive_source_missing')
+                    row=dict(row);self.assets.assert_available(c,row)
+                    rows.append((version,row))
+            yield from rows
+
+    def _verify_staged_sources(self, key):
+        # Fresh reads after staging: neither the body nor its provenance may be stale.
+        for versions in self._member_batches(key):
+            with self._assets_connection() as c:
+                for version in versions:
+                    check_execution()
+                    row=c.execute('SELECT a.* FROM assets a JOIN sources s USING(source_id) WHERE version_id=? AND s.withdrawn=0',(version,)).fetchone()
+                    if row is None:raise ValueError('version_not_found_or_withdrawn')
+                    row=dict(row)
+                    self.assets._verified_text(row)
+                    self.assets.assert_available(c,row)
 
     def _round_get(self, key):
         with self._connection() as c:
@@ -1243,7 +1272,11 @@ class ResearchArchive:
         plan=self._round_get(key)
         annotate_roles=plan.get('map_roles',not plan.get('file_hashes'))
         pending=[];count=plan['count'];batch=count>100
-        with self._connection() as c:c.execute('DELETE FROM archive_parts WHERE round_id=?',(key,))
+        with self._connection() as c:
+            c.execute('DELETE FROM archive_parts WHERE round_id=?',(key,))
+            # run() holds the task write lock throughout this round.
+            prior=c.execute("SELECT 1 FROM archive_rounds WHERE task_id=? AND id!=? AND json_extract(payload,'$.status')='local_committed' AND json_extract(payload,'$.display_layout')=? LIMIT 1",
+                (context['task_id'],key,DISPLAY_LAYOUT)).fetchone()
         def save_parts():
             if pending:
                 with self._connection() as c:c.executemany('INSERT INTO archive_parts VALUES(?,?,?)',pending)
@@ -1252,12 +1285,8 @@ class ResearchArchive:
             nonlocal buffer,buffer_name,parts
             if not buffer:return
             _stage_file(staging/buffer_name,bytes(buffer));hashes[buffer_name]=sha(bytes(buffer));buffer=bytearray();buffer_name='';parts=0
-        for version in self._members(key):
+        for version,row in self._flat_sources(key):
             check_execution()
-            with self._assets_connection() as c:
-                row=c.execute('SELECT * FROM assets WHERE version_id=?',(version,)).fetchone()
-                if row is None:raise ValueError('archive_source_missing')
-                row=dict(row);self.assets.assert_available(c,row)
             # Only publish a bounded public role. Never copy arbitrary provider
             # metadata into the vault, or change the bytes of an in-flight plan.
             role={}
@@ -1268,7 +1297,7 @@ class ResearchArchive:
                 role['kind']=kind if kind in ('report','content','description','excerpt','transcript','comments','abstract','document_text','pdf_text','ocr_text') else 'other'
                 role['coverage']=coverage if coverage in ('complete','partial','excerpt','description_not_media','visible_section_only','site_page','discussion_not_external_article','package_readme','filing_html','document_text') else 'unknown'
                 role['derived']=bool(kind=='report' or meta.get('derived_from') or meta.get('parent_version_id'))
-            reused=self._existing_parts(context,version,key)
+            reused=self._existing_parts(context,version,key) if prior else []
             if not reused and row['kind']=='report' and (context.get('report') or {}).get('version_id')==version and context.get('vault',{}).get('status')=='local_committed':
                 original_report=context['vault'].copy();actual=self._find_committed(root,original_report)
                 raw=self.assets._verified_text(row).encode('utf-8')
@@ -1389,7 +1418,7 @@ class ResearchArchive:
                 if record.get('file_hashes') and record['file_hashes']!=hashes:raise ValueError('archive_fixed_plan_changed')
                 record.update(status='publishing',path=str(target),identity=identity(target),file_hashes=hashes,display_layout=DISPLAY_LAYOUT,navigation=nav)
                 self._round_save(key,record)
-                for version in self._members(key):self.assets.fetch(version,max_chars=1)
+                self._verify_staged_sources(key)
                 for name,digest in hashes.items():
                     check_execution();self._grant(context['vault_grant_id'],context['project_id'])
                     item=record.setdefault('file_records',{}).get(name)
