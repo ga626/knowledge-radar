@@ -758,6 +758,27 @@ def _decision_logs_compact_from_summary(summary: Dict) -> Dict:
     return decision_logs_compact_from_summary(summary)
 
 
+def _task_reading(outcome):
+    """Keep successful polling, worker completion and reading coverage independent."""
+    material = outcome.get('result') or {}
+    coverage = material.get('content_coverage') or {}
+    progress = outcome.get('collection_progress') or {}
+    state = outcome.get('status', 'unknown')
+    gaps = list(coverage.get('required_gaps') or [])
+    comments = material.get('comments_metadata') or {}
+    window = comments.get('request_window_complete', progress.get('window_complete'))
+    if window is False and 'comments' not in gaps:
+        gaps.append('comments')
+    partial = bool(outcome.get('partial_result') or gaps or coverage.get('request_satisfied') is False)
+    return dict(task_outcome=state, reading_status=(
+        'partial' if partial and material else 'unavailable' if state in ('failed','cancelled','interrupted','artifact_corrupt','artifact_missing','not_found')
+        else 'pending' if state in ('queued','running','waiting_for_user','waiting_for_cooldown')
+        else 'requested_scope_only' if state=='completed' and coverage.get('request_satisfied') is True else 'unverified'),
+        required_gaps=gaps, comments_window_complete=window,
+        comments_source_exhausted=progress.get('source_exhausted'),
+        reading_basis='artifact_coverage_not_semantic_review')
+
+
 @application_tool( group="runtime", read_only=True)
 @traced_tool("get_task_status", strategy="runtime_task_store")
 def get_task_status(
@@ -857,6 +878,7 @@ def get_task_status(
         if task_id.startswith("durable-"):
             from runtime.task_service import TaskService
             response["durable_result"] = TaskService(store).result(task_id)
+            response.update(_task_reading(response["durable_result"]))
         return response
     if str(task_id or "").strip().lower() in {"summary", "compact"}:
         compact = True
@@ -864,7 +886,8 @@ def get_task_status(
     if task_id:
         if task_id.startswith("durable-"):
             from runtime.task_service import TaskService
-            return TaskService(store).result(task_id)
+            outcome = TaskService(store).result(task_id)
+            return {**outcome, **_task_reading(outcome)}
         task = store.get_task(task_id)
         if not task:
             return {"status": "not_found", "task_id": task_id}

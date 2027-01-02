@@ -249,11 +249,42 @@ def _preview_scope(text, terms, hit):
                 omitted_occurrences=total-shown,unit='unicode_code_point',next_action='inspect_or_fetch')
 
 
+def _fallback_terms(query):
+    # Only derive contiguous fragments. Exact phrase mode is handled separately.
+    fragments = list(dict.fromkeys(filter(None, [_question_subject(query), *_subject_terms(query)])))
+    if not fragments and re.fullmatch(r'[一-鿿]{4,12}', query) and not re.search(r'他|她|它|这|那|吗|呢|如何|什么|之前|后来', query):
+        fragments = [query]
+    pairs = [term[i:i+2] for term in fragments for i in range(len(term)-1)
+             if re.fullmatch('[一-鿿]{2}', term[i:i+2])]
+    generic = {'公司','岗位','文章','作者','职位','这个','那个','后来','研究','问题','之前','更新','版本','时候','大家'}
+    return list(dict.fromkeys(term for term in fragments+pairs if term != query and term not in generic))[:24]
+
+
 def search(assets: EvidenceAssets, request: Search):
+    eligible = request.match == 'terms' and request.project_id and len(request.query.split()) == 1
+    if eligible and request.cursor:
+        try:
+            weak = json.loads(base64.urlsafe_b64decode(request.cursor.encode())).get('weak') is True
+        except (AttributeError, ValueError, UnicodeError, binascii.Error) as exc:
+            raise ValueError('invalid_cursor') from exc
+        if weak:
+            return _search(assets, request, weak=True)
+    result = _search(assets, request)
+    if (eligible and not request.cursor and result['status']=='ok' and not result['items']
+            and not result['unavailable_count'] and not result['truncated'] and _fallback_terms(request.query.strip())):
+        return _search(assets, request, weak=True)
+    return result
+
+
+def _search(assets: EvidenceAssets, request: Search, *, weak=False):
     if not (assets.root / "index.sqlite3").is_file():
         return SearchResult(status="not_initialized").model_dump()
     terms = [request.query.strip()] if request.match == "phrase" else list(dict.fromkeys(request.query.split()))
     terms = [x for x in terms if x]
+    if weak:
+        terms = _fallback_terms(request.query.strip())
+        if not terms:
+            raise ValueError('invalid_cursor')
     if len(terms) > 30:
         raise ValueError("too_many_query_terms")
     fingerprint = hashlib.sha256(encoded(request.model_dump(exclude={"cursor", "max_chars", "limit"})).encode()).hexdigest()
@@ -304,11 +335,14 @@ def search(assets: EvidenceAssets, request: Search):
             else:
                 term_where.append("(instr(lower(a.title),lower(?))>0 OR instr(lower(f.body),lower(?))>0)")
                 params.extend([term, term])
-        if term_where: where.append("(" + (" OR " if request.match=="any" else " AND ").join(term_where) + ")")
+        if term_where: where.append("(" + (" OR " if weak or request.match=="any" else " AND ").join(term_where) + ")")
         scores, score_params = [], []
         for term in terms:
             scores.append("CASE WHEN instr(lower(a.title),lower(?))>0 THEN 8 ELSE 0 END")
             score_params.append(term)
+            if weak:
+                scores.append('CASE WHEN instr(lower(f.body),lower(?))>0 THEN 3 ELSE 0 END')
+                score_params.append(term)
         scores.append("CASE WHEN ?<>'' AND instr(lower(f.body),lower(?))>0 THEN 4 ELSE 0 END")
         score_params.extend([request.query, request.query])
         sql = "SELECT a.*, ("+"+".join(scores)+") AS relevance FROM assets a JOIN sources s USING(source_id) JOIN asset_fts f ON f.version_id=a.version_id WHERE " + " AND ".join(where)
@@ -319,10 +353,12 @@ def search(assets: EvidenceAssets, request: Search):
         sql += " ORDER BY relevance DESC,captured_at DESC,version_id LIMIT ?"
         rows = conn.execute(sql,[*args,request.limit+1]).fetchall()
         result = SearchResult(generation=generation).model_dump()
+        if weak:
+            result['ranking'] = 'project_literal_fragments_verify_identity_before_use'
         def cursor(consumed):
             row = rows[consumed-1] if consumed else None
             key = [row["relevance"],row["captured_at"],row["version_id"]] if row else last
-            return base64.urlsafe_b64encode(encoded({"query":fingerprint,"high":high,"scope_high":scope_high,"last":key}).encode()).decode()
+            return base64.urlsafe_b64encode(encoded({"query":fingerprint,"high":high,"scope_high":scope_high,"last":key,"weak":weak}).encode()).decode()
         consumed=0
         for row in rows[:request.limit]:
             row = dict(row)
@@ -359,6 +395,8 @@ def search(assets: EvidenceAssets, request: Search):
                 hit.update(start=start,end=end,excerpt=text[start:end],citation=f"kr:{row['version_id']}#chars={start}-{end}")
             else:
                 hit['match_reason']='preview_without_body_match'
+            if weak:
+                hit['match_reason'] = 'weak_literal_overlap_verify_identity_and_read; ' + hit['match_reason']
             hit["passages"] = [{"start":left,"end":right,"text":text[left:right],"citation":f"kr:{row['version_id']}#chars={left}-{right}"} for left,right in spans]
             hit["reading"] = _preview_scope(text, terms, hit)
             result["items"].append(hit)
@@ -403,17 +441,38 @@ def _question_subject(query):
     return match[1]
 
 
+def _subject_terms(query):
+    """Bounded literal fragments, not generated aliases or a guessed pronoun antecedent."""
+    if not re.search('[一-鿿]', query):
+        return []
+    pieces = re.split(
+        r'上回|上次|之前|以前|当时|后来|现在|最近|之前提到|半年后|月后|过了|哪天|什么时候|'
+        r'是否|如何|怎么|了吗|还能|能否|有没有|还有|什么|那个|这个|那位|那篇|大家|普遍|'
+        r'多少钱|[一二三四五六七八九十百千万两半0-9]+(?:万|千|年后|月后)|开始|用作|可以|到底|请问|帮我|看看|关于|为什么|从哪|这项|抱怨|'
+        r'[的在和与及吗呢了还把有是能到从]|[^一-鿿A-Za-z0-9_.+-]+',query)
+    return list(dict.fromkeys(x for x in pieces if 2 <= len(x) <= 24 and x != query
+        and x not in {'后续','今天','现在','作者','博主','个人','文章','公司','用户','岗位','职位','产品','那条','同一',
+                      '问题','有人','那份','这份','研究','论文','这次','那次','新版本','评论'}))[:6]
+
+
+def _context_score(title, questions):
+    # Prefer the title with more literal context, never treat ordering as identity.
+    title = title.casefold()
+    pairs = {title[i:i+2] for i in range(len(title)-1)}
+    return max((sum(pair in q for pair in pairs) for q in map(str.casefold, questions)), default=0)
+
+
 def prior_candidates(project_id, families, *, assets=None):
     """Round-robin previews of explicit queries. Never fall back to a global search."""
     if not project_id or not project_id.strip():
         return dict(status='unbound', reason='explicit_project_required', versions=[], searched_count=0)
     queries = list(dict.fromkeys(f['query'].strip() for f in families if f.get('query','').strip()))
-    results, checks, versions = [], [], {}
+    results, checks, versions, context = [], [], {}, {}
     # A short receipt, not an unbounded side-effect of opening a research task.
-    def lookup(i, query):
+    def lookup(i, query, match="phrase"):
         try:
             page = read(Search(action='search', project_id=project_id, query=query,
-                               match='phrase', limit=4, max_chars=12000), assets)
+                               match=match, limit=4, max_chars=12000), assets)
         except (ValueError, OSError, sqlite3.Error) as exc:
             checks.append(dict(query_index=i, status='unavailable', reason=type(exc).__name__))
             return
@@ -422,28 +481,42 @@ def prior_candidates(project_id, families, *, assets=None):
                            truncated=page['truncated'], unavailable_count=page['unavailable_count']))
     for i, query in enumerate(queries[:8]):
         lookup(i, query)
+    original_count = len(queries)
     # A question is rarely a verbatim source sentence. Only retry a clean miss,
     # within the original project and search budget, and disclose the weaker match.
     hint = ''
     if len(queries)==1 and checks[0]['status']=='ok' and not any(
             checks[0][k] for k in ('candidates','unavailable_count','truncated')):
         hint = _question_subject(queries[0])
-        if hint and hint != queries[0]:
-            queries.append(hint)
-            lookup(1, hint)
-            checks[-1]['basis']='inferred_literal_subject_verify_identity'
+        alternatives = _fallback_terms(queries[0])
+        for term in dict.fromkeys([hint, ' '.join(alternatives)]):
+            if not term or term in queries:
+                continue
+            queries.append(term)
+            lookup(len(queries)-1, term, 'any' if term != hint and ' ' in term else 'phrase')
+            check = checks[-1]
+            check['basis'] = 'inferred_literal_subject_verify_identity'
+            if check['status'] != 'ok' or check['unavailable_count'] or check['truncated'] or check['candidates']:
+                break
     for offset in range(4):
         for i, page in results:
             if len(page['items']) <= offset:
                 continue
             asset = page['items'][offset]['asset']
             version = asset['version_id']
+            context[version] = max(context.get(version, 0), _context_score(
+                page['items'][offset].get('excerpt', ''), queries[:original_count]))
             candidate = versions.setdefault(version, dict(version_id=version, captured_at=asset['captured_at'],
                 title=asset['title'][:150], origin=_origin(asset), matched_queries=[],
                 inspect=dict(action='inspect', project_id=project_id, version_id=version)))
             candidate['matched_queries'].append(i)
-            if hint and i==1:
+            if i >= original_count:
                 candidate['requires_identity_check']=True
+    if len(versions) > 1:
+        for candidate in versions.values():
+            candidate['requires_identity_check'] = True
+        versions = dict(sorted(versions.items(), key=lambda pair:
+            (-_context_score(pair[1]['title'], queries[:original_count]), -context[pair[0]])))
     missing = sum(p['unavailable_count'] for _,p in results)
     truncated = len(queries)>len(checks) or len(versions)>8 or any(p['truncated'] for _,p in results)
     states = {c['status'] for c in checks}
@@ -451,6 +524,7 @@ def prior_candidates(project_id, families, *, assets=None):
     if len(states)==1 and 'ok' not in states:
         status = next(iter(states))
     return dict(status=status, scope='project_query_candidates_only', versions=list(versions.values())[:8],
+                selection='compare_titles_dates_sources_then_read' if len(versions)>1 else 'verify_before_use',
                 query_checks=checks, searched_count=len(checks), skipped_count=len(queries)-len(checks),
                 queries=queries[:8], unavailable_count=missing, truncated=truncated,
                 next_action='verify_identity_and_read' if versions else (

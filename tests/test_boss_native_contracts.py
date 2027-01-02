@@ -47,6 +47,17 @@ def test_attributed_short_dom_body_uses_existing_quality_policy():
     assert result['salary_claim_allowed'] is True
 
 
+def test_advertised_requirements_need_section_and_extent():
+    from collectors.platform.boss import _map_response
+    from kr_core.evidence_coverage import content_coverage
+    for extent in ('visible_section','collapsed','unknown'):
+        data=dict(content='岗位职责：负责项目开发。岗位要求：熟悉数据结构，具备良好的沟通能力和团队合作能力。'*6,
+                  title='工程师', content_source='job_intro_primary', intro_extent=extent)
+        value=_map_response(dict(ok=True,data=data),operation='detail')
+        assert value['requirements_complete'] is (extent=='visible_section')
+        assert ('requirements' in content_coverage(value)['required_gaps']) is (extent!='visible_section')
+
+
 def test_obfuscated_salary_is_never_exposed_as_decoded_value():
     from collectors.platform.boss import _map_response
     raw = '\ue032\ue034-\ue033\ue036K'

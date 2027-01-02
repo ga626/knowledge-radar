@@ -10,7 +10,7 @@ from .public_catalog import require, item
 PAGES = {
     'nowcoder': ('https://www.nowcoder.com','/?type=recommend&page={page}','/search/all?query={q}&type=all&page={page}',
         '/discuss/{id}',r'/discuss/(\d+)','.post-content-box .nc-slate-editor-content,article,.post-topic-des,.post-content,.question-content'),
-    'nowcoder_feed': ('https://www.nowcoder.com','/?type=recommend&page={page}','/search/feed?query={q}&type=feed&page={page}',
+    'nowcoder_feed': ('https://www.nowcoder.com','/?type=recommend&page={page}','/search/all?query={q}&type=all&page={page}',
         '/feed/main/detail/{id}',r'/feed/main/detail/([a-z0-9]+)','.feed-content-text,article,.feed-content,.post-content'),
     'nowcoder_jobs': ('https://www.nowcoder.com','/jobs/school/jobs','/jobs/school/jobs?query={q}&page={page}',
         '/jobs/detail/{id}',r'/jobs/detail/(\d+)','.job-detail-infos,.job-detail,.job-description'),
@@ -265,6 +265,8 @@ def visible_page(req,page,get):
         if site in ('douyin','douyin_note') and (soup.find('noscript') or (soup.script and not soup.get_text(strip=True))):
             raise ValueError('dynamic_content_unavailable')
         raise ValueError('no_verified_visible_cards')
+    if site=='nowcoder_feed' and action=='search':
+        return rows,_next_page(soup,url,template,page),'feed_links_in_general_search'
     if site in ('douyin','douyin_note') and action=='search':
         return rows,None,'search_page_links_unverified'
     return rows,_next_page(soup,url,template,page),'visible_cards_only'

@@ -532,14 +532,14 @@ def search(keyword, limit, search_type, *, options=None):
     from collectors.platform.xiaohongshu import _protect_xhs_search_fetch
     _protect_xhs_search_fetch(items)
     typed_request = search_type in {'image', 'video'}
-    verified_count = sum(item['type'] == search_type for item in items) if typed_request else 0
+    verified_count = sum(item['type'] == search_type for item in items) if typed_request else len(items)
     for item in items:
         if typed_request:
             item['type_filter_match'] = 'observed_match' if item['type'] == search_type else 'unverified_candidate'
     metadata = {"transport":"opencli", **response.get("metadata", {}),
                 "requested_search_type": search_type, "requested_count":limit, "requested_scope_complete":(verified_count if typed_request else len(items))>=limit, "source_exhausted":False,
                 "stop_reason":'target_met' if (verified_count if typed_request else len(items))>=limit else 'visible_window_only',
-                "observed_matching_count": verified_count,
+                "observed_matching_count": verified_count, "returned_card_count":len(items),
                 "unverified_type_count": len(items) - verified_count if typed_request else 0,
                 "observed_note_types": sorted(observed_types),
                 "filter_verification": ("verified" if verified_count == len(items) and not filter_mismatch else
@@ -559,10 +559,12 @@ def search(keyword, limit, search_type, *, options=None):
         else:
             metadata['sort_confirmed']=confirmed
             if not confirmed:
-                metadata.update(complete=False,requested_scope_complete=False,stop_reason='sort_unconfirmed')
+                metadata.update(complete=False,requested_scope_complete=False,stop_reason='sort_unconfirmed',
+                                observed_matching_count=0,sort_gap=signal.get('reason') or 'refresh_not_verified')
     if metadata.get('card_recovery'):
         metadata['coverage'] = 'visible_cards_only'
-        metadata['complete'] = False
+        metadata.update(complete=False, requested_scope_complete=False)
+        if metadata['stop_reason']=='target_met':metadata['stop_reason']='visible_cards_only'
     if filter_mismatch:
         metadata['filter_mismatch_observed'] = True
     return {"items":items,"total":len(items),"platform":"小红书","metadata":metadata}

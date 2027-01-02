@@ -230,6 +230,7 @@ def test_episode_directory_rejects_foreign_parent_and_detail_is_notes_only():
     request=PublicRequest(**row['follow'][0])
     result=follow(request,get=lambda *a,**kw:page({'episode':episode}))
     assert result['scope']=='description_not_media' and 'private' not in str(result)
+    assert result['status']=='partial' and 'transcript' in result['content_coverage']['unobserved']
     assert EvidenceAssets().fetch(result['items'][0]['version_id'])['text']=='Episode notes'
 
 
@@ -302,6 +303,24 @@ def test_challenge_after_render_is_not_a_search_hit_or_auto_retry():
     assert result['page_url']=='https://www.douyin.com/search/%E4%B8%AD%E6%96%87%2Fabc'
     shell=follow(req,get=lambda *a,**kw:'<script src="app.js"></script>')
     assert shell['failure_type']=='dynamic_content_unavailable' and not shell['items']
+
+
+def test_feed_only_projects_matching_objects_from_mixed_search():
+    def mixed(url, **kw):
+        assert '/search/all?' in url and 'type=all' in url
+        return ('<a href="/discuss/123">讨论</a><a href="/feed/main/detail/abcd">杭州</a>'
+                '<a href="https://other.example/feed/main/detail/xyz">杭州</a>')
+    result=follow(PublicRequest(platform='nowcoder_feed',action='search',query='杭州'),get=mixed)
+    assert result['scope']=='feed_links_in_general_search' and not result['end_proven']
+    assert [r['object_id'] for r in result['items']]==['abcd']
+
+
+def test_public_http_failure_is_not_login_or_zero_results():
+    def limited(*args, **kwargs):
+        raise ValueError('http_429')
+    denied=follow(PublicRequest(platform='linkedin',action='search',query='work'),get=limited)
+    assert denied['action']=='search' and denied['next_action']=='wait_for_platform_cooldown'
+    assert not denied['end_proven'] and not denied['retryable'] and not denied['manual_action_required']
 
 
 def test_douyin_search_window_does_not_prove_relevance():

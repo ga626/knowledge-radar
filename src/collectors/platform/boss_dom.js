@@ -60,11 +60,16 @@
     const salaryCapture = privateUse && salaryRect && salaryRect.x>=0 && salaryRect.y>=0 ? {
       x:salaryRect.x,y:salaryRect.y,width:salaryRect.width,height:salaryRect.height} : null;
     const detailGate = txt(document, ['.zp-more-info-layer-wrapper','.zp-more-info-layer-text']);
+    const section = ['.job-sec-text','.job-detail-box .job-detail-body .desc'].map(s=>document.querySelector(s)).find(visible);
+    const extent = section && primary && primary === content && section.innerText.trim() === primary && section.clientHeight > 0 ?
+      (section.scrollHeight > section.clientHeight + 1 || /展开全文|展开更多|查看完整|查看更多|…$|\.\.\.$/u.test(primary) ||
+       [...(section.parentElement?.querySelectorAll('button,a,[role=button],.more,.expand') || [])].some(el=>visible(el) && /展开|查看更多|查看完整/.test(el.innerText)) ? 'collapsed' : 'visible_section') : 'unknown';
     const detailLogin = /登录.*(?:查看|更多|完整)|(?:查看|更多|完整).*登录/.test(detailGate);
     return {
       ...state, title, company, salary, content, url: location.href,
       content_source: primary && primary === content ? 'job_intro_primary' : 'content_script_dom',
       detail_login_required: detailLogin,
+      intro_extent: detailLogin ? 'login_gate' : extent,
       salary_status: privateUse ? 'obfuscated_dom' : (salary ? 'readable_dom' : 'missing'),
       salary_raw: salary,
       salary_capture: salaryCapture,

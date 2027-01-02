@@ -100,3 +100,37 @@ def test_search_receipts_cannot_verify_a_cross_checked_claim(monkeypatch, tmp_pa
     result = update_candidate_stage(task_id=tid, candidate_id=candidate["candidate_id"], stage="cross_checked", evidence_receipt_ids=refs)
     assert result["status"] == "declared_only"
     assert result["candidate"]["verification"] != "receipt_verified"
+
+
+def test_host_only_candidate_can_advance_without_upgrading_a_claim(tmp_path, monkeypatch):
+    from runtime import research_ledger as ledger
+    from runtime.host_search_handoff import submit
+    from runtime.research_index import ResearchIndex
+    from kr_core.evidence_assets import EvidenceAssets
+    monkeypatch.setenv('KR_STATE_DIR', str(tmp_path/'state'))
+    monkeypatch.setenv('KR_EVIDENCE_ROOT', str(tmp_path/'assets'))
+    tid = open_task(objective='check', budget='balanced', considered=[])['research_task_id']
+    row = dict(title='source', url='https://example.org/article', host_reference='observed-reference')
+    def discover():
+        return submit(tid, '', [row], host_tool='web.run', query='source')
+    result = discover()
+    cid, = result['candidate_ids']
+    assert result['candidates']==[{'candidate_id':cid}]
+    assert ResearchIndex().read(tid)['items'][0]['candidate_id'] == cid
+    selected = update_candidate_stage(task_id=tid, candidate_id=cid, stage='selected')
+    assert selected['status'] == 'recorded' and selected['candidate']['verification'] == 'declared'
+    assert discover() == result
+    def gaps():
+        payload = ledger.read_task(task_id=tid)
+        assert len(payload['candidate_pool']) == payload['candidate_pool'][0]['seen_count'] == 1
+        return {x['code'] for x in ledger.assess_task_gaps(payload, phase='before_delivery')['gaps']}
+    update_candidate_stage(task_id=tid, candidate_id=cid, stage='counterevidence')
+    assert {'candidate_only', 'counterevidence_not_recorded'} <= gaps()
+    ref = EvidenceAssets().put(row['url'], 'verified body')
+    item = ledger.submit_tool_result(task_id=tid, trace_id='detail', tool='extract_web_page', status='ok',
+                                     result={'url':row['url'], 'evidence_assets':[ref]})
+    assert item['candidate_association']['candidate_id'] == cid
+    assert 'candidate_only' not in gaps()
+    update_candidate_stage(task_id=tid, candidate_id=cid, stage='counterevidence',
+                           evidence_receipt_ids=[item['receipt']['receipt_id']])
+    assert 'counterevidence_not_recorded' not in gaps()

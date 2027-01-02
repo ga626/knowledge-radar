@@ -192,6 +192,13 @@ def content_coverage(response, requested=None, *, task_lookup=None):
         if 'content' not in gaps: gaps.append('content')
     elif response.get('body_complete') is True and result['content']['state']=='acquired':
         result['content']['coverage']='requested_object'
+    if response.get('requirements_scope') == 'published_visible_section_only':
+        verified = response.get('requirements_complete') is True
+        result['requirements'] = dict(requested=True, state='acquired' if verified else 'unknown',
+            coverage=response['requirements_scope'] if verified else 'unknown',
+            missing_reason='' if verified else response.get('requirements_status') or 'extent_unverified')
+        if not verified:
+            gaps.append('requirements')
     media = requested.get('media') or {}
     if isinstance(media, dict) and media.get('visual_output') in {'frames','both'}:
         parts = response.get('part_results') or [response]

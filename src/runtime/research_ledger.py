@@ -547,6 +547,7 @@ def _receipts(payload: dict[str, Any], receipt_ids: list[str]) -> list[dict[str,
 def record_candidates(
     *, task_id: str, source_ecology: str, tool: str, items: list[dict[str, Any]], query: str = "",
     language: str = "", intent_label: str = "", parent_event_id: str = "", receipt_id: str = "",
+    host_batch: str = "", index=None,
 ) -> dict[str, Any]:
     """Deduplicate discovery candidates and retain only upgrade-safe identifiers."""
     with _ledger_guard(task_id):
@@ -581,7 +582,14 @@ def record_candidates(
                 known[candidate_id] = candidate
                 changed = True
             # 同一回执的中断补交不是又发现一次；真实新搜索使用新的回执。
-            if not receipt_verified or receipt_id not in candidate["discovery_receipt_ids"]:
+            if host_batch:
+                batches = candidate.setdefault('host_batch_keys', [])
+                batch_key = hashlib.sha256(host_batch.encode()).hexdigest()
+                if batch_key not in batches:
+                    batches.append(batch_key)
+                    candidate['seen_count'] += 1
+                    changed = True
+            elif not receipt_verified or receipt_id not in candidate["discovery_receipt_ids"]:
                 candidate["seen_count"] = int(candidate.get("seen_count") or 0) + 1
                 changed = True
             if receipt_verified and receipt_id not in candidate["discovery_receipt_ids"]:
@@ -589,7 +597,7 @@ def record_candidates(
                 candidate["verification"] = "receipt_verified"
             received.append(dict(candidate))
         aliases = {_candidate_identity(item, source_ecology): row["candidate_id"] for item,row in zip((x for x in items if isinstance(x,dict)),received)}
-        ResearchIndex().candidates(task_id, items, source_ecology, receipt_id, query=query, aliases=aliases)
+        (index or ResearchIndex()).candidates(task_id, items, source_ecology, receipt_id, query=query, aliases=aliases)
         empty_page_recorded = receipt_verified and any(
             row.get('kind') == 'candidate_page_received' and (row.get('metadata') or {}).get('receipt_id') == receipt_id
             for row in payload.get('events', []))
@@ -680,7 +688,8 @@ def update_candidate_stage(
         candidate["stage"] = stored_stage
         candidate["last_outcome"] = _safe_label(outcome)
         candidate["receipt_ids"] = receipt_ids
-        candidate["verification"] = "receipt_verified" if verified else "declared"
+        if requires_receipt:
+            candidate["verification"] = "receipt_verified" if verified else "declared"
         candidate['claim_verification'] = 'agent_assessed' if stage == 'cross_checked' and verified else 'unverified'
         candidate['source_independence'] = 'agent_declared' if independence_rationale else 'unknown'
         kind = stage_map.get(stage, "candidate_deferred")
@@ -703,7 +712,12 @@ def assess_task_gaps(payload: dict[str, Any], *, phase: str) -> dict[str, Any]:
     upgraded = [item for item in candidates if str(item.get("stage") or "") in {"detail_extracted", "identity_checked", "cross_checked", "counterevidence"} and item.get("verification") == "receipt_verified"]
     if phase == "before_delivery" and candidates and not upgraded:
         gaps.append({"code": "candidate_only", "meaning": "候选尚未有详情/身份/交叉核验记录，不能作为高重要性结论的充分证据。"})
-    if phase == "before_delivery" and "counterevidence" not in kinds:
+    if phase == "before_delivery" and not any(
+            event.get('kind') == 'counterevidence' and
+            (not (event.get('metadata') or {}).get('stage') or (
+                event['metadata']['stage'] == 'counterevidence' and
+                event['metadata'].get('verification') == 'receipt_verified'))
+            for event in events):
         gaps.append({"code": "counterevidence_not_recorded", "meaning": "没有记录会改变结论的反例检查或其不适用边界。"})
     pending_count = sum(isinstance(item, dict) for item in (payload.get("pending_submissions") or []))
     if pending_count:

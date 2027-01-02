@@ -93,9 +93,15 @@ export async function searchAction(action, query, kind, buttons, sameQuery, card
     choices[0].click();return {submitted:true};
   },5000,{error:action==='focus'?'search_input_not_available':'search_input_not_filled'});
   const links='section.note-item,section:has(a[href*="/search_result/"]),section:has(a[href*="/explore/"])';
-  const ids=()=>find(links).map(row=>row.querySelector('a[href*="/search_result/"],a[href*="/explore/"]')?.pathname?.split('/').pop()).filter(Boolean);
+  const ids=()=>{
+    const visibleIds=find(links).map(row=>row.querySelector('a[href*="/search_result/"],a[href*="/explore/"]')?.pathname?.split('/').pop()).filter(Boolean);
+    // The hidden tab has no painted layout. Only live signed DOM links establish its baseline.
+    const live=visibleIds.length || document.hidden!==true || !cards ? visibleIds :
+      cards(document,location,query,'all',target,[],true).map(row=>new URL(row.url).pathname.split('/').pop());
+    return [...new Set(live)].sort();
+  };
   const empty=()=>find('.search-empty-wrapper').length>0;
-  const busy=()=>find('.search-layout .loading,.feeds-container .loading,[aria-busy="true"]').length>0;
+  const busy=()=>find('.search-layout .loading,.feeds-container .loading,.search-layout [aria-busy="true"],.feeds-container [aria-busy="true"],.search-layout[aria-busy="true"],.feeds-container[aria-busy="true"]').length>0;
   // A minimized Chrome window may have signed results but no painted layout.
   // Require the exact page, full requested count and live, distinct note cards.
   const backgroundRows=()=>{
@@ -141,19 +147,24 @@ export async function searchAction(action, query, kind, buttons, sameQuery, card
   const limited={panel_verified:false,refresh:'not_confirmed'};
   // Early cards can belong to the initial hydration. Wait for an idle baseline
   // before comparing IDs, otherwise the first paint looks like a filter refresh.
-  let baseline='', quiet=0;
+  // Background tabs can throttle timers. Measure elapsed stability across distinct observations.
+  let baseline='', quietSince=null, samples=0;
   const ready=await until(()=>{
+    if(!sameQuery(location,query))return {error:'search_query_not_applied'};
     const key=ids().join(',');
-    quiet=key&&key===baseline&&!busy()?quiet+1:0;
-    baseline=key;return quiet>=7;
-  },3000,false);
+    samples++;
+    if(!key || busy())quietSince=null;
+    else if(key!==baseline || quietSince===null)quietSince=Date.now();
+    baseline=key;return quietSince!==null && Date.now()-quietSince>=700;
+  },5000,false);
   if(ready?.error)return ready;
-  if(!ready)return {...limited,reason:'unstable_baseline'};
+  if(!ready)return {...limited,reason:'unstable_baseline',samples,has_ids:!!baseline,busy:busy()};
   if(!await open())return {...limited,reason:'panel_unavailable'};
   const chip=option();if(!chip)return {...limited,reason:'chip_unavailable'};
   if(wall()||!sameQuery(location,query))return {error:wall()||'search_query_not_applied'};
   if(selected(chip))return {panel_verified:true,refresh:'already_selected'};
-  const before=ids();let observedBusy=false, last='', stable=0;
+  const before=ids();let observedBusy=false, last='', stableSince=null;
+  if(!before.length || before.join(',')!==baseline || busy())return {...limited,reason:'baseline_changed'};
   chip.click(); // One action. A closed popover can be reopened; never repeat the selection.
   await wait(100);
   // Some layouts close the popup on refresh. Do not re-open while the
@@ -161,10 +172,11 @@ export async function searchAction(action, query, kind, buttons, sameQuery, card
   if(!panels().length)await wait(650);
   const settled=await until(()=>{
     if(!sameQuery(location,query))return {error:'search_query_not_applied'};
-    if(busy()){observedBusy=true;stable=0;return;}
+    if(busy()){observedBusy=true;stableSince=null;return;}
     const now=ids(), signature=now.join(',');
-    stable=last===signature?stable+1:0;last=signature;
-    if(stable<3 || (!now.length&&!empty()))return;
+    if(last!==signature || stableSince===null)stableSince=Date.now();
+    last=signature;
+    if(Date.now()-stableSince<300 || (!now.length&&!empty()))return;
     const changed=now.some(id=>!before.includes(id))||before.some(id=>!now.includes(id));
     if((changed||observedBusy) && (selected(option())||!panels().length))return {panel_verified:selected(option()),refresh:changed?'ids_changed':'loading_finished'};
   },3500,null);
@@ -173,7 +185,7 @@ export async function searchAction(action, query, kind, buttons, sameQuery, card
   const active=selected(option());
   const final=ids();
   const changed=final.some(id=>!before.includes(id))||before.some(id=>!final.includes(id));
-  return {panel_verified:active,refresh:settled?.refresh || (changed&&!busy()?'ids_changed':'not_confirmed'),
+  return {panel_verified:active,refresh:!busy() && (final.length || empty()) && final.join(',')===last && stableSince!==null && Date.now()-stableSince>=300 ? (settled?.refresh || (changed?'ids_changed':'not_confirmed')) : 'not_confirmed',
     reason:active?'final_recheck':!panels().length?'panel_closed':!option()?'chip_unavailable':'inactive_chip',ids_changed:changed};
 }
 

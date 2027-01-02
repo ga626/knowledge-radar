@@ -165,12 +165,21 @@ def submit(task_id, batch_id, items, *, host_tool, host_outcome='', query='', in
                     **identity}}})
             references.append(ref);candidate['visible_version_ids']=[ref['version_id']]
         projected.append(candidate)
-    index.candidates(task_id, projected, 'generic_web_ecology', '', query=value['query'])
+    from runtime.research_ledger import record_candidates
+    ledger = record_candidates(task_id=task_id, source_ecology='generic_web_ecology', tool=host_tool,
+                               items=projected, query=value['query'], host_batch=batch_id, index=index) if projected else None
+    if ledger and ledger['status'] != 'recorded':
+        # Detached indexes can still expose the immutable batch. Never report it as actionable.
+        index.candidates(task_id, projected, 'generic_web_ecology', '', query=value['query'])
     with index.connection(write=True) as conn:
-        value['status'] = 'projected'
+        value['status'] = 'projected' if not ledger or ledger['status']=='recorded' else 'ledger_unavailable'
         value['visible_version_ids']=[ref['version_id'] for ref in references]
         index.put(conn,task_id,'host_batch',batch_id,value,digest+':projected')
-    return {'status':'recorded','batch_id':batch_id,'candidate_count':len(rows),
+    return {'status':'recorded' if value['status']=='projected' else 'partial',
+            'candidates':[{'candidate_id':row['candidate_id']} for row in (ledger or {}).get('candidates', [])],
+            'candidate_ids':[row['candidate_id'] for row in (ledger or {}).get('candidates', [])],
+            'ledger_status':(ledger or {}).get('status','empty'),
+            'batch_id':batch_id,'candidate_count':len(rows),
             'evidence_assets':references,
             'host_outcome':outcome,
             'verification':value['verification'],
